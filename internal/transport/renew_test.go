@@ -140,13 +140,7 @@ func TestTCPStreamSurvivesRenewalAndLostAcknowledgement(t *testing.T) {
 			}
 		}
 	}
-	var routeAdds, commits atomic.Int32
-	server.OnTunnelPeer = func(_ key.NodePublic, add bool) error {
-		if add {
-			routeAdds.Add(1)
-		}
-		return nil
-	}
+	var commits atomic.Int32
 	var droppedAck, freshPSK atomic.Bool
 	var previous tailcat.PresharedKey // Accessed only by serialized bootstrap worker.
 	original := server.Bootstrap
@@ -253,8 +247,8 @@ func TestTCPStreamSurvivesRenewalAndLostAcknowledgement(t *testing.T) {
 	if commits.Load() < 3 || !droppedAck.Load() || !freshPSK.Load() {
 		t.Fatalf("renewal scenarios missing: commits=%d ackLoss=%v freshPSK=%v", commits.Load(), droppedAck.Load(), freshPSK.Load())
 	}
-	if routeAdds.Load() != 1 || c.PublicKey() != node || conn.LocalAddr().String() != addr {
-		t.Fatal("renewal recreated transport identity or route")
+	if c.PublicKey() != node || conn.LocalAddr().String() != addr {
+		t.Fatal("renewal changed the transport identity or local address")
 	}
 	newHandshake := false
 	for _, peer := range c.Status().Peer {

@@ -250,7 +250,6 @@ func TestBootstrapAdmissionDoesNotBlockWorker(t *testing.T) {
 		ok  bool
 	}
 	installed := make(chan installation, 16)
-	removed := make(chan key.NodePublic, 16)
 	var valid atomic.Bool
 	valid.Store(true)
 	disco := key.NewDisco().Public()
@@ -260,12 +259,6 @@ func TestBootstrapAdmissionDoesNotBlockWorker(t *testing.T) {
 			Valid:     func() bool { return valid.Load() },
 			Installed: func(ok bool) { installed <- installation{src, ok} },
 		}
-	}
-	s.OnTunnelPeer = func(k key.NodePublic, add bool) error {
-		if !add {
-			removed <- k
-		}
-		return nil
 	}
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
@@ -283,8 +276,18 @@ func TestBootstrapAdmissionDoesNotBlockWorker(t *testing.T) {
 		t.Fatalf("fast client renewal = %+v", got)
 	}
 	valid.Store(false)
-	if got := awaitBootstrapEvent(t, removed); got != fast {
-		t.Fatalf("expired peer = %v; want fast client", got)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s.lb.mu.Lock()
+		_, present := s.lb.clients[fast]
+		s.lb.mu.Unlock()
+		if !present {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("expired peer remained installed while admission was blocked")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	// Close must finish without waiting for an uncooperative AllowClient.
 	closed := make(chan struct{})
@@ -305,33 +308,24 @@ func TestBootstrapAdmissionDoesNotBlockWorker(t *testing.T) {
 	}
 }
 
-func TestBootstrapDisconnectOrdersRouteCallbacks(t *testing.T) {
+func TestBootstrapDisconnectOrdersInstallation(t *testing.T) {
 	s := newBootstrapTestServer(t)
 	client := key.NewNode().Public()
 	adding := make(chan struct{})
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-	var route atomic.Bool
-	callbacks := make(chan bool, 4)
 	installed := make(chan bool, 4)
 	s.Bootstrap = func(key.NodePublic, []byte) ([]byte, *AuthenticatedPeer) {
 		return nil, &AuthenticatedPeer{
 			Identity: [32]byte{1}, Disco: key.NewDisco().Public(), PSK: NewPresharedKey(),
-			Valid: func() bool { return true }, Installed: func(ok bool) { installed <- ok },
+			Valid: func() bool { return true },
+			Installed: func(ok bool) {
+				close(adding)
+				<-release
+				installed <- ok
+			},
 		}
-	}
-	s.OnTunnelPeer = func(k key.NodePublic, add bool) error {
-		if k != client {
-			t.Errorf("route callback for unexpected peer %v", k)
-		}
-		if add {
-			close(adding)
-			<-release // Disconnect runs while the route is not installed yet.
-		}
-		route.Store(add)
-		callbacks <- add
-		return nil
 	}
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
@@ -344,21 +338,15 @@ func TestBootstrapDisconnectOrdersRouteCallbacks(t *testing.T) {
 	awaitBootstrapEvent(t, disconnecting)
 	select {
 	case result := <-disconnected:
-		t.Fatalf("disconnect finished before route installation: %v", result)
+		t.Fatalf("disconnect finished before installation completed: %v", result)
 	case <-time.After(100 * time.Millisecond):
 	}
 	releaseOnce.Do(func() { close(release) })
 	if !awaitBootstrapEvent(t, installed) {
-		t.Fatal("route installation failed")
+		t.Fatal("peer installation failed")
 	}
 	if !awaitBootstrapEvent(t, disconnected) {
 		t.Fatal("installed client was not disconnected")
-	}
-	if !awaitBootstrapEvent(t, callbacks) || awaitBootstrapEvent(t, callbacks) {
-		t.Fatal("route callbacks were not ordered add, remove")
-	}
-	if route.Load() {
-		t.Fatal("disconnected client's route remained installed")
 	}
 	s.lb.mu.Lock()
 	defer s.lb.mu.Unlock()
@@ -385,18 +373,16 @@ func TestBootstrapDisconnectCancelsPendingAdmission(t *testing.T) {
 			Valid: func() bool { return true }, Installed: func(ok bool) { installed <- ok },
 		}
 	}
-	var routes atomic.Int32
-	s.OnTunnelPeer = func(key.NodePublic, bool) error { routes.Add(1); return nil }
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
 	s.lb.onDERPRecv(1, client, []byte("QCATtest"))
-	if awaitBootstrapEvent(t, installed) || routes.Load() != 0 {
-		t.Fatal("cancelled admission installed a peer route")
+	if awaitBootstrapEvent(t, installed) {
+		t.Fatal("cancelled admission installed a peer")
 	}
 	// Once the cancelled hook has returned, a fresh admission can proceed.
 	s.lb.onDERPRecv(1, client, []byte("QCATtest"))
-	if !awaitBootstrapEvent(t, installed) || routes.Load() != 1 || calls.Load() != 2 {
+	if !awaitBootstrapEvent(t, installed) || calls.Load() != 2 {
 		t.Fatal("fresh admission did not install exactly once")
 	}
 }

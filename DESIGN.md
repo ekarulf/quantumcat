@@ -1526,97 +1526,18 @@ Reject trailing unexpected bytes.
 
 ---
 
-# 40. VPN modes
+# 40. Userspace transport
 
-Implement in phases.
-
-## Phase 1: Tailcat-compatible transport
-
-Support:
-
-```bash
-qcat serve
-qcat forward
-qcat socks
-```
-
-This proves:
-
-* PQ handshake
-* DERP bootstrap
-* WireGuard PSK integration
-* NAT traversal
-* authentication
-* Secure Enclave bridge
-
-before adding system routing.
-
-## Phase 2: point-to-point TUN
-
-Add:
-
-```bash
-qcat up outpost
-```
-
-Result:
-
-```text
-client                     server
-
-100.100.x.2/32             100.100.x.1/32
-      │                           │
-     TUN                         TUN
-      │                           │
-      └────── WireGuard ──────────┘
-```
-
-Use a private ULA IPv6 prefix or another explicitly configured range rather than colliding with real Tailscale addressing.
-
-Prefer IPv6 internally because point-to-point address management is simpler.
-
-Example:
-
-```text
-fd7a:7163:6174::/48
-```
-
-but choose the final prefix deliberately before release.
+Quantumcat uses Tailcat’s userspace network stack for TCP and UDP services,
+SSH, Mosh, and SOCKS5. Applications reach a published service through a
+local forward, proxy, or SSH ProxyCommand.
 
 ---
 
 # 41. Routing
 
-Initial `qcat up` should only install a host route to the remote Quantumcat peer.
-
-Example:
-
-```text
-qcat up outpost
-```
-
-creates:
-
-```text
-fdxx::1 -> qcat tunnel
-```
-
-Do not initially implement:
-
-```text
-0.0.0.0/0
-::/0
-LAN subnet routing
-DNS interception
-```
-
-Later:
-
-```bash
-qcat up outpost --route 10.0.0.0/24
-```
-
-can enable subnet routing.
+Peer IPv6 addresses in `fd7a:7163:6174::/48` belong to the userspace network
+stack. The operating system keeps its existing interfaces and routes.
 
 ---
 
@@ -1637,7 +1558,6 @@ qcat serve
 qcat connect
 qcat forward
 qcat socks
-qcat up
 qcat down
 qcat status
 qcat debug
@@ -1651,10 +1571,6 @@ qcat identity init --name macbook
 
 ```bash
 qcat peer add outpost outpost.qpeer
-```
-
-```bash
-qcat up outpost
 ```
 
 ```bash
