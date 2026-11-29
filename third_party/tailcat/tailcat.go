@@ -62,7 +62,6 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/tailscale/wireguard-go/device"
-	"github.com/tailscale/wireguard-go/tun"
 	go4mem "go4.org/mem"
 	"go4.org/netipx"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -331,14 +330,12 @@ func NewPrivateKey() *PrivateKey {
 // but there's no controlclient involved, because there's
 // no control plane.
 type locoBackend struct {
-	// peerLifecycleMu orders complete installations, including route callbacks,
-	// against disconnection, eviction, and expiry. Admission hooks never hold it.
+	// peerLifecycleMu serializes installation, disconnection, eviction, and expiry.
+	// Admission hooks never hold it.
 	peerLifecycleMu  sync.Mutex
 	admissions       map[key.NodePublic]*bootstrapAdmission // guarded by peerLifecycleMu
 	bootstrapStopped chan struct{}
 	bootstrapClose   func()
-	tunDevice        tun.Device
-	tunnelPeer       func(key.NodePublic, bool) error
 	peerValid        map[key.NodePublic]func() bool
 	peerOwners       map[key.NodePublic][32]byte
 	peerInstalled    map[key.NodePublic]time.Time
@@ -466,12 +463,6 @@ func (b *locoBackend) Close() error {
 type Server struct {
 	BootstrapCleanup func()
 	BootstrapClose   func()
-	// TUN enables IP mode. OnTunnelPeer installs/removes only an authenticated
-	// peer's host route. It must be set together with TUN.
-	// Route callbacks are serialized with peer installation and disconnection;
-	// they must not synchronously call DisconnectClient or Close.
-	TUN          tun.Device
-	OnTunnelPeer func(key.NodePublic, bool) error
 	// Bootstrap replaces legacy Meow authorization when non-nil.
 	// The callback runs on a bounded, serialized worker.
 	Bootstrap func(key.NodePublic, []byte) ([]byte, *AuthenticatedPeer)
@@ -738,8 +729,6 @@ func (s *Server) startLocked(ctx context.Context) error {
 
 	lb.isServer = true
 	lb.bootstrapClose = s.BootstrapClose
-	lb.tunDevice = s.TUN
-	lb.tunnelPeer = s.OnTunnelPeer
 	if s.Bootstrap != nil {
 		lb.authenticated = true
 		lb.peerPSKs = make(map[key.NodePublic]PresharedKey)
@@ -810,9 +799,6 @@ func (s *Server) startLocked(ctx context.Context) error {
 					lb.mu.Unlock()
 					for _, k := range removed {
 						lb.sys.Engine.Get().SyncDevicePeer(k)
-						if lb.tunnelPeer != nil {
-							lb.tunnelPeer(k, false)
-						}
 					}
 					lb.peerLifecycleMu.Unlock()
 					continue
@@ -929,10 +915,6 @@ func (s *Server) startLocked(ctx context.Context) error {
 	}
 	ns.ProcessLocalIPs = true
 	ns.ProcessSubnets = true
-	if s.TUN != nil {
-		ns.ProcessLocalIPs = false
-		ns.ProcessSubnets = false
-	}
 	ns.GetTCPHandlerForFlow = func(src, dst netip.AddrPort) (handler func(net.Conn), intercept bool) {
 		if dst.Addr() == lb.addr {
 			if ln := s.listenerForPort("tcp", dst.Port()); ln != nil {
@@ -1045,18 +1027,6 @@ func appendListenerPorts(ranges []filter.PortRange, m map[uint16]*listener) []fi
 // s.listenerMu must be held.
 func (s *Server) buildFilterLocked() *filter.Filter {
 	lb := s.lb
-	if s.TUN != nil {
-		local := new(netipx.IPSetBuilder)
-		local.AddPrefix(lb.addrPrefix)
-		set, _ := local.IPSet()
-		rules := []filter.Match{{
-			IPProto: views.SliceOf([]ipproto.Proto{ipproto.TCP, ipproto.UDP, ipproto.ICMPv6}),
-			Srcs:    []netip.Prefix{netip.MustParsePrefix("fd7a:7163:6174::/48")},
-			Dsts:    []filter.NetPortRange{{Net: lb.addrPrefix, Ports: allPorts}},
-		}}
-		return filter.New(rules, nil, set, tailcatULASet(), nil, lb.logf)
-	}
-
 	selfPorts := []filter.PortRange{allPorts}
 	if s.ServedTCPPorts != nil {
 		selfPorts = appendListenerPorts(slices.Clone(s.ServedTCPPorts), s.tcpListeners)
@@ -1258,13 +1228,7 @@ func (s *Server) DisconnectClient(k key.NodePublic) bool {
 	if job := s.lb.admissions[k]; job != nil {
 		job.cancelled = true
 	}
-	removed := s.lb.removeAuthenticatedPeer(k)
-	if removed && s.lb.tunnelPeer != nil {
-		if err := s.lb.tunnelPeer(k, false); err != nil {
-			s.lb.logf("removing disconnected tunnel peer: %v", err)
-		}
-	}
-	return removed
+	return s.lb.removeAuthenticatedPeer(k)
 }
 
 // TailcatAddr returns the tailcat address that clients use to connect to this
@@ -1724,9 +1688,6 @@ func (b *locoBackend) peerConfig(k key.NodePublic) (_ wgcfg.PeerConfig, ok bool)
 		// We're the client; the server is our only peer and may send
 		// from any address (it can act as an exit node).
 		if k == b.serverPub {
-			if b.tunDevice != nil {
-				return withPSK([]netip.Prefix{pfxOf(tcAddrForKey(k))}), true
-			}
 			return withPSK([]netip.Prefix{pfxOf(tcAddrForKey(k)), allIPv6}), true
 		}
 		return wgcfg.PeerConfig{}, false
@@ -2098,8 +2059,8 @@ func (b *locoBackend) setNetworkMapLocked() {
 	b.sys.Netstack.Get().UpdateNetstackIPs(nm)
 }
 
-// removeAuthenticatedPeer rolls back all networking state after a failed install.
-// The caller must hold peerLifecycleMu through any accompanying route removal.
+// removeAuthenticatedPeer removes the peer from the network map and WireGuard.
+// The caller must hold peerLifecycleMu.
 func (b *locoBackend) removeAuthenticatedPeer(k key.NodePublic) bool {
 	b.mu.Lock()
 	_, removed := b.clients[k]
@@ -2179,7 +2140,6 @@ func newNetstack(logf logger.Logf, sys *tsd.System) (*netstack.Impl, error) {
 func createEngine(logf logger.Logf, lb *locoBackend) (err error) {
 	sys := &lb.sys
 	conf := wgengine.Config{
-		Tun:           lb.tunDevice,
 		ListenPort:    0,
 		NetMon:        sys.NetMon.Get(),
 		Dialer:        sys.Dialer.Get(),
@@ -2219,7 +2179,6 @@ func createEngine(logf logger.Logf, lb *locoBackend) (err error) {
 // and is useful to test connectivity first or to measure the relay
 // round-trip time.
 type Client struct {
-	TUN            tun.Device
 	Bootstrap      func(context.Context, func([]byte) error, <-chan []byte) (PresharedKey, error)
 	bootstrapInbox chan []byte
 	// Server is the tailcat address identifying the server to connect to.
@@ -2303,7 +2262,6 @@ func (c *Client) initLocked() error {
 		return errors.New("legacy tailcat address lacks a separate disco key; generate a new address with an updated tailcat server")
 	}
 	lb := newLocoBackend(c.nodeKeyLocked(), ci.PresharedKey)
-	lb.tunDevice = c.TUN
 	if c.Bootstrap != nil {
 		lb.authenticated = true
 		lb.presharedKey = PresharedKey{}
@@ -2377,9 +2335,6 @@ func (c *Client) initLocked() error {
 		return fmt.Errorf("newNetstack: %w", err)
 	}
 	ns.ProcessLocalIPs = true // required to even reply to TCP SYNs client sends out
-	if c.TUN != nil {
-		ns.ProcessLocalIPs = false
-	}
 	ns.GetTCPHandlerForFlow = func(src, dst netip.AddrPort) (handler func(net.Conn), intercept bool) {
 		return nil, true // don't accept any incoming connections to client
 	}
@@ -2395,10 +2350,6 @@ func (c *Client) initLocked() error {
 	localNets.AddPrefix(lb.addrPrefix)
 	local, _ := localNets.IPSet()
 	e.SetFilter(filter.New(nil, nil, local, tailcatULASet(), nil, logf))
-	if c.TUN != nil {
-		rules := []filter.Match{{IPProto: views.SliceOf([]ipproto.Proto{ipproto.TCP, ipproto.UDP, ipproto.ICMPv6}), Srcs: []netip.Prefix{pfxOf(tcAddrForKey(lb.serverPub))}, Dsts: []filter.NetPortRange{{Net: lb.addrPrefix, Ports: allPorts}}}}
-		e.SetFilter(filter.New(rules, nil, local, tailcatULASet(), nil, logf))
-	}
 	dialer.UseNetstackForIP = func(ip netip.Addr) bool {
 		_, ok := lb.peerByIP(ip)
 		return ok

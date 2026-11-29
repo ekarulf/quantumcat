@@ -3,7 +3,6 @@ package tailcat
 import (
 	"context"
 	"errors"
-	"net/netip"
 	"time"
 
 	"tailscale.com/ipn/ipnstate"
@@ -74,9 +73,6 @@ func (c *Client) Status() *ipnstate.Status {
 	return c.lb.Status()
 }
 
-// NodeAddress returns the host address in Quantumcat's private ULA prefix.
-func NodeAddress(k key.NodePublic) netip.Addr { return tcAddrForKey(k) }
-
 // AuthenticatedPeer is returned only after the caller verifies mutual key confirmation.
 type AuthenticatedPeer struct {
 	// Identity binds renewals of an existing node to the original PQ identity.
@@ -143,9 +139,7 @@ func (j *bootstrapAdmission) finish(installed bool) {
 }
 
 // completeBootstrapLocked commits an admission or renewal on the shared
-// bootstrap worker. peerLifecycleMu remains held through route installation,
-// the installation callback, and acknowledgement, so disconnect cannot remove
-// a route before a pending installation adds it.
+// bootstrap worker. The caller holds peerLifecycleMu through acknowledgement.
 func (b *locoBackend) completeBootstrapLocked(j *bootstrapAdmission) {
 	select {
 	case <-b.bootstrapDone:
@@ -184,11 +178,6 @@ func (b *locoBackend) completeBootstrapLocked(j *bootstrapAdmission) {
 			if owned >= maxSessionsPerIdentity {
 				b.mu.Unlock()
 				b.removeAuthenticatedPeer(oldest)
-				if b.tunnelPeer != nil {
-					if err := b.tunnelPeer(oldest, false); err != nil {
-						b.logf("removing evicted tunnel peer: %v", err)
-					}
-				}
 				b.mu.Lock()
 			}
 			if len(b.peerPSKs) >= 4096 {
@@ -202,13 +191,6 @@ func (b *locoBackend) completeBootstrapLocked(j *bootstrapAdmission) {
 			b.peerInstalled[j.src] = time.Now()
 			b.addClientLocked(j.src, peer.Disco)
 			b.mu.Unlock()
-			if b.tunnelPeer != nil {
-				if err := b.tunnelPeer(j.src, true); err != nil {
-					b.removeAuthenticatedPeer(j.src)
-					j.finish(false)
-					return
-				}
-			}
 		}
 		j.finish(true)
 	}

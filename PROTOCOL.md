@@ -140,8 +140,8 @@ the transcript hash to identify the session. Type 4 is an authenticated
 acknowledgement, replacing the design's optional Error message. This handles
 lost finishes without premature client peer installation. Repeated finishes
 resend the acknowledgement without reinstalling a peer.
-Acceptance is committed only after transport and any TUN route installation
-succeed. Installation failure erases the pending keys and acknowledgement state;
+Acceptance is committed only after transport installation
+succeeds. Installation failure erases the pending keys and acknowledgement state;
 repeated finishes cannot turn a failed installation into a successful handshake.
 
 The server installs the peer after ClientFinish verification; the client waits
