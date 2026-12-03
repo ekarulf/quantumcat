@@ -15,7 +15,7 @@ QuantumCat (`qcat`) combines WireGuard, Tailscale's networking stack, and DERP r
 - ML-DSA-87 device authentication
 - Fresh ML-KEM-1024 exchange for each connection's WireGuard PSK
 - Secure Enclave-backed identities on supported Macs
-- TCP, UDP, SSH, Mosh, SOCKS5, and IPv6 TUN modes
+- SSH, Mosh, SOCKS5, and TCP/UDP forwarding
 - macOS, Linux, and FreeBSD builds
 
 > [!WARNING]
@@ -227,9 +227,8 @@ Set-ID invocations (different real/effective user or group IDs) cannot start a
 helper. Ordinary root invocations, including `sudo`, ignore both environment
 overrides and disable the shared-directory exception. Root will not run a helper
 from a normal user-owned Homebrew keg, even if the helper file itself is root-owned.
-For privileged TUN use with Secure Enclave, install `qcat` and its helper into a
-separate root-owned, non-group/other-writable installation rather than changing
-ownership of Homebrew's prefix. Identity and peer-store symlink and permission
+For a root-run service, install the helper in a root-owned installation with
+write access restricted to root. Identity and peer-store symlink and permission
 checks are unchanged.
 
 Secure Enclave long-lived private keys remain non-exportable. Helper-path checks
@@ -266,6 +265,14 @@ qcat peer show outpost
 qcat peer remove outpost
 ```
 
+Removing a server locally stops running `connect`, `forward`, `socks`, and
+`mosh` clients paired with it. They check the pinned server identity every
+second, before sending bootstrap messages, and when bootstrap completes.
+A missing, unreadable, or replaced descriptor cancels the session within one
+polling interval plus local scheduling and filesystem latency. Connecting to a
+replacement server requires a new command. To revoke a client's authorization
+on a remote server, remove the client from that server's pairing store.
+
 Importing a peer grants authorization, so transfer peer descriptors over an authenticated channel and compare full PeerIDs out of band.
 
 ## Running a persistent server
@@ -288,19 +295,11 @@ These run unprivileged for forwarding mode and do not expose public TCP/UDP list
 
 The repository contains ready-to-adapt examples under [`deploy/`](deploy/).
 
-## IP mode
+## Migrating from OS TUN mode
 
-QuantumCat can also create an OS TUN interface and assign private IPv6 host routes between authenticated peers:
-
-```sh
-# Server
-sudo qcat --config /etc/qcat serve --tun --export /tmp/outpost.qpeer
-
-# Client
-sudo qcat --config /path/to/client-config up outpost
-```
-
-IP mode installs peer host routes only. It does not install a default route, subnet route, or DNS configuration.
+`qcat serve --tun` and `qcat up` have been removed. For SSH, publish port 22 with `qcat serve --tcp 22=127.0.0.1:22`
+and use `qcat connect PEER 22` as the SSH ProxyCommand. For other services,
+use TCP/UDP forwarding or SOCKS5. These modes reuse existing pairings.
 
 ## Status and shutdown
 
@@ -311,10 +310,14 @@ qcat down serve
 ```
 
 Client connections periodically re-authenticate with a fresh signed ML-KEM exchange and refresh paths after sleep or network changes.
+Renewal requires the bootstrap DERP relay even when application traffic is direct.
+If the relay stays unavailable through the one-hour server lease, the server
+removes the tunnel. A healthy direct path does not extend that lease. Recovery
+can bootstrap through DERP again; existing application flows may need restarting.
 
 ## Build from source
 
-Requires Go 1.27.3 or newer.
+Requires Go 1.27.4 or newer.
 
 ```sh
 make build
@@ -329,7 +332,7 @@ automatically. To stamp a tag into a local build, set `VERSION`:
 make build VERSION=v0.1.0
 ```
 
-Use `--verbose` on `serve`, `forward`, `socks`, `connect`, `up`, or `mosh` to
+Use `--verbose` on `serve`, `forward`, `socks`, `connect`, or `mosh` to
 write transport diagnostics, including `portmapper:` messages, to stderr.
 Place it before positional arguments, for example
 `qcat serve --verbose --tcp 22=127.0.0.1:22` or
@@ -379,10 +382,3 @@ Contributions, testing on real networks, protocol review, and security analysis 
 ## License
 
 See [LICENSE](LICENSE).
-
-Running clients (`connect`, `forward`, `socks`, `up`, and `mosh`) recheck the
-originally pinned server identity every second and before bootstrap sends and
-after bootstrap completion. Removal, replacement, or an unreadable descriptor
-cancels the connection within one polling interval plus local scheduling and
-filesystem latency. Replacement requires a new connection. This is local
-distrust of a server; to revoke a client remotely, remove it on the server.

@@ -10,9 +10,12 @@ import (
 	"github.com/tailscale/tailcat"
 )
 
-// guardClientTrust is shared by connect, forward, socks, up and mosh. Keep the
-// startup identity pinned: replacing a name never adopts a new trust anchor.
+const clientTrustPollInterval = time.Second
+
+// guardClientTrust keeps the original server identity pinned for the lifetime
+// of the client, including subsequent bootstrap attempts.
 func guardClientTrust(ctx context.Context, cancel context.CancelFunc, c *tailcat.Client, store config.Store, name string, pinned []byte) {
+	pinned = bytes.Clone(pinned)
 	check := func() error {
 		peer, err := store.Peer(name)
 		if err != nil || !bytes.Equal(peer.PublicKey, pinned) {
@@ -39,7 +42,7 @@ func guardClientTrust(ctx context.Context, cancel context.CancelFunc, c *tailcat
 		return psk, err
 	}
 	go func() {
-		ticker := time.NewTicker(time.Second)
+		ticker := time.NewTicker(clientTrustPollInterval)
 		defer ticker.Stop()
 		for {
 			select {

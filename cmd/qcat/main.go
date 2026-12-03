@@ -23,12 +23,10 @@ import (
 	"github.com/ekarulf/quantumcat/internal/protocol"
 	"github.com/ekarulf/quantumcat/internal/proxy"
 	"github.com/ekarulf/quantumcat/internal/transport"
-	"github.com/ekarulf/quantumcat/internal/tunnel"
 	"github.com/ekarulf/quantumcat/internal/version"
 	"github.com/tailscale/tailcat"
 	_ "tailscale.com/feature/condregister/portmapper"
 	"tailscale.com/tailcfg"
-	"tailscale.com/types/key"
 	"tailscale.com/types/logger"
 	"tailscale.com/wgengine/filter"
 )
@@ -47,8 +45,6 @@ qcat [--config DIR] socks [--listen 127.0.0.1:1080] PEER
 qcat [--config DIR] connect PEER PORT
 qcat [--config DIR] mosh [--ssh-host HOST] [--server-port PORT] [--tunnel-port PORT]
                         [--local-port 0] [--mosh-server PATH] PEER [-- COMMAND...]
-qcat [--config DIR] up PEER
-qcat [--config DIR] serve --tun [--export FILE.qpeer]
 qcat [--config DIR] status
 qcat [--config DIR] down [PEER|serve]
 qcat debug
@@ -56,7 +52,7 @@ qcat version
 
 Pair identity show output out of band; serve --export includes public reachability.
 Flags for each command precede positional arguments. Ctrl-C closes the tunnel.
-Use --verbose on serve, forward, socks, connect, up, or mosh for transport logs on stderr.
+Use --verbose on serve, forward, socks, connect, or mosh for transport logs on stderr.
 `
 
 // help prefixes the usage text with the running build, so a bug report that
@@ -121,7 +117,7 @@ func run(ctx context.Context, args []string) error {
 		return serve(ctx, s, args[1:])
 	case "mosh":
 		return mosh(ctx, s, args[1:])
-	case "forward", "socks", "connect", "up":
+	case "forward", "socks", "connect":
 		return client(ctx, s, args[0], args[1:])
 	case "status":
 		if len(args) != 1 {
@@ -241,7 +237,6 @@ func serve(ctx context.Context, s config.Store, args []string) error {
 	region := f.Int("region", 0, "DERP region ID")
 	dm := f.String("derp-map", "", "DERP map URL")
 	export := f.String("export", "", "new public .qpeer file")
-	tunMode := f.Bool("tun", false, "use an OS TUN with authenticated peer host routes")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -281,11 +276,8 @@ func serve(ctx context.Context, s config.Store, args []string) error {
 		}
 		allowed[target] = true
 	}
-	if len(allowed) == 0 && len(udpTargets) == 0 && !*tunMode {
+	if len(allowed) == 0 && len(udpTargets) == 0 {
 		return errors.New("specify at least one --tcp, --udp or --allow-target")
-	}
-	if *tunMode && (len(allowed) > 0 || len(udpTargets) > 0) {
-		return errors.New("--tun cannot be combined with forwarding services")
 	}
 	i, _, meta, close, err := s.Identity(ctx)
 	if err != nil {
@@ -317,19 +309,6 @@ func serve(ctx context.Context, s config.Store, args []string) error {
 			}
 		}
 	})
-	if *tunMode {
-		tun, err := tunnel.Open()
-		if err != nil {
-			return err
-		}
-		defer tun.Close()
-		if err = tun.Configure(tailcat.NodeAddress(meta.Node.Public())); err != nil {
-			return err
-		}
-		server.TUN = tun.Device
-		server.OnTunnelPeer = func(k key.NodePublic, add bool) error { return tun.Peer(tailcat.NodeAddress(k), add) }
-		fmt.Fprintln(os.Stderr, "TUN", tun.Name, tailcat.NodeAddress(meta.Node.Public()))
-	}
 	server.RegionID = tailcfg.DERPRegionID(*region)
 	server.DERPMapURL = *dm
 	server.Logf = transportLogf(*verbose)
@@ -456,23 +435,8 @@ func client(ctx context.Context, s config.Store, command string, args []string) 
 		return err
 	}
 	defer c.Close()
-	guardClientTrust(ctx, cancel, c, s, args[0], append([]byte(nil), p.PublicKey...))
+	guardClientTrust(ctx, cancel, c, s, args[0], p.PublicKey)
 	c.Logf = transportLogf(*verbose)
-	var tun *tunnel.Tunnel
-	if command == "up" {
-		if len(args) != 1 {
-			return errors.New("up requires PEER")
-		}
-		tun, err = tunnel.Open()
-		if err != nil {
-			return err
-		}
-		defer tun.Close()
-		c.TUN = tun.Device
-		if err = tun.Configure(tailcat.NodeAddress(c.PublicKey())); err != nil {
-			return err
-		}
-	}
 	if _, err = c.Ping(ctx); err != nil {
 		return err
 	}
@@ -503,19 +467,6 @@ func client(ctx context.Context, s config.Store, command string, args []string) 
 	}
 	if *udp {
 		return forwardUDP(ctx, c, udpListen, udpPort, *udpIdle)
-	}
-	if command == "up" {
-		ci, err := tailcat.ParseAddr(p.Endpoint)
-		if err != nil {
-			return err
-		}
-		addr := tailcat.NodeAddress(ci.ServerPublic.NodePublic)
-		if err = tun.Peer(addr, true); err != nil {
-			return err
-		}
-		fmt.Fprintln(os.Stderr, "TUN", tun.Name, "local", tailcat.NodeAddress(c.PublicKey()), "remote", addr)
-		<-ctx.Done()
-		return nil
 	}
 	if command == "connect" {
 		if len(args) != 2 {
