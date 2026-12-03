@@ -414,7 +414,7 @@ func TestLegacyAdmissionCancellation(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := make(chan bool, 1)
-			go func() { result <- s.lb.onMeow(client, disco) }()
+			go func() { result <- s.lb.onMeow(client, disco, meowInstanceID{}) }()
 			awaitBootstrapEvent(t, entered)
 			allowed.Store(false)
 			if action == "disconnect" {
@@ -427,7 +427,7 @@ func TestLegacyAdmissionCancellation(t *testing.T) {
 				}
 			}
 			// Cancellation must retain per-key serialization until the hook returns.
-			if s.lb.onMeow(client, disco) || calls.Load() != 1 {
+			if s.lb.onMeow(client, disco, meowInstanceID{}) || calls.Load() != 1 {
 				t.Fatal("retry started a second admission while the old hook was pending")
 			}
 			releaseOnce.Do(func() { close(release) })
@@ -441,14 +441,14 @@ func TestLegacyAdmissionCancellation(t *testing.T) {
 				t.Fatalf("retained peers=%d pending=%d", peers, pending)
 			}
 			if action == "disconnect" {
-				if s.lb.onMeow(client, disco) {
+				if s.lb.onMeow(client, disco, meowInstanceID{}) {
 					t.Fatal("fresh admission ignored updated rejection policy")
 				}
 				allowed.Store(true)
-				if !s.lb.onMeow(client, disco) {
+				if !s.lb.onMeow(client, disco, meowInstanceID{}) {
 					t.Fatal("fresh approved admission was not installed")
 				}
-			} else if s.lb.onMeow(client, disco) {
+			} else if s.lb.onMeow(client, disco, meowInstanceID{}) {
 				t.Fatal("closed server admitted a new peer")
 			}
 		})
