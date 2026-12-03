@@ -435,6 +435,7 @@ func client(ctx context.Context, s config.Store, command string, args []string) 
 		return err
 	}
 	defer c.Close()
+	guardClientTrust(ctx, cancel, c, s, args[0], p.PublicKey)
 	c.Logf = transportLogf(*verbose)
 	if _, err = c.Ping(ctx); err != nil {
 		return err

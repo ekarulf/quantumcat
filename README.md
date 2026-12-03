@@ -265,6 +265,14 @@ qcat peer show outpost
 qcat peer remove outpost
 ```
 
+Removing a server locally stops running `connect`, `forward`, `socks`, and
+`mosh` clients paired with it. They check the pinned server identity every
+second, before sending bootstrap messages, and when bootstrap completes.
+A missing, unreadable, or replaced descriptor cancels the session within one
+polling interval plus local scheduling and filesystem latency. Connecting to a
+replacement server requires a new command. To revoke a client's authorization
+on a remote server, remove the client from that server's pairing store.
+
 Importing a peer grants authorization, so transfer peer descriptors over an authenticated channel and compare full PeerIDs out of band.
 
 ## Running a persistent server
