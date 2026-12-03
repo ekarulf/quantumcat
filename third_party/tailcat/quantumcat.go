@@ -67,7 +67,7 @@ func (c *Client) Probe(ctx context.Context) error {
 func (c *Client) Status() *ipnstate.Status {
 	c.startMu.Lock()
 	defer c.startMu.Unlock()
-	if c.lb == nil {
+	if c.closed || c.lb == nil {
 		return nil
 	}
 	return c.lb.Status()
