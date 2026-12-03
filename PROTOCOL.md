@@ -198,12 +198,16 @@ for the same source (and erases their key material). A second installation for
 that source cannot begin while the first is outstanding. Only the surviving
 committed transcript may resend its cached acknowledgement.
 
-The server updates the peer's PSK in place before acknowledging; the client
-updates its PSK after the authenticated acknowledgement and schedules a fresh
-WireGuard handshake on the next user packet. Existing WireGuard traffic keys
-are retained through the transition. Node addresses, routes, netstack and TCP/
-UDP sockets are not recreated. Failed client attempts retry after five seconds;
-there is no process-lifetime deadline. Both endpoints require renewal support.
+The server updates the peer's PSK in place before acknowledging. After the
+authenticated acknowledgement, the client installs the fresh PSK and requests
+a WireGuard handshake on outbound traffic. `Renew` returns at that point.
+Immediate traffic can still use an existing send key, and a delayed or lost
+handshake can extend its use. Old receive keys may remain valid after a new
+send key is active. See DESIGN §22.6 for the recovery guarantee.
+
+The existing node addresses, routes, netstack, and TCP/UDP sockets survive
+renewal. Failed client attempts retry after five seconds with no process-lifetime
+deadline. Both endpoints require renewal support.
 
 ## Swift helper
 

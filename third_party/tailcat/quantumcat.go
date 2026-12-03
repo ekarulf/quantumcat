@@ -84,7 +84,10 @@ type AuthenticatedPeer struct {
 }
 
 // Renew repeats authentication without recreating the device, netstack, node
-// address, or sockets. Existing WireGuard traffic keys survive the PSK update.
+// address, or sockets. On success, the client has installed the fresh PSK and
+// requested a WireGuard handshake. Traffic can still use existing keys after
+// return. A handshake timestamp or successful Probe cannot identify which PSK
+// supplied the active traffic keys.
 func (c *Client) Renew(ctx context.Context) error {
 	c.renewMu.Lock()
 	defer c.renewMu.Unlock()

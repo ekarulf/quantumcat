@@ -255,7 +255,7 @@ func TestTCPStreamSurvivesRenewalAndLostAcknowledgement(t *testing.T) {
 		newHandshake = peer.LastHandshake.After(initialHandshake)
 	}
 	if !newHandshake {
-		t.Fatal("renewed PSK never completed a fresh WireGuard handshake")
+		t.Fatal("no later WireGuard handshake observed")
 	}
 
 	// An existing node cannot be taken over by a different authenticated identity.

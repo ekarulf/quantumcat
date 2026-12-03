@@ -784,9 +784,16 @@ Because the ML-KEM client private key is freshly generated for the connection an
 Each renewal generates another independent ephemeral ML-KEM key. If an attacker
 captures normal process memory and current session keys, then loses access
 before a later renewal begins, the fresh ML-KEM shared secret makes the renewed
-PSK independent of the captured state. After one successful uncompromised
-renewal, that earlier snapshot is insufficient to follow the session. This
-property does not require a persistent root or server-side ratchet state.
+PSK independent of the captured state. On success, `Renew` has installed the
+fresh PSK and requested a WireGuard handshake. The first outbound application
+packet after return can still use an existing send key. A delayed or lost
+handshake can extend that period.
+
+For each direction, the earlier snapshot ceases to reveal traffic encrypted
+with keys derived from the fresh PSK. WireGuard may continue to accept packets
+under an older receive key during the transition. The API reports neither the
+active traffic-key generation nor when old receive keys retire. A later
+handshake timestamp or a successful probe cannot establish either event.
 
 This is recovery from an ended snapshot or offline compromise, not protection
 from continuing endpoint control. An attacker that remains able to execute in
