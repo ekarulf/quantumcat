@@ -109,16 +109,12 @@ jobs:
           # The per-archive .sha256 files exist only to carry each build job's
           # digest here; SHA256SUMS covers every archive, so publishing both
           # would just give readers two things to disagree.
+          cat > hardware-checklist.md <<'CHECKLIST'
+          Before publishing this draft:
+          - [ ] Follow docs/RELEASING.md on Apple Silicon for this tag and its packaged helper.
+          - [ ] Attach metadata.txt and test.json, then confirm the archive hash still matches.
+          CHECKLIST
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$GITHUB_REF_NAME" --draft --generate-notes \
+            --title "$GITHUB_REF_NAME" --draft --generate-notes --notes-file hardware-checklist.md \
             "${archives[@]}" SHA256SUMS
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body > release-notes.md
-          cat >> release-notes.md <<'CHECKLIST'
-
-          Hardware validation required before publication (docs/RELEASING.md):
-          - [ ] Attach test.json and metadata.txt from validate-enclave-release.sh.
-          - [ ] Confirm exact tag commit, real Apple Silicon, both roles PASS, no skips.
-          - [ ] Record operator and test date; link evidence in these notes.
-          CHECKLIST
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md

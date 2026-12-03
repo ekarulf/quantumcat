@@ -1,26 +1,26 @@
-# Release hardware validation
+# Secure Enclave validation before publication
 
-General macOS CI tests and building qcat-se do not prove Secure Enclave
-interoperability. Hosted CI is deliberately separate from this manual hardware
-gate. A draft release must not be published until these steps are complete.
+The release workflow leaves each tag in draft. On an Apple Silicon Mac running
+macOS 26 or later, use a clean checkout of the release tag, the Go toolchain
+from `go.mod`, and GitHub CLI authenticated for the release repository.
+Run as your normal user so qcat honors the explicit helper path.
 
-1. On a supported Apple Silicon Mac with macOS 26+, check out the exact tag
-   commit with a clean tree. Run `bash scripts/validate-enclave-release.sh`.
-   This builds the intended helper and enables the real hardware test with
-   `QCAT_TEST_ENCLAVE=1` and its absolute `QCAT_ENCLAVE_HELPER` path.
-2. Retain both generated files (`metadata.txt` and `test.json`). Metadata records
-   commit, OS/build, hardware, Go version, helper source and helper SHA256.
-   Attach them to the draft release and link them in the release notes.
-3. Compare the recorded commit with the tag's resolved commit. Any change to
-   the release commit requires a fresh run. Record the operator and test date
-   in the release notes.
-4. Confirm the named test passed without skipping. It executes the Enclave
-   client and server-signing roles: Enclave signatures verify in Go, Go server
-   signatures verify in the client path, and Enclave KEM decapsulation confirms
-   the same key as Go encapsulation. A failure, missing test, skip or unavailable
-   device blocks publication; ordinary CI success is not a substitute.
-5. Only then manually publish the draft after reviewing checksums and artifacts.
+```sh
+git fetch --tags origin
+git switch --detach vX.Y.Z
+bash scripts/validate-enclave-release.sh vX.Y.Z
+```
 
-This is an explicit operator checklist, not an automated GitHub branch or release
-protection rule. No hardware-validation result is asserted by checking in this
-procedure. Do not publish without the per-commit evidence.
+The script downloads the draft's Darwin ARM64 archive and `SHA256SUMS`,
+checks the archive digest and signatures, and compares the packaged CLI's
+version and full commit with the local tag. From the same archive it stages
+`qcat-se` in a private directory and runs the tag's interoperability test
+against that helper. The test exercises Enclave client and server signing,
+Go signature verification, and Enclave decapsulation with Go key confirmation.
+
+Attach `metadata.txt` and `test.json` from the printed directory to the draft.
+Check that the metadata names the intended tag, commit and archive digest and
+that the named hardware test passed. Record the evidence in the release
+checklist. If the tag, archive or checksum changes, rerun validation before
+publishing. Missing hardware, a skipped test, or a failure leaves the release
+in draft.

@@ -140,8 +140,8 @@ the transcript hash to identify the session. Type 4 is an authenticated
 acknowledgement, replacing the design's optional Error message. This handles
 lost finishes without premature client peer installation. Repeated finishes
 resend the acknowledgement without reinstalling a peer.
-Acceptance is committed only after transport and any TUN route installation
-succeed. Installation failure erases the pending keys and acknowledgement state;
+Acceptance is committed only after transport installation
+succeeds. Installation failure erases the pending keys and acknowledgement state;
 repeated finishes cannot turn a failed installation into a successful handshake.
 
 The server installs the peer after ClientFinish verification; the client waits
@@ -198,12 +198,16 @@ for the same source (and erases their key material). A second installation for
 that source cannot begin while the first is outstanding. Only the surviving
 committed transcript may resend its cached acknowledgement.
 
-The server updates the peer's PSK in place before acknowledging; the client
-updates its PSK after the authenticated acknowledgement and schedules a fresh
-WireGuard handshake on the next user packet. Existing WireGuard traffic keys
-are retained through the transition. Node addresses, routes, netstack and TCP/
-UDP sockets are not recreated. Failed client attempts retry after five seconds;
-there is no process-lifetime deadline. Both endpoints require renewal support.
+The server updates the peer's PSK in place before acknowledging. After the
+authenticated acknowledgement, the client installs the fresh PSK and requests
+a WireGuard handshake on outbound traffic. `Renew` returns at that point.
+Immediate traffic can still use an existing send key, and a delayed or lost
+handshake can extend its use. Old receive keys may remain valid after a new
+send key is active. See DESIGN §22.6 for the recovery guarantee.
+
+The existing node addresses, routes, netstack, and TCP/UDP sockets survive
+renewal. Failed client attempts retry after five seconds with no process-lifetime
+deadline. Both endpoints require renewal support.
 
 ## Swift helper
 
@@ -273,3 +277,7 @@ There are no acknowledgements or retries. Missing fragments cause loss of that
 datagram, never delivery of a partial message. Complete duplicate datagrams may
 still be delivered; the application owns replay handling. This framing does not
 change the bootstrap or WireGuard protocol.
+
+Completed handshake acknowledgement retries do not consume the 256 unfinished
+handshake slots or the eight unfinished handshakes per identity. At most 2,048
+completed retry records are retained; the oldest is evicted on overflow.
