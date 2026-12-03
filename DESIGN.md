@@ -442,7 +442,8 @@ On receiving ClientHello:
    the discovery key is non-zero, server_peer_id names this server, and the
    reserved bytes are zero.
 6. Check timestamp/freshness.
-7. Apply per-source rate limiting.
+7. Check source credit, then charge the global resolution budget before
+   recording the source debit or creating or evicting a source entry.
 8. Resolve client_peer_tag to an authorized PeerID.
 9. Reject unresolvable tags.
 10. Charge the shared verification budget.
@@ -456,16 +457,14 @@ This order is intentional.
 
 An unauthenticated Internet/DERP sender should not be able to induce expensive post-quantum work beyond a signature verification.
 
-Blinding replaces the old O(1) map lookup on a raw PeerID with a scan that
-recomputes each authorized peer's expected tag under the received nonce. The
-authorized set is small and held in memory, and one 48-byte HMAC-SHA-384 per
-peer is far cheaper than the ML-DSA verification it gates, so the scan does not
-meaningfully change unauthenticated DoS exposure. Two ordering details keep it
-that way: the per-source bucket is charged *before* the scan, and the shared
-verification budget is charged *after* it, so an unresolvable tag cannot spend
-verification capacity. The per-PeerID bucket is still charged only after a
-successful signature check, so constructing another peer's tag cannot drain that
-peer's quota.
+Blinded tag resolution costs one HMAC-SHA-384 per candidate in the in-memory
+authorized set. Resolution admits up to four hellos per second per source and
+128 per second across all sources, with matching initial burst capacities.
+Checking the source allowance first preserves shared credit when an existing
+source exceeds its quota. The global check bounds scans, source allocations
+and oldest-entry evictions even as source keys change. The separate shared
+signature-verification budget admits only resolvable tags. The per-PeerID
+budget is charged after signature verification.
 
 Comparisons use a constant-time equality check, and resolution never touches the
 filesystem: authorization state is reloaded into memory out of band.
@@ -706,8 +705,9 @@ Client                                      Server
   │ ML-DSA signed ClientHello                 │
   ├───────────────────────────────────────────►│
   │                                            │
+  │                           check freshness  │
+  │                           check budgets    │
   │                           resolve peer tag │
-  │                           check freshness │
   │                           verify ML-DSA   │
   │                                            │
   │                           encapsulate to  │
@@ -1031,7 +1031,9 @@ field/source binding checks
         ↓
 timestamp check
         ↓
-per-source rate limit
+check source credit
+        ↓
+shared resolution budget, then record source debit
         ↓
 blinded tag -> authorized PeerID
         ↓
@@ -1056,13 +1058,10 @@ Never perform:
 
 for unknown peers.
 
-Rate limits should exist:
-
-```text
-per DERP source/node key
-per client PeerID
-global
-```
+ClientFinish uses its transcript hash for direct lookup and validates its
+expiry, source and proof before authorization. It uses neither global hello
+budget. Periodic bootstrap cleanup owns full expiry of the pending, replay and
+rate tables. Individual packet handlers check the records they use.
 
 Do not trust an IP address alone because DERP may hide the original path.
 

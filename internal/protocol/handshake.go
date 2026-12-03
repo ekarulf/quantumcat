@@ -169,6 +169,7 @@ type Server struct {
 	limits     map[[32]byte]bucket
 	peerLimits map[[32]byte]bucket
 	global     bucket
+	resolution bucket
 }
 
 // Expire erases pending secrets even when the server receives no traffic.
@@ -222,38 +223,18 @@ func allow(b bucket, now time.Time, max int) (bucket, bool) {
 	return b, true
 }
 
-// Handle is serialized and bounds all caches. No work or state is allocated for
-// unknown identities, and encapsulation follows authentication and replay checks.
+// Handle is serialized and bounds all caches. Expire owns periodic cleanup.
 func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now time.Time) ([]byte, *Session) {
 	kind, b, err := Parse(packet)
-	if err != nil {
+	if err != nil || (kind != ClientHello && kind != ClientFinish) {
 		return nil, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for h, p := range s.pending {
-		if !now.Before(p.expires) {
-			clear(p.hk[:])
-			clear(p.session.PSK[:])
-			delete(s.pending, h)
-		}
-	}
-	for h, t := range s.replay {
-		if !now.Before(t) {
-			delete(s.replay, h)
-		}
-	}
-	for _, limits := range []map[[32]byte]bucket{s.limits, s.peerLimits} {
-		for h, t := range limits {
-			if now.Sub(t.start) > time.Second {
-				delete(limits, h)
-			}
-		}
-	}
 	if kind == ClientFinish {
 		h := [hashSize]byte(b[:hashSize])
 		p := s.pending[h]
-		if p == nil || p.source != source || len(Lookup(s.Authorized, p.session.Peer)) == 0 || !hmac.Equal(proof(p.hk, "client-finished", h), b[hashSize:]) {
+		if p == nil || !now.Before(p.expires) || p.source != source || !hmac.Equal(proof(p.hk, "client-finished", h), b[hashSize:]) || len(Lookup(s.Authorized, p.session.Peer)) == 0 {
 			return nil, nil
 		}
 		ack := frame(ServerAccepted, join(h[:], proof(p.hk, "server-accepted", h)))
@@ -267,7 +248,7 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 		// Discard competing transcripts before handing a PSK to the transport;
 		// otherwise a delayed finish could roll back a completed renewal.
 		for _, other := range s.pending {
-			if other != p && other.source == source && other.installing && !other.accepted {
+			if other != p && other.source == source && now.Before(other.expires) && other.installing && !other.accepted {
 				return nil, nil
 			}
 		}
@@ -315,9 +296,6 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 		}
 		return ack, &session
 	}
-	if kind != ClientHello {
-		return nil, nil
-	}
 	// Version 1 assigns no semantics to the reserved bytes. The complete hello
 	// is transcript-bound, but non-zero extensions still require a new version.
 	if source != [32]byte(b[32:64]) || [32]byte(b[64:96]) == [32]byte{} || PeerID(b[128:160]) != ID(s.Public) || [32]byte(b[160:192]) != [32]byte{} {
@@ -327,26 +305,29 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 	if stamp < now.Unix()-120 || stamp > now.Unix()+120 {
 		return nil, nil
 	}
-	var ok bool
+	// Check source credit without allocating a record. Only hellos admitted by
+	// both buckets can create or evict a source record and enumerate peers.
+	current, known := s.limits[source]
+	next, ok := allow(current, now, 4)
+	if !ok {
+		return nil, nil
+	}
+	s.resolution, ok = allow(s.resolution, now, 128)
+	if !ok {
+		return nil, nil
+	}
 	if s.limits == nil {
 		s.limits = make(map[[32]byte]bucket)
 		s.peerLimits = make(map[[32]byte]bucket)
 	}
-	if _, exists := s.limits[source]; !exists && len(s.limits) >= 4096 {
+	if !known && len(s.limits) >= 4096 {
 		evictOldest(s.limits)
 	}
-	// Charge a sender's quota before the identity scan and the shared
-	// verification budget. Claimed identities must not consume another device's
-	// quota before authentication.
-	s.limits[source], ok = allow(s.limits[source], now, 4)
-	if !ok {
-		return nil, nil
-	}
+	s.limits[source] = next
 	// The first 32 bytes are a nonce-blinded tag, not the client's PeerID, so
 	// recover the real identity by recomputing each authorized peer's tag. One
-	// HMAC per authorized peer is far cheaper than the ML-DSA verification it
-	// gates, and the source bucket above bounds how often an unauthenticated
-	// sender can trigger the scan. Everything downstream uses the real PeerID.
+	// HMAC per candidate selects the verification key. Both admission buckets
+	// bound these scans. Everything downstream uses the real PeerID.
 	id, pub := s.resolve(b[:32], b[96:128])
 	if len(pub) == 0 || ID(pub) != id {
 		return nil, nil
@@ -356,10 +337,10 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 		return nil, nil
 	}
 	replay := sha512.Sum384(join(id[:], b[96:128]))
-	if _, ok := s.replay[replay]; ok {
+	if expires, ok := s.replay[replay]; ok && now.Before(expires) {
 		digest := sha512.Sum384(packet)
 		for _, p := range s.pending {
-			if p.source == source && p.helloHash == digest {
+			if now.Before(p.expires) && p.source == source && p.helloHash == digest {
 				return append([]byte(nil), p.response...), nil
 			}
 		}
@@ -383,7 +364,7 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 	}
 	owned := 0
 	for _, p := range s.pending {
-		if !p.accepted && p.session.Peer == id {
+		if !p.accepted && now.Before(p.expires) && p.session.Peer == id {
 			owned++
 		}
 	}
