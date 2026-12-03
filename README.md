@@ -360,6 +360,9 @@ QuantumCat trusts explicitly paired device identities, not relay infrastructure.
 
 For the details and caveats, read [DESIGN.md](DESIGN.md) and [PROTOCOL.md](PROTOCOL.md).
 
+Before publishing a release, validate the packaged Secure Enclave helper on
+Apple Silicon using the [release checklist](docs/RELEASING.md).
+
 ## Project status
 
 QuantumCat is experimental. The implementation includes automated tests for authentication tampering, replay, identity/source binding, PSK freshness, forwarding policy, revocation, TCP/UDP transport, fragmentation, storage permissions, and local runtime control, but that is not a substitute for independent review.
