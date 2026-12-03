@@ -3,7 +3,6 @@ package tailcat
 import (
 	"context"
 	"errors"
-	"net/netip"
 	"time"
 
 	"tailscale.com/ipn/ipnstate"
@@ -74,9 +73,6 @@ func (c *Client) Status() *ipnstate.Status {
 	return c.lb.Status()
 }
 
-// NodeAddress returns the host address in Quantumcat's private ULA prefix.
-func NodeAddress(k key.NodePublic) netip.Addr { return tcAddrForKey(k) }
-
 // AuthenticatedPeer is returned only after the caller verifies mutual key confirmation.
 type AuthenticatedPeer struct {
 	// Identity binds renewals of an existing node to the original PQ identity.
@@ -88,11 +84,10 @@ type AuthenticatedPeer struct {
 }
 
 // Renew repeats authentication without recreating the device, netstack, node
-// address, or sockets. Success means fresh PSK installation and scheduling of
-// a WireGuard handshake, not completion of that handshake or retirement of old
-// traffic keys. Existing send and receive keys can survive the PSK update;
-// immediate traffic may use them while a handshake is delayed or lost. Status
-// timestamps and Probe do not attest which PSK generated active traffic keys.
+// address, or sockets. On success, the client has installed the fresh PSK and
+// requested a WireGuard handshake. Traffic can still use existing keys after
+// return. A handshake timestamp or successful Probe cannot identify which PSK
+// supplied the active traffic keys.
 func (c *Client) Renew(ctx context.Context) error {
 	c.renewMu.Lock()
 	defer c.renewMu.Unlock()
@@ -147,9 +142,7 @@ func (j *bootstrapAdmission) finish(installed bool) {
 }
 
 // completeBootstrapLocked commits an admission or renewal on the shared
-// bootstrap worker. peerLifecycleMu remains held through route installation,
-// the installation callback, and acknowledgement, so disconnect cannot remove
-// a route before a pending installation adds it.
+// bootstrap worker. The caller holds peerLifecycleMu through acknowledgement.
 func (b *locoBackend) completeBootstrapLocked(j *bootstrapAdmission) {
 	select {
 	case <-b.bootstrapDone:
@@ -188,11 +181,6 @@ func (b *locoBackend) completeBootstrapLocked(j *bootstrapAdmission) {
 			if owned >= maxSessionsPerIdentity {
 				b.mu.Unlock()
 				b.removeAuthenticatedPeer(oldest)
-				if b.tunnelPeer != nil {
-					if err := b.tunnelPeer(oldest, false); err != nil {
-						b.logf("removing evicted tunnel peer: %v", err)
-					}
-				}
 				b.mu.Lock()
 			}
 			if len(b.peerPSKs) >= 4096 {
@@ -206,13 +194,6 @@ func (b *locoBackend) completeBootstrapLocked(j *bootstrapAdmission) {
 			b.peerInstalled[j.src] = time.Now()
 			b.addClientLocked(j.src, peer.Disco)
 			b.mu.Unlock()
-			if b.tunnelPeer != nil {
-				if err := b.tunnelPeer(j.src, true); err != nil {
-					b.removeAuthenticatedPeer(j.src)
-					j.finish(false)
-					return
-				}
-			}
 		}
 		j.finish(true)
 	}

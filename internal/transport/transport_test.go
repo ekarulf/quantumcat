@@ -3,13 +3,10 @@ package transport
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
-	"errors"
 	"io"
 	"net"
 	"net/http/httptest"
 	"os"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,7 +14,6 @@ import (
 	"github.com/ekarulf/quantumcat/internal/crypto/provider/software"
 	"github.com/ekarulf/quantumcat/internal/protocol"
 	"github.com/tailscale/tailcat"
-	"github.com/tailscale/wireguard-go/tun"
 	"tailscale.com/derp/derpserver"
 	"tailscale.com/envknob"
 	"tailscale.com/net/netcheck"
@@ -36,7 +32,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestInstallationFailureNeverAcknowledged(t *testing.T) {
+func TestRejectedAdmissionNeverAcknowledged(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	relay := derpserver.New(key.NewNode(), t.Logf)
@@ -53,10 +49,10 @@ func TestInstallationFailureNeverAcknowledged(t *testing.T) {
 		Name: "test", RegionID: 1, HostName: "127.0.0.1", IPv4: "127.0.0.1", IPv6: "none",
 		DERPPort: httpRelay.Listener.Addr().(*net.TCPAddr).Port, STUNPort: stun.Port, STUNTestIP: "127.0.0.1", InsecureForTests: true,
 	}}}
-	var installs, finishes atomic.Int32
-	server.OnTunnelPeer = func(key.NodePublic, bool) error {
-		installs.Add(1)
-		return errors.New("simulated route installation failure")
+	var admissions, finishes atomic.Int32
+	server.AllowClient = func(key.NodePublic) bool {
+		admissions.Add(1)
+		return false
 	}
 	original := server.Bootstrap
 	server.Bootstrap = func(src key.NodePublic, packet []byte) ([]byte, *tailcat.AuthenticatedPeer) {
@@ -76,13 +72,13 @@ func TestInstallationFailureNeverAcknowledged(t *testing.T) {
 	}
 	defer client.Close()
 	if _, err = client.Ping(ctx); err == nil {
-		t.Fatal("acknowledged failed installation")
+		t.Fatal("acknowledged rejected admission")
 	}
-	if installs.Load() != 1 || finishes.Load() < 2 {
-		t.Fatalf("failure/retry path not exercised: installs=%d finishes=%d", installs.Load(), finishes.Load())
+	if admissions.Load() != 1 || finishes.Load() < 2 {
+		t.Fatalf("failure/retry path not exercised: admissions=%d finishes=%d", admissions.Load(), finishes.Load())
 	}
 	if len(server.Status().Peer) != 0 {
-		t.Fatal("failed installation retained peer state")
+		t.Fatal("rejected admission retained peer state")
 	}
 }
 func TestTunnelAuthenticationLossAndRevocation(t *testing.T) {
@@ -210,7 +206,7 @@ func TestTunnelAuthenticationLossAndRevocation(t *testing.T) {
 }
 
 // TestDisconnectAuthenticatedClient covers the upstream disconnect API with
-// Quantumcat's bootstrap, per-peer PSK, and real-TUN route callbacks.
+// Quantumcat's bootstrap and per-peer PSK.
 func TestDisconnectAuthenticatedClient(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -231,15 +227,6 @@ func TestDisconnectAuthenticatedClient(t *testing.T) {
 	var allow atomic.Bool
 	allow.Store(true)
 	server.AllowClient = func(key.NodePublic) bool { return allow.Load() }
-	var adds, removes atomic.Int32
-	server.OnTunnelPeer = func(_ key.NodePublic, add bool) error {
-		if add {
-			adds.Add(1)
-		} else {
-			removes.Add(1)
-		}
-		return nil
-	}
 	if err := server.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -252,18 +239,12 @@ func TestDisconnectAuthenticatedClient(t *testing.T) {
 	if _, err := client.Ping(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if adds.Load() != 1 {
-		t.Fatal("authenticated peer route was not installed")
-	}
 	allow.Store(false)
 	if !server.DisconnectClient(client.PublicKey()) {
 		t.Fatal("authenticated client was not disconnected")
 	}
 	if server.DisconnectClient(client.PublicKey()) {
 		t.Fatal("disconnected client remained installed")
-	}
-	if removes.Load() != 1 {
-		t.Fatal("authenticated peer route was not removed exactly once")
 	}
 	if len(server.Status().Peer) != 0 {
 		t.Fatal("disconnected client remained in the network map")
@@ -278,132 +259,7 @@ func TestDisconnectAuthenticatedClient(t *testing.T) {
 	if err := client.Renew(renewalCtx); err == nil {
 		t.Fatal("disconnected client renewed despite rejected admission")
 	}
-	if len(server.Status().Peer) != 0 || adds.Load() != 1 {
+	if len(server.Status().Peer) != 0 {
 		t.Fatal("rejected renewal reinstalled disconnected peer")
-	}
-}
-
-// memoryTUN exercises the real WireGuard device's TUN packet path without
-// changing the test host's routes or requiring root.
-type memoryTUN struct {
-	in, out chan []byte
-	done    chan struct{}
-	events  chan tun.Event
-	once    sync.Once
-}
-
-func newMemoryTUN() *memoryTUN {
-	return &memoryTUN{in: make(chan []byte, 16), out: make(chan []byte, 16), done: make(chan struct{}), events: make(chan tun.Event)}
-}
-func (t *memoryTUN) File() *os.File           { return nil }
-func (t *memoryTUN) Name() (string, error)    { return "memory", nil }
-func (t *memoryTUN) MTU() (int, error)        { return 1280, nil }
-func (t *memoryTUN) BatchSize() int           { return 1 }
-func (t *memoryTUN) Events() <-chan tun.Event { return t.events }
-func (t *memoryTUN) Close() error             { t.once.Do(func() { close(t.done); close(t.events) }); return nil }
-func (t *memoryTUN) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
-	select {
-	case <-t.done:
-		return 0, io.EOF
-	case p := <-t.in:
-		if len(packets) == 0 || len(slab) < len(p)+2*tun.ReadPacketSpacing {
-			return 0, tun.ErrTooManySegments
-		}
-		offset := tun.ReadPacketSpacing
-		packets[0] = tun.ReadPacket{Offset: offset, Size: copy(slab[offset:], p)}
-		return 1, nil
-	}
-}
-func (t *memoryTUN) Write(bufs [][]byte, offset int) (int, error) {
-	for _, b := range bufs {
-		select {
-		case <-t.done:
-			return 0, io.EOF
-		case t.out <- append([]byte(nil), b[offset:]...):
-		}
-	}
-	return len(bufs), nil
-}
-func TestIPModeHostPackets(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	relay := derpserver.New(key.NewNode(), t.Logf)
-	httpRelay := httptest.NewTLSServer(derpserver.Handler(relay))
-	defer httpRelay.Close()
-	defer relay.Close()
-	stun, closeSTUN := stuntest.ServeWithPacketListener(t, nettype.Std{})
-	defer closeSTUN()
-	si, _ := software.Generate()
-	ci, _ := software.Generate()
-	sp, _ := si.PublicKey(ctx)
-	cp, _ := ci.PublicKey(ctx)
-	server := Server(si, sp, key.NewNode(), func(yield func(protocol.PeerID, []byte) bool) { yield(protocol.ID(cp), cp) })
-	server.Region = &tailcfg.DERPRegion{RegionID: 1, RegionCode: "test", Nodes: []*tailcfg.DERPNode{{Name: "test", RegionID: 1, HostName: "127.0.0.1", IPv4: "127.0.0.1", IPv6: "none", DERPPort: httpRelay.Listener.Addr().(*net.TCPAddr).Port, STUNPort: stun.Port, STUNTestIP: "127.0.0.1", InsecureForTests: true}}}
-	st := newMemoryTUN()
-	server.TUN = st
-	server.Logf = t.Logf
-	if err := server.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer server.Close()
-	c, err := Client(ci, software.NewKEM, sp, server.TailcatAddr())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	ct := newMemoryTUN()
-	c.TUN = ct
-	c.Logf = t.Logf
-	startupCtx, stopStartup := context.WithTimeout(ctx, 45*time.Second)
-	_, err = c.Ping(startupCtx)
-	stopStartup()
-	if err != nil {
-		t.Fatalf("IP-mode bootstrap: %v", err)
-	}
-	packetCtx, stopPackets := context.WithTimeout(ctx, 20*time.Second)
-	defer stopPackets()
-	local := tailcat.NodeAddress(c.PublicKey()).As16()
-	remote := tailcat.NodeAddress(server.Key.Public()).As16()
-	// IPv6 + UDP. The memory device tests packet transport, not an OS UDP stack.
-	packet := make([]byte, 52)
-	packet[0] = 0x60
-	binary.BigEndian.PutUint16(packet[4:6], 12)
-	packet[6] = 17
-	packet[7] = 64
-	copy(packet[8:24], local[:])
-	copy(packet[24:40], remote[:])
-	binary.BigEndian.PutUint16(packet[40:42], 40000)
-	binary.BigEndian.PutUint16(packet[42:44], 9000)
-	binary.BigEndian.PutUint16(packet[44:46], 12)
-	copy(packet[48:], "qcat")
-	// IPv6 UDP pseudoheader checksum.
-	sum := uint32(12 + 17)
-	for j := 8; j < 40; j += 2 {
-		sum += uint32(binary.BigEndian.Uint16(packet[j : j+2]))
-	}
-	for j := 40; j < len(packet); j += 2 {
-		sum += uint32(binary.BigEndian.Uint16(packet[j : j+2]))
-	}
-	for sum > 65535 {
-		sum = (sum & 65535) + (sum >> 16)
-	}
-	binary.BigEndian.PutUint16(packet[46:48], ^uint16(sum))
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-packetCtx.Done():
-			t.Fatalf("TUN packet did not traverse authenticated WireGuard after bootstrap: %v", packetCtx.Err())
-		case <-ticker.C:
-			select {
-			case ct.in <- packet:
-			case <-packetCtx.Done():
-				t.Fatalf("TUN injection blocked: %v", packetCtx.Err())
-			}
-		case got := <-st.out:
-			if bytes.Equal(got, packet) {
-				return
-			}
-		}
 	}
 }
