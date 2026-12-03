@@ -223,8 +223,7 @@ func allow(b bucket, now time.Time, max int) (bucket, bool) {
 	return b, true
 }
 
-// Handle is serialized and bounds all caches. No work or state is allocated for
-// unknown identities, and encapsulation follows authentication and replay checks.
+// Handle is serialized and bounds all caches. Expire owns periodic cleanup.
 func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now time.Time) ([]byte, *Session) {
 	kind, b, err := Parse(packet)
 	if err != nil || (kind != ClientHello && kind != ClientFinish) {
@@ -249,7 +248,7 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 		// Discard competing transcripts before handing a PSK to the transport;
 		// otherwise a delayed finish could roll back a completed renewal.
 		for _, other := range s.pending {
-			if other != p && other.source == source && other.installing && !other.accepted {
+			if other != p && other.source == source && now.Before(other.expires) && other.installing && !other.accepted {
 				return nil, nil
 			}
 		}
@@ -273,6 +272,22 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 				clear(p.session.PSK[:])
 				if ok {
 					p.accepted = true
+					// Retry records have their own bounded capacity. Evict only a
+					// completed record; unfinished work keeps its full quota.
+					completed := 0
+					var oldest *pending
+					for _, entry := range s.pending {
+						if entry.accepted {
+							completed++
+							if oldest == nil || entry.expires.Before(oldest.expires) {
+								oldest = entry
+							}
+						}
+					}
+					if completed > 2048 {
+						clear(oldest.hk[:])
+						delete(s.pending, oldest.hash)
+					}
 				} else {
 					clear(p.hk[:])
 					delete(s.pending, h)
@@ -280,9 +295,6 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 			})
 		}
 		return ack, &session
-	}
-	if kind != ClientHello {
-		return nil, nil
 	}
 	// Version 1 assigns no semantics to the reserved bytes. The complete hello
 	// is transcript-bound, but non-zero extensions still require a new version.
@@ -293,9 +305,13 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 	if stamp < now.Unix()-120 || stamp > now.Unix()+120 {
 		return nil, nil
 	}
-	var ok bool
-	// A separate global budget precedes tag enumeration, table eviction and
-	// per-source allocation. Rotating transport keys cannot bypass this bound.
+	// Check source credit without allocating a record. Only hellos admitted by
+	// both buckets can create or evict a source record and enumerate peers.
+	current, known := s.limits[source]
+	next, ok := allow(current, now, 4)
+	if !ok {
+		return nil, nil
+	}
 	s.resolution, ok = allow(s.resolution, now, 128)
 	if !ok {
 		return nil, nil
@@ -304,22 +320,14 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 		s.limits = make(map[[32]byte]bucket)
 		s.peerLimits = make(map[[32]byte]bucket)
 	}
-	if _, exists := s.limits[source]; !exists && len(s.limits) >= 4096 {
+	if !known && len(s.limits) >= 4096 {
 		evictOldest(s.limits)
 	}
-	// Charge a sender's quota before the identity scan and the shared
-	// verification budget. Claimed identities must not consume another device's
-	// quota before authentication.
-	s.limits[source], ok = allow(s.limits[source], now, 4)
-	if !ok {
-		return nil, nil
-	}
+	s.limits[source] = next
 	// The first 32 bytes are a nonce-blinded tag, not the client's PeerID, so
 	// recover the real identity by recomputing each authorized peer's tag. One
-	// HMAC per authorized peer is far cheaper than the ML-DSA verification it
-	// gates, and the source bucket above bounds how often an unauthenticated
-	// sender can trigger the scan; the global resolution budget also bounds
-	// rotating sources. Everything downstream uses the real PeerID.
+	// HMAC per candidate selects the verification key. Both admission buckets
+	// bound these scans. Everything downstream uses the real PeerID.
 	id, pub := s.resolve(b[:32], b[96:128])
 	if len(pub) == 0 || ID(pub) != id {
 		return nil, nil
@@ -340,7 +348,7 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 	}
 	// Replay retention covers the full global token budget over five minutes,
 	// including its initial burst. Pending work also has an identity quota.
-	if len(s.replay) >= 64*301 || len(s.pending) >= 256 {
+	if len(s.replay) >= 64*301 || s.unfinished() >= 256 {
 		return nil, nil
 	}
 	hello := b[:helloSize]
@@ -356,7 +364,7 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 	}
 	owned := 0
 	for _, p := range s.pending {
-		if now.Before(p.expires) && p.session.Peer == id {
+		if !p.accepted && now.Before(p.expires) && p.session.Peer == id {
 			owned++
 		}
 	}
@@ -424,4 +432,15 @@ func evictOldest(table map[[32]byte]bucket) {
 	if !oldest.IsZero() {
 		delete(table, oldestKey)
 	}
+}
+
+// unfinished excludes bounded acknowledgement retries from admission quotas.
+func (s *Server) unfinished() int {
+	n := 0
+	for _, p := range s.pending {
+		if !p.accepted {
+			n++
+		}
+	}
+	return n
 }

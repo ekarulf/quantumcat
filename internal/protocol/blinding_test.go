@@ -185,8 +185,7 @@ func TestSourceRateTableStaysBoundedForUnknownTags(t *testing.T) {
 		t.Fatal("initial handshake rejected")
 	}
 	// Fill to the cap with entries older than the genuine sender's, so eviction
-	// has an unambiguous oldest victim. Keep the whole spread inside one second:
-	// Handle prunes idle entries older than that before it consults the cap.
+	// has an unambiguous oldest victim.
 	for i := range 4095 {
 		var key [32]byte
 		binary.BigEndian.PutUint32(key[:], uint32(i))
@@ -205,6 +204,15 @@ func TestSourceRateTableStaysBoundedForUnknownTags(t *testing.T) {
 	}
 	fresh := [32]byte{0xAB}
 	copy(unknown[8+32:8+64], fresh[:])
+	s.resolution = bucket{start: now}
+	s.Handle(ctx, fresh, unknown, now)
+	if _, ok := s.limits[oldest]; !ok {
+		t.Fatal("evicted a source before obtaining resolution credit")
+	}
+	if _, ok := s.limits[fresh]; ok {
+		t.Fatal("allocated a source before obtaining resolution credit")
+	}
+	s.resolution.tokens = 1
 	if reply, session := s.Handle(ctx, fresh, unknown, now); reply != nil || session != nil {
 		t.Fatal("accepted an unresolvable tag")
 	}

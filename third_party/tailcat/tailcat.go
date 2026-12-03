@@ -62,9 +62,9 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/tailscale/wireguard-go/device"
-	"github.com/tailscale/wireguard-go/tun"
 	go4mem "go4.org/mem"
 	"go4.org/netipx"
+	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
@@ -331,14 +331,12 @@ func NewPrivateKey() *PrivateKey {
 // but there's no controlclient involved, because there's
 // no control plane.
 type locoBackend struct {
-	// peerLifecycleMu orders complete installations, including route callbacks,
-	// against disconnection, eviction, and expiry. Admission hooks never hold it.
+	// peerLifecycleMu serializes installation, disconnection, eviction, and expiry.
+	// Admission hooks never hold it.
 	peerLifecycleMu  sync.Mutex
 	admissions       map[key.NodePublic]*bootstrapAdmission // guarded by peerLifecycleMu
 	bootstrapStopped chan struct{}
 	bootstrapClose   func()
-	tunDevice        tun.Device
-	tunnelPeer       func(key.NodePublic, bool) error
 	peerValid        map[key.NodePublic]func() bool
 	peerOwners       map[key.NodePublic][32]byte
 	peerInstalled    map[key.NodePublic]time.Time
@@ -379,6 +377,10 @@ type locoBackend struct {
 	eps          []netip.AddrPort // our current local UDP endpoints, sorted
 	closeOnce    sync.Once
 	closed       bool // guarded by mu; rejects late legacy hook results
+
+	// Instance IDs distinguish restarted legacy clients that reuse their node key.
+	clientInstance map[key.NodePublic]meowInstanceID
+	meowInstance   meowInstanceID
 }
 
 const maxSessionsPerIdentity = 16
@@ -466,12 +468,6 @@ func (b *locoBackend) Close() error {
 type Server struct {
 	BootstrapCleanup func()
 	BootstrapClose   func()
-	// TUN enables IP mode. OnTunnelPeer installs/removes only an authenticated
-	// peer's host route. It must be set together with TUN.
-	// Route callbacks are serialized with peer installation and disconnection;
-	// they must not synchronously call DisconnectClient or Close.
-	TUN          tun.Device
-	OnTunnelPeer func(key.NodePublic, bool) error
 	// Bootstrap replaces legacy Meow authorization when non-nil.
 	// The callback runs on a bounded, serialized worker.
 	Bootstrap func(key.NodePublic, []byte) ([]byte, *AuthenticatedPeer)
@@ -721,14 +717,7 @@ func (s *Server) startLocked(ctx context.Context) error {
 	sys.Set(bus)
 	sys.Set(health.NewTracker(bus))
 
-	netMon, err := netmon.New(bus, func(format string, args ...any) {
-		logf(format, args...)
-	})
-	if err != nil {
-		lb.Close() // closes the subsystems started so far
-		return fmt.Errorf("netmon.New: %w", err)
-	}
-	sys.Set(netMon)
+	sys.Set(newNetMon(bus, logf))
 
 	dialer := &tsdial.Dialer{Logf: logf} // mutated below (before used)
 	sys.Set(dialer)
@@ -738,8 +727,6 @@ func (s *Server) startLocked(ctx context.Context) error {
 
 	lb.isServer = true
 	lb.bootstrapClose = s.BootstrapClose
-	lb.tunDevice = s.TUN
-	lb.tunnelPeer = s.OnTunnelPeer
 	if s.Bootstrap != nil {
 		lb.authenticated = true
 		lb.peerPSKs = make(map[key.NodePublic]PresharedKey)
@@ -810,9 +797,6 @@ func (s *Server) startLocked(ctx context.Context) error {
 					lb.mu.Unlock()
 					for _, k := range removed {
 						lb.sys.Engine.Get().SyncDevicePeer(k)
-						if lb.tunnelPeer != nil {
-							lb.tunnelPeer(k, false)
-						}
 					}
 					lb.peerLifecycleMu.Unlock()
 					continue
@@ -904,12 +888,13 @@ func (s *Server) startLocked(ctx context.Context) error {
 			return true // server ignores meowed
 		}
 		if _, discoPub, ok := ParseMeowPing(pkt); ok {
+			inst := parseMeowInstance(pkt)
 			mc := lb.sys.MagicSock.Get()
 			go func() {
 				// Only reply once the client is fully added as a peer:
 				// "meowed" is the ack that tells the client it can
 				// start dialing. Disallowed clients get no reply.
-				if lb.onMeow(src, discoPub) {
+				if lb.onMeow(src, discoPub, inst) {
 					mc.SendDERPPacketTo(src, regionID, EncodeMeowed())
 				}
 			}()
@@ -929,10 +914,6 @@ func (s *Server) startLocked(ctx context.Context) error {
 	}
 	ns.ProcessLocalIPs = true
 	ns.ProcessSubnets = true
-	if s.TUN != nil {
-		ns.ProcessLocalIPs = false
-		ns.ProcessSubnets = false
-	}
 	ns.GetTCPHandlerForFlow = func(src, dst netip.AddrPort) (handler func(net.Conn), intercept bool) {
 		if dst.Addr() == lb.addr {
 			if ln := s.listenerForPort("tcp", dst.Port()); ln != nil {
@@ -1045,18 +1026,6 @@ func appendListenerPorts(ranges []filter.PortRange, m map[uint16]*listener) []fi
 // s.listenerMu must be held.
 func (s *Server) buildFilterLocked() *filter.Filter {
 	lb := s.lb
-	if s.TUN != nil {
-		local := new(netipx.IPSetBuilder)
-		local.AddPrefix(lb.addrPrefix)
-		set, _ := local.IPSet()
-		rules := []filter.Match{{
-			IPProto: views.SliceOf([]ipproto.Proto{ipproto.TCP, ipproto.UDP, ipproto.ICMPv6}),
-			Srcs:    []netip.Prefix{netip.MustParsePrefix("fd7a:7163:6174::/48")},
-			Dsts:    []filter.NetPortRange{{Net: lb.addrPrefix, Ports: allPorts}},
-		}}
-		return filter.New(rules, nil, set, tailcatULASet(), nil, lb.logf)
-	}
-
 	selfPorts := []filter.PortRange{allPorts}
 	if s.ServedTCPPorts != nil {
 		selfPorts = appendListenerPorts(slices.Clone(s.ServedTCPPorts), s.tcpListeners)
@@ -1258,13 +1227,7 @@ func (s *Server) DisconnectClient(k key.NodePublic) bool {
 	if job := s.lb.admissions[k]; job != nil {
 		job.cancelled = true
 	}
-	removed := s.lb.removeAuthenticatedPeer(k)
-	if removed && s.lb.tunnelPeer != nil {
-		if err := s.lb.tunnelPeer(k, false); err != nil {
-			s.lb.logf("removing disconnected tunnel peer: %v", err)
-		}
-	}
-	return removed
+	return s.lb.removeAuthenticatedPeer(k)
 }
 
 // TailcatAddr returns the tailcat address that clients use to connect to this
@@ -1376,9 +1339,21 @@ func (a Addr) Resolve(ctx context.Context, opts ...any) (Addr, error) {
 	if err := ci.Expand(ctx, opts...); err != nil {
 		return "", err
 	}
-	// Keep the address short: two relay nodes suffice.
+	// Keep the address short: two relay nodes suffice. STUN-only nodes
+	// are dropped by wireRegionOf when the address is encoded, so take
+	// the first two usable nodes here rather than a raw prefix of the
+	// region's node list, which STUN-only nodes may fill.
 	for _, r := range ci.Region {
-		r.Nodes = r.Nodes[:min(2, len(r.Nodes))]
+		var nodes []*tailcfg.DERPNode
+		for _, n := range r.Nodes {
+			if !n.STUNOnly {
+				nodes = append(nodes, n)
+				if len(nodes) == 2 {
+					break
+				}
+			}
+		}
+		r.Nodes = nodes
 	}
 	ci.RegionID = 0
 	return ci.Addr(), nil
@@ -1662,6 +1637,25 @@ func (ci *ConnInfo) Expand(ctx context.Context, opts ...any) error {
 			return fmt.Errorf("fetching DERPMap for region %v: %w", ci.RegionID, err)
 		}
 	}
+	// A DERP map may come from an untrusted source (a provided map or a
+	// fetched URL). JSON nulls decode to nil pointers, which the region
+	// lookups and shuffles below dereference. Work on a copy that drops
+	// them, leaving the caller's map untouched.
+	cleaned := make(map[tailcfg.DERPRegionID]*tailcfg.DERPRegion, len(dm.Regions))
+	for rid, r := range dm.Regions {
+		if r == nil {
+			continue
+		}
+		c := *r
+		c.Nodes = nil
+		for _, n := range r.Nodes {
+			if n != nil {
+				c.Nodes = append(c.Nodes, n)
+			}
+		}
+		cleaned[rid] = &c
+	}
+	dm = &tailcfg.DERPMap{Regions: cleaned}
 	if ci.RegionID == -1 {
 		// Shuffle each DERP region's nodes.
 		for _, r := range dm.Regions {
@@ -1724,9 +1718,6 @@ func (b *locoBackend) peerConfig(k key.NodePublic) (_ wgcfg.PeerConfig, ok bool)
 		// We're the client; the server is our only peer and may send
 		// from any address (it can act as an exit node).
 		if k == b.serverPub {
-			if b.tunDevice != nil {
-				return withPSK([]netip.Prefix{pfxOf(tcAddrForKey(k))}), true
-			}
 			return withPSK([]netip.Prefix{pfxOf(tcAddrForKey(k)), allIPv6}), true
 		}
 		return wgcfg.PeerConfig{}, false
@@ -1992,11 +1983,16 @@ func (lb *locoBackend) Start() error {
 	return nil
 }
 
-// onMeow handles a MeowPing from the client with node key src and
-// disco key discoPub, adding it as a WireGuard peer. It reports
-// whether the client is allowed and configured, meaning a "meowed"
-// acknowledgment may be sent.
-func (b *locoBackend) onMeow(src key.NodePublic, discoPub key.DiscoPublic) bool {
+// onMeow handles a MeowPing from the client with node key src, disco
+// key discoPub, and instance ID inst, adding it as a WireGuard peer. It
+// reports whether the client is allowed and configured, meaning a
+// "meowed" acknowledgment may be sent.
+//
+// A meow from a known client with a different instance ID comes from a
+// new process using the same node key, such as a restarted client. The
+// server then stops trusting the old process's direct path (see
+// resetClientPathLocked).
+func (b *locoBackend) onMeow(src key.NodePublic, discoPub key.DiscoPublic, inst meowInstanceID) bool {
 	b.logf("got meow from %v", src.String())
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -2004,6 +2000,12 @@ func (b *locoBackend) onMeow(src key.NodePublic, discoPub key.DiscoPublic) bool 
 		return false
 	}
 	if _, ok := b.clients[src]; ok {
+		if b.clientInstance[src] != inst {
+			b.logf("client %v restarted; resetting its path", src.ShortString())
+			b.clientInstance[src] = inst
+			b.resetClientPathLocked(src)
+			go b.advertiseEndpoints()
+		}
 		return true
 	}
 	if b.allowClient != nil {
@@ -2027,6 +2029,7 @@ func (b *locoBackend) onMeow(src key.NodePublic, discoPub key.DiscoPublic) bool 
 		}
 	}
 
+	mak.Set(&b.clientInstance, src, inst)
 	return b.addClientLocked(src, discoPub)
 }
 
@@ -2098,8 +2101,8 @@ func (b *locoBackend) setNetworkMapLocked() {
 	b.sys.Netstack.Get().UpdateNetstackIPs(nm)
 }
 
-// removeAuthenticatedPeer rolls back all networking state after a failed install.
-// The caller must hold peerLifecycleMu through any accompanying route removal.
+// removeAuthenticatedPeer removes the peer from the network map and WireGuard.
+// The caller must hold peerLifecycleMu.
 func (b *locoBackend) removeAuthenticatedPeer(k key.NodePublic) bool {
 	b.mu.Lock()
 	_, removed := b.clients[k]
@@ -2107,6 +2110,7 @@ func (b *locoBackend) removeAuthenticatedPeer(k key.NodePublic) bool {
 		job.cancelled = true
 	}
 	delete(b.clients, k)
+	delete(b.clientInstance, k)
 	delete(b.peerPSKs, k)
 	delete(b.peerValid, k)
 	delete(b.peerOwners, k)
@@ -2124,6 +2128,30 @@ func (b *locoBackend) removeAuthenticatedPeer(k key.NodePublic) bool {
 	b.mu.Unlock()
 	b.sys.Engine.Get().SyncDevicePeer(k)
 	return removed
+}
+
+// resetClientPathLocked makes magicsock stop trusting the direct UDP
+// path it has for the connected client k, which may lead to an earlier
+// process using k. Otherwise the server would keep sending only to that
+// path, including its WireGuard handshake response to the new process,
+// which would then wait about 5 s for the handshake retry (see issue
+// #199). Until a new direct path is confirmed, magicsock also sends
+// over DERP.
+//
+// Magicsock does this when a peer's disco key changes, but that can't
+// signal a restarted client: its disco key is derived from its node key,
+// so it's the same in every process. Instead, this briefly gives
+// magicsock a throwaway disco key for k and then the real one again.
+// Each change resets the path in place. Removing and re-adding k
+// wouldn't work, because the WireGuard peer would keep sending through
+// the removed magicsock endpoint. b.mu must be held.
+func (b *locoBackend) resetClientPathLocked(k key.NodePublic) {
+	n := b.clients[k]
+	mc := b.sys.MagicSock.Get()
+	tmp := n.Clone()
+	tmp.DiscoKey = key.NewDisco().Public()
+	mc.UpsertPeer(tmp.View())
+	mc.UpsertPeer(n.View())
 }
 
 func (b *locoBackend) Status() *ipnstate.Status {
@@ -2164,8 +2192,18 @@ func tcAddrForKey(k key.NodePublic) netip.Addr {
 	return netip.AddrFrom16(a)
 }
 
+// tcpTimeWaitTimeout is how long a closed TCP connection in the
+// netstack stays in TIME-WAIT, replacing gVisor's 60 second default.
+//
+// TIME-WAIT endpoints cost memory, and while
+// one exists, gVisor's TCP forwarder drops a new SYN for the same
+// 4-tuple (gvisor/gvisor#15013), stalling dials that reuse a recent
+// ephemeral port. Five seconds still covers a few retransmissions of
+// the peer's FIN if our final ACK is lost.
+const tcpTimeWaitTimeout = 5 * time.Second
+
 func newNetstack(logf logger.Logf, sys *tsd.System) (*netstack.Impl, error) {
-	return netstack.Create(logf,
+	ns, err := netstack.Create(logf,
 		sys.Tun.Get(),
 		sys.Engine.Get(),
 		sys.MagicSock.Get(),
@@ -2173,13 +2211,37 @@ func newNetstack(logf logger.Logf, sys *tsd.System) (*netstack.Impl, error) {
 		sys.DNSManager.Get(),
 		sys.ProxyMapper(),
 	)
+	if err != nil {
+		return nil, err
+	}
+	opt := tcpip.TCPTimeWaitTimeoutOption(tcpTimeWaitTimeout)
+	if err := ns.SetTransportProtocolOption(tcp.ProtocolNumber, &opt); err != nil {
+		ns.Close()
+		return nil, fmt.Errorf("setting TCP TIME-WAIT timeout: %v", err)
+	}
+	return ns, nil
+}
+
+// netmonNew is netmon.New, replaced in tests.
+var netmonNew = netmon.New
+
+// newNetMon returns a network monitor for bus. If the OS network state
+// can't be monitored, such as in sandboxes without netlink access, it
+// returns a static monitor instead. Tailcat's userspace network stack
+// works without one; it just can't react to network changes.
+func newNetMon(bus *eventbus.Bus, logf logger.Logf) *netmon.Monitor {
+	netMon, err := netmonNew(bus, logf)
+	if err != nil {
+		logf("can't monitor network changes, continuing without: %v", err)
+		return netmon.NewStatic()
+	}
+	return netMon
 }
 
 // createEngine creates the wgengine.Engine with userspace networking.
 func createEngine(logf logger.Logf, lb *locoBackend) (err error) {
 	sys := &lb.sys
 	conf := wgengine.Config{
-		Tun:           lb.tunDevice,
 		ListenPort:    0,
 		NetMon:        sys.NetMon.Get(),
 		Dialer:        sys.Dialer.Get(),
@@ -2219,7 +2281,6 @@ func createEngine(logf logger.Logf, lb *locoBackend) (err error) {
 // and is useful to test connectivity first or to measure the relay
 // round-trip time.
 type Client struct {
-	TUN            tun.Device
 	Bootstrap      func(context.Context, func([]byte) error, <-chan []byte) (PresharedKey, error)
 	bootstrapInbox chan []byte
 	// Server is the tailcat address identifying the server to connect to.
@@ -2303,11 +2364,12 @@ func (c *Client) initLocked() error {
 		return errors.New("legacy tailcat address lacks a separate disco key; generate a new address with an updated tailcat server")
 	}
 	lb := newLocoBackend(c.nodeKeyLocked(), ci.PresharedKey)
-	lb.tunDevice = c.TUN
 	if c.Bootstrap != nil {
 		lb.authenticated = true
 		lb.presharedKey = PresharedKey{}
 		c.bootstrapInbox = make(chan []byte, 16)
+	} else {
+		cryptorand.Read(lb.meowInstance[:])
 	}
 	lb.logf = logf
 	lb.dm = &tailcfg.DERPMap{}
@@ -2319,14 +2381,7 @@ func (c *Client) initLocked() error {
 	sys.Set(bus)
 	sys.Set(health.NewTracker(bus))
 
-	netMon, err := netmon.New(bus, func(format string, args ...any) {
-		logf(format, args...)
-	})
-	if err != nil {
-		lb.Close() // closes the subsystems started so far
-		return fmt.Errorf("netmon.New: %w", err)
-	}
-	sys.Set(netMon)
+	sys.Set(newNetMon(bus, logf))
 
 	dialer := &tsdial.Dialer{Logf: logf} // mutated below (before used)
 	sys.Set(dialer)
@@ -2377,9 +2432,6 @@ func (c *Client) initLocked() error {
 		return fmt.Errorf("newNetstack: %w", err)
 	}
 	ns.ProcessLocalIPs = true // required to even reply to TCP SYNs client sends out
-	if c.TUN != nil {
-		ns.ProcessLocalIPs = false
-	}
 	ns.GetTCPHandlerForFlow = func(src, dst netip.AddrPort) (handler func(net.Conn), intercept bool) {
 		return nil, true // don't accept any incoming connections to client
 	}
@@ -2395,10 +2447,6 @@ func (c *Client) initLocked() error {
 	localNets.AddPrefix(lb.addrPrefix)
 	local, _ := localNets.IPSet()
 	e.SetFilter(filter.New(nil, nil, local, tailcatULASet(), nil, logf))
-	if c.TUN != nil {
-		rules := []filter.Match{{IPProto: views.SliceOf([]ipproto.Proto{ipproto.TCP, ipproto.UDP, ipproto.ICMPv6}), Srcs: []netip.Prefix{pfxOf(tcAddrForKey(lb.serverPub))}, Dsts: []filter.NetPortRange{{Net: lb.addrPrefix, Ports: allPorts}}}}
-		e.SetFilter(filter.New(rules, nil, local, tailcatULASet(), nil, logf))
-	}
 	dialer.UseNetstackForIP = func(ip netip.Addr) bool {
 		_, ok := lb.peerByIP(ip)
 		return ok
@@ -2448,12 +2496,15 @@ func (c *Client) Close() error {
 	c.renewMu.Lock()
 	defer c.renewMu.Unlock()
 	c.startMu.Lock()
-	defer c.startMu.Unlock()
 	c.closed = true
-	if c.lb == nil {
+	lb := c.lb
+	// Backend teardown can take time. The closed flag prevents new work,
+	// and renewMu keeps renewal serialized with teardown.
+	c.startMu.Unlock()
+	if lb == nil {
 		return nil // never used
 	}
-	return c.lb.Close()
+	return lb.Close()
 }
 
 // PingResult is the result of a successful [Client.Ping] call.
@@ -2577,7 +2628,7 @@ func (c *Client) ping(ctx context.Context) (PingResult, error) {
 
 	dstNode := c.ci.ServerPublic.NodePublic
 	derpRegion := c.lb.derpRegionID()
-	pkt := EncodeMeowPing(c.lb.pub, mc.DiscoPublicKey())
+	pkt := appendMeowInstance(EncodeMeowPing(c.lb.pub, mc.DiscoPublicKey()), c.lb.meowInstance)
 
 	// DERP delivery is best effort: the relay drops packets sent to a
 	// key that isn't connected yet, so the ping (or its ack) is lost

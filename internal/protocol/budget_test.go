@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/ekarulf/quantumcat/internal/crypto/provider/software"
 )
 
 func TestRejectedPacketsDoNotSweepTables(t *testing.T) {
@@ -53,4 +55,53 @@ func TestInvalidFinishDoesNotEnumerateAuthority(t *testing.T) {
 	finish[len(finish)-1] ^= 1
 	s.Authorized = func(func(PeerID, []byte) bool) { t.Fatal("unauthenticated finish enumerated peers") }
 	s.Handle(context.Background(), src, finish, now)
+}
+
+func TestSourceAtLimitLeavesResolutionCreditForRenewal(t *testing.T) {
+	s, client, hello, src, now := fixture(t)
+	ctx := t.Context()
+	reply, _ := s.Handle(ctx, src, hello, now)
+	_, finish, err := client.Complete(ctx, reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, session := s.Handle(ctx, src, finish, now)
+	if session == nil || !client.Accepted(ack) {
+		t.Fatal("initial handshake failed")
+	}
+	session.Installed(true)
+
+	at := now.Add(time.Second)
+	otherKeys := session.Keys
+	otherKeys.WG[0] ^= 1
+	other, otherHello, err := NewClient(ctx, client.identity, software.NewKEM, client.serverPublic, otherKeys, s.Keys, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	s.limits[otherKeys.WG] = bucket{start: at, tokens: 0}
+	s.resolution = bucket{start: at, tokens: 1}
+	if reply, _ := s.Handle(ctx, otherKeys.WG, otherHello, at); reply != nil {
+		t.Fatal("source over its limit was admitted")
+	}
+
+	renewal, hello, err := NewClient(ctx, client.identity, software.NewKEM, client.serverPublic, session.Keys, s.Keys, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer renewal.Close()
+	reply, _ = s.Handle(ctx, src, hello, at)
+	psk, finish, err := renewal.Complete(ctx, reply)
+	if err != nil {
+		t.Fatalf("renewal with one remaining resolution credit: %v", err)
+	}
+	ack, renewed := s.Handle(ctx, src, finish, at)
+	if renewed == nil || renewed.PSK != psk || psk == session.PSK || !renewal.Accepted(ack) {
+		t.Fatal("renewal did not install the fresh PSK with the resolution bucket exhausted")
+	}
+	renewed.Installed(true)
+	s.Authorized = nil
+	if ack, _ := s.Handle(ctx, src, finish, at); ack != nil {
+		t.Fatal("revoked peer received a cached acknowledgement")
+	}
 }

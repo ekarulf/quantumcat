@@ -140,43 +140,45 @@ the transcript hash to identify the session. Type 4 is an authenticated
 acknowledgement, replacing the design's optional Error message. This handles
 lost finishes without premature client peer installation. Repeated finishes
 resend the acknowledgement without reinstalling a peer.
-Acceptance is committed only after transport and any TUN route installation
-succeed. Installation failure erases the pending keys and acknowledgement state;
+Acceptance is committed only after transport installation
+succeeds. Installation failure erases the pending keys and acknowledgement state;
 repeated finishes cannot turn a failed installation into a successful handshake.
 
 The server installs the peer after ClientFinish verification; the client waits
 for ServerAccepted. Legacy Meow packets never authorize a Quantumcat peer.
 Failures are silent to unauthenticated senders.
 
-Limits: a 64-packet serialized server queue, four hellos/second per source before
-the shared 64-verifications/second budget, and four new handshakes/second per
-PeerID only after signature verification. Invalid signatures cannot consume
-the claimed identity's quota. Token buckets refill continuously, with initial
-burst capacities of 4/64/4 respectively (not strict rolling-window maxima).
-Idle rate-table entries can be discarded after one second, when their buckets
-would be full again. There are 256 pending handshakes (at most eight per
-authenticated identity, shared across its source keys), 19,264 replay
-entries, 4096 entries in each separate source/identity rate table, and 4096
-installed sessions. The global budget is a resource bound, not a guarantee
-against distributed denial of service. Unknown peers trigger no signature work,
-encapsulation, or peer installation, and occupy no state beyond the single
-bounded per-source rate entry described below. They also trigger no filesystem
-I/O, though that is a requirement on the caller-supplied authorized set, which
-must be served from memory, rather than something the protocol layer enforces.
+The server queue holds 64 packets. Four continuously refilled token buckets
+bound ClientHello work. Each bucket starts full and its burst capacity equals
+its per-second rate.
 
-ClientHello processing runs in this order: framing and exact-size checks, the
-cheap field checks above, the timestamp window, the per-source bucket, blinded
-tag resolution, the shared verification budget, replay and capacity checks,
-ML-DSA verification, then the per-PeerID bucket and encapsulation. Resolution
-costs one HMAC-SHA-384 per authorized peer over 48 bytes, so it is far cheaper
-than the ML-DSA verification it gates, and the per-source bucket caps how often
-an unauthenticated sender can trigger it. Because resolution precedes the shared
-budget, an unresolvable tag cannot consume verification capacity. Because the
-per-PeerID bucket follows verification, constructing another peer's tag cannot
-spend that peer's authenticated quota. A well-formed hello from an unknown
-source does now occupy one bounded per-source rate entry before its tag is
-resolved; that table is still capped at 4096 with oldest-first eviction, and the
-threat model already assumes attackers know authorized PeerIDs.
+| Operation | Rate |
+| --- | --- |
+| Hello admission per transport source | 4/second |
+| Tag resolution across all sources | 128/second |
+| Signature verification across all sources | 64/second |
+| New handshakes per authenticated PeerID | 4/second |
+
+After checking framing, field bindings and timestamp, the server checks the
+source's available credit. A source already at its limit spends no shared
+resolution credit. Admitting a hello charges both the source and global
+resolution budgets. Only then may the server create a source entry, evict the
+oldest entry if the table is full, or scan the in-memory authorized set. The
+scan costs one HMAC-SHA-384 per candidate. A matching tag can proceed to the
+shared verification budget, replay and capacity checks, ML-DSA verification,
+the per-PeerID budget and encapsulation. Rotating sources still share the
+resolution budget and can exhaust it. ClientFinish bypasses the hello budgets.
+The server checks the accessed transcript's expiry, source and finish proof
+before rechecking authorization.
+
+The server holds at most 256 unfinished handshakes (eight per authenticated
+identity across its sources), 19,264 replay entries, 4,096 entries in each of
+the source and identity rate tables, and 4,096 installed sessions. Periodic
+cleanup erases expired pending secrets and replay entries, and drops idle rate
+entries after their buckets have refilled. Packet processing checks the expiry
+of accessed pending and replay records without sweeping the tables. An unknown
+tag can occupy a bounded source entry. Authorization lookup uses in-memory
+pairing data supplied by the application.
 
 Enumeration also makes two authenticated paths linear in the size of the
 authorized set: ClientFinish re-checks the resolved PeerID against it, and each
@@ -198,12 +200,16 @@ for the same source (and erases their key material). A second installation for
 that source cannot begin while the first is outstanding. Only the surviving
 committed transcript may resend its cached acknowledgement.
 
-The server updates the peer's PSK in place before acknowledging; the client
-updates its PSK after the authenticated acknowledgement and schedules a fresh
-WireGuard handshake on the next user packet. Existing WireGuard traffic keys
-are retained through the transition. Node addresses, routes, netstack and TCP/
-UDP sockets are not recreated. Failed client attempts retry after five seconds;
-there is no process-lifetime deadline. Both endpoints require renewal support.
+The server updates the peer's PSK in place before acknowledging. After the
+authenticated acknowledgement, the client installs the fresh PSK and requests
+a WireGuard handshake on outbound traffic. `Renew` returns at that point.
+Immediate traffic can still use an existing send key, and a delayed or lost
+handshake can extend its use. Old receive keys may remain valid after a new
+send key is active. See DESIGN §22.6 for the recovery guarantee.
+
+The existing node addresses, routes, netstack, and TCP/UDP sockets survive
+renewal. Failed client attempts retry after five seconds with no process-lifetime
+deadline. Both endpoints require renewal support.
 
 ## Swift helper
 
@@ -274,11 +280,6 @@ datagram, never delivery of a partial message. Complete duplicate datagrams may
 still be delivered; the application owns replay handling. This framing does not
 change the bootstrap or WireGuard protocol.
 
-Unauthenticated CPU work has a separate global token bucket: 128 tag-resolution
-attempts per second (including an initial burst of 128), before source-table
-eviction or peer enumeration. Signature verification retains its separate
-64/second budget. Unknown finishes and server-directed message types perform
-no table sweeps. Full expiry runs through periodic BootstrapCleanup; accesses
-check record expiry explicitly. Memory caps remain enforced even between sweeps.
-Valid finishes bypass the hello budgets; unauthenticated hello floods can still
-consume shared hello capacity, so these bounds are not a fairness guarantee.
+Completed handshake acknowledgement retries do not consume the 256 unfinished
+handshake slots or the eight unfinished handshakes per identity. At most 2,048
+completed retry records are retained; the oldest is evicted on overflow.

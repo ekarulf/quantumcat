@@ -442,7 +442,8 @@ On receiving ClientHello:
    the discovery key is non-zero, server_peer_id names this server, and the
    reserved bytes are zero.
 6. Check timestamp/freshness.
-7. Apply per-source rate limiting.
+7. Check source credit, then charge the global resolution budget before
+   recording the source debit or creating or evicting a source entry.
 8. Resolve client_peer_tag to an authorized PeerID.
 9. Reject unresolvable tags.
 10. Charge the shared verification budget.
@@ -456,16 +457,14 @@ This order is intentional.
 
 An unauthenticated Internet/DERP sender should not be able to induce expensive post-quantum work beyond a signature verification.
 
-Blinding replaces the old O(1) map lookup on a raw PeerID with a scan that
-recomputes each authorized peer's expected tag under the received nonce. The
-authorized set is small and held in memory, and one 48-byte HMAC-SHA-384 per
-peer is far cheaper than the ML-DSA verification it gates, so the scan does not
-meaningfully change unauthenticated DoS exposure. Two ordering details keep it
-that way: the per-source bucket is charged *before* the scan, and the shared
-verification budget is charged *after* it, so an unresolvable tag cannot spend
-verification capacity. The per-PeerID bucket is still charged only after a
-successful signature check, so constructing another peer's tag cannot drain that
-peer's quota.
+Blinded tag resolution costs one HMAC-SHA-384 per candidate in the in-memory
+authorized set. Resolution admits up to four hellos per second per source and
+128 per second across all sources, with matching initial burst capacities.
+Checking the source allowance first preserves shared credit when an existing
+source exceeds its quota. The global check bounds scans, source allocations
+and oldest-entry evictions even as source keys change. The separate shared
+signature-verification budget admits only resolvable tags. The per-PeerID
+budget is charged after signature verification.
 
 Comparisons use a constant-time equality check, and resolution never touches the
 filesystem: authorization state is reloaded into memory out of band.
@@ -706,8 +705,9 @@ Client                                      Server
   │ ML-DSA signed ClientHello                 │
   ├───────────────────────────────────────────►│
   │                                            │
+  │                           check freshness  │
+  │                           check budgets    │
   │                           resolve peer tag │
-  │                           check freshness │
   │                           verify ML-DSA   │
   │                                            │
   │                           encapsulate to  │
@@ -784,9 +784,16 @@ Because the ML-KEM client private key is freshly generated for the connection an
 Each renewal generates another independent ephemeral ML-KEM key. If an attacker
 captures normal process memory and current session keys, then loses access
 before a later renewal begins, the fresh ML-KEM shared secret makes the renewed
-PSK independent of the captured state. After one successful uncompromised
-renewal, that earlier snapshot is insufficient to follow the session. This
-property does not require a persistent root or server-side ratchet state.
+PSK independent of the captured state. On success, `Renew` has installed the
+fresh PSK and requested a WireGuard handshake. The first outbound application
+packet after return can still use an existing send key. A delayed or lost
+handshake can extend that period.
+
+For each direction, the earlier snapshot ceases to reveal traffic encrypted
+with keys derived from the fresh PSK. WireGuard may continue to accept packets
+under an older receive key during the transition. The API reports neither the
+active traffic-key generation nor when old receive keys retire. A later
+handshake timestamp or a successful probe cannot establish either event.
 
 This is recovery from an ended snapshot or offline compromise, not protection
 from continuing endpoint control. An attacker that remains able to execute in
@@ -1024,7 +1031,9 @@ field/source binding checks
         ↓
 timestamp check
         ↓
-per-source rate limit
+check source credit
+        ↓
+shared resolution budget, then record source debit
         ↓
 blinded tag -> authorized PeerID
         ↓
@@ -1049,13 +1058,10 @@ Never perform:
 
 for unknown peers.
 
-Rate limits should exist:
-
-```text
-per DERP source/node key
-per client PeerID
-global
-```
+ClientFinish uses its transcript hash for direct lookup and validates its
+expiry, source and proof before authorization. It uses neither global hello
+budget. Periodic bootstrap cleanup owns full expiry of the pending, replay and
+rate tables. Individual packet handlers check the records they use.
 
 Do not trust an IP address alone because DERP may hide the original path.
 
@@ -1526,97 +1532,18 @@ Reject trailing unexpected bytes.
 
 ---
 
-# 40. VPN modes
+# 40. Userspace transport
 
-Implement in phases.
-
-## Phase 1: Tailcat-compatible transport
-
-Support:
-
-```bash
-qcat serve
-qcat forward
-qcat socks
-```
-
-This proves:
-
-* PQ handshake
-* DERP bootstrap
-* WireGuard PSK integration
-* NAT traversal
-* authentication
-* Secure Enclave bridge
-
-before adding system routing.
-
-## Phase 2: point-to-point TUN
-
-Add:
-
-```bash
-qcat up outpost
-```
-
-Result:
-
-```text
-client                     server
-
-100.100.x.2/32             100.100.x.1/32
-      │                           │
-     TUN                         TUN
-      │                           │
-      └────── WireGuard ──────────┘
-```
-
-Use a private ULA IPv6 prefix or another explicitly configured range rather than colliding with real Tailscale addressing.
-
-Prefer IPv6 internally because point-to-point address management is simpler.
-
-Example:
-
-```text
-fd7a:7163:6174::/48
-```
-
-but choose the final prefix deliberately before release.
+Quantumcat uses Tailcat’s userspace network stack for TCP and UDP services,
+SSH, Mosh, and SOCKS5. Applications reach a published service through a
+local forward, proxy, or SSH ProxyCommand.
 
 ---
 
 # 41. Routing
 
-Initial `qcat up` should only install a host route to the remote Quantumcat peer.
-
-Example:
-
-```text
-qcat up outpost
-```
-
-creates:
-
-```text
-fdxx::1 -> qcat tunnel
-```
-
-Do not initially implement:
-
-```text
-0.0.0.0/0
-::/0
-LAN subnet routing
-DNS interception
-```
-
-Later:
-
-```bash
-qcat up outpost --route 10.0.0.0/24
-```
-
-can enable subnet routing.
+Peer IPv6 addresses in `fd7a:7163:6174::/48` belong to the userspace network
+stack. The operating system keeps its existing interfaces and routes.
 
 ---
 
@@ -1637,7 +1564,6 @@ qcat serve
 qcat connect
 qcat forward
 qcat socks
-qcat up
 qcat down
 qcat status
 qcat debug
@@ -1651,10 +1577,6 @@ qcat identity init --name macbook
 
 ```bash
 qcat peer add outpost outpost.qpeer
-```
-
-```bash
-qcat up outpost
 ```
 
 ```bash
@@ -1790,3 +1712,19 @@ Still:
 
 * limit lifetime of shared secrets
 * overwrite byte buffers wher
+
+## Renewal availability decision
+
+The current protocol deliberately keeps signed renewal on the bootstrap DERP
+path. An established direct WireGuard path cannot carry bootstrap frames.
+Clients attempt renewal after 45 minutes; servers remove the peer when its
+one-hour authenticated lease expires. A DERP outage lasting through that expiry
+therefore terminates a healthy direct tunnel. Application traffic and TSMP
+probes do not extend the lease. Relay recovery permits a fresh authenticated
+bootstrap, but existing application flows are not guaranteed to recover.
+
+This retains a relay availability dependency without trusting the relay for
+authentication or confidentiality. It avoids adding an in-band control service
+and its framing, replay, identity binding, revocation, and downgrade surface
+until that protocol can be designed and reviewed. We do not extend leases on
+the basis of unauthenticated liveness. In-band renewal remains future work.
