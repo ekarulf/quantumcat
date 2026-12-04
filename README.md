@@ -6,15 +6,19 @@
   </picture>
 </p>
 
-QuantumCat (`qcat`) connects two devices over WireGuard so you can SSH, run Mosh,
-or forward individual services without a Tailscale account, a coordination
-server, or an inbound public port. Peers authenticate with ML-DSA-87 and use a
-fresh ML-KEM-1024 exchange to derive each session's WireGuard preshared key.
-They meet through a DERP relay and switch to direct UDP when possible. The relay
-can carry encrypted traffic but cannot impersonate a paired device or decrypt the tunnel.
+**QuantumCat connects your laptop privately to another computer.** Pair it with
+your home server, for example, and you can log in or use a service on that
+server without opening a port on your router.
+
+QuantumCat looks for a fast, direct connection between the two computers. When
+the network blocks a direct connection, a relay carries the encrypted traffic.
+
+QuantumCat uses modern post-quantum cryptography to verify both devices and
+protect their connection. On supported Macs, the Secure Enclave lets the Mac
+prove its identity without exposing its private identity key, even to QuantumCat.
 
 > [!WARNING]
-> QuantumCat is experimental. Its bootstrap protocol needs independent cryptographic
+> QuantumCat is experimental. Its connection protocol needs independent security
 > review before use with sensitive production traffic.
 
 ## Install
@@ -175,10 +179,8 @@ For a persistent SSH and Mosh server, adapt the service template for
 
 ### Peers and revocation
 
-The default configuration directory is `~/.config/qcat`. Supported Macs
-default to Secure Enclave identity and ephemeral KEM keys. Linux and FreeBSD
-store software identities here, so a backup of the directory includes private
-key material.
+The default configuration directory is `~/.config/qcat`. On Linux and FreeBSD,
+a backup of this directory includes the device's private identity key.
 
 ```sh
 qcat peer list
@@ -222,6 +224,24 @@ identity-file version 3, reinitialize it and re-pair the devices.
 Former `qcat up` and `serve --tun` users can reuse compatible pairings with
 SSH, forwarding, or SOCKS5.
 
+## Technical details
+
+- **Network paths.** The devices first contact each other through a DERP relay.
+  Tailscale's `magicsock` tests UDP paths so traffic can move to a direct link.
+  WireGuard encrypts application traffic on either path. The relay can see
+  connection metadata but cannot read the traffic. Pairing requires no
+  Tailscale account or coordination server.
+- **Post-quantum cryptography.** Each device signs the handshake with its
+  ML-DSA-87 identity key. A fresh ML-KEM-1024 exchange supplies the secret
+  used to derive a WireGuard preshared key for the session.
+- **Key storage.** On Apple silicon Macs running macOS 26 or later, QuantumCat
+  defaults to the Secure Enclave for identity signing and for the client's
+  temporary ML-KEM private key. Linux and FreeBSD use software-backed keys.
+
+See the [wire protocol](PROTOCOL.md) for the handshake and renewal sequence,
+the [design and threat model](DESIGN.md) for what a relay can observe, and the
+[Tailcat integration notes](third_party/tailcat/QUANTUMCAT.md) for transport changes.
+
 ## Build from source
 
 Use Go 1.27.4 or newer. On a supported Mac, also run `make helper` to build the
@@ -239,8 +259,5 @@ to stamp a release version.
 
 ## Further reading
 
-- [Design and threat model](DESIGN.md) — what pairing protects and what a relay can observe.
-- [Bootstrap protocol](PROTOCOL.md) — signed key exchange, key confirmation, and renewal.
-- [Tailcat integration](third_party/tailcat/QUANTUMCAT.md) — changes to the underlying transport.
 - [Release checklist](docs/RELEASING.md) — validation of the packaged helper on Apple Silicon.
 - [Apache 2.0 license](LICENSE).
