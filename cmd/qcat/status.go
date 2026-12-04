@@ -19,7 +19,7 @@ type sessionStatus struct {
 type peerStatus struct {
 	PublicKey     string
 	Path          string
-	CurAddr       string `json:",omitempty"`
+	CurAddr       string
 	Relay         string `json:",omitempty"`
 	PeerRelay     string `json:",omitempty"`
 	Active        bool
@@ -37,7 +37,7 @@ func (p *peerStatus) transportPath() string {
 		return "direct"
 	case p.PeerRelay != "":
 		return "peer-relay"
-	case p.InMagicSock && p.Active && p.Relay != "":
+	case p.InMagicSock && !p.LastWrite.IsZero() && p.Relay != "":
 		// Magicsock selects DERP here and may also try a direct UDP candidate.
 		return "derp"
 	default:
