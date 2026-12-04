@@ -309,6 +309,21 @@ qcat down outpost
 qcat down serve
 ```
 
+`qcat status` prints JSON keyed by running session. Each entry in a session's `Peer` map
+has a `Path` field for the tunnel's current send path.
+
+| Path | Meaning |
+| --- | --- |
+| `direct` | qcat has selected the UDP endpoint in `CurAddr`. |
+| `derp` | qcat selects the DERP fallback for the next send, even if the peer is idle. It may also try UDP during path discovery. |
+| `peer-relay` | The transport reports a selected UDP peer relay in `PeerRelay`. |
+| `unknown` | The snapshot has too little information to identify a path, for example before the first send. |
+
+`CurAddr` is an empty string when there is no selected direct endpoint.
+`Relay` identifies the peer's home DERP region even when its path is direct.
+`LastHandshake` records the last successful WireGuard handshake. A session with no
+running backend reports `null`. If no sessions are running, the result is `{}`.
+
 Client connections periodically re-authenticate with a fresh signed ML-KEM exchange and refresh paths after sleep or network changes.
 Renewal requires the bootstrap DERP relay even when application traffic is direct.
 If the relay stays unavailable through the one-hour server lease, the server

@@ -127,7 +127,11 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return emit(status)
+		sessions, err := summarizeStatus(status)
+		if err != nil {
+			return err
+		}
+		return emit(sessions)
 	case "down":
 		if len(args) > 2 {
 			return errors.New("down takes an optional peer or runtime name")
