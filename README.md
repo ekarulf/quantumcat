@@ -6,9 +6,10 @@
   </picture>
 </p>
 
-**QuantumCat lets you connect two computers on different networks.** For example,
-pair your laptop with your home server to log in or use its services while you're
-away, without opening a port on your home router.
+**Securely connect two computers.**
+
+Pair your laptop with your home server to log in or use its services from a
+different network without opening a port on your home router.
 
 QuantumCat looks for a fast, direct connection between the two computers. When
 the network blocks a direct connection, a relay carries the encrypted traffic.
