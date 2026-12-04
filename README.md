@@ -6,9 +6,9 @@
   </picture>
 </p>
 
-**QuantumCat connects your laptop privately to another computer.** Pair it with
-your home server, for example, and you can log in or use a service on that
-server without opening a port on your router.
+**QuantumCat lets you connect two computers on different networks.** For example,
+pair your laptop with your home server to log in or use its services while you're
+away, without opening a port on your home router.
 
 QuantumCat looks for a fast, direct connection between the two computers. When
 the network blocks a direct connection, a relay carries the encrypted traffic.
