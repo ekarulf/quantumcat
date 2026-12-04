@@ -104,7 +104,7 @@ installation and ignores helper overrides. Set-ID processes cannot launch the he
 
 ## Pairing and first SSH connection
 
-This example connects a laptop to a server called `outpost` with SSH listening
+This example connects a laptop to a server called `my-server` with SSH listening
 on `127.0.0.1:22`. The name is a local alias. Each device keeps its own
 `identity.json`. Exchange only the public `.qpeer` files over an authenticated
 channel. Before importing a file, compare its full `PeerID` with the sender's
@@ -120,29 +120,29 @@ qcat identity init --name laptop > laptop.qpeer
 **On the server**, create its identity, import the laptop, and publish SSH.
 
 ```sh
-qcat identity init --name outpost
+qcat identity init --name my-server
 qcat peer add laptop laptop.qpeer
-qcat serve --tcp 22=127.0.0.1:22 --export outpost.qpeer
+qcat serve --tcp 22=127.0.0.1:22 --export my-server.qpeer
 ```
 
-Leave `qcat serve` running and send `outpost.qpeer` back to the laptop. The
+Leave `qcat serve` running and send `my-server.qpeer` back to the laptop. The
 file exported by `serve` includes the endpoint the laptop needs to connect.
 
 **Back on the laptop**, import the server and connect. Replace `alice` with
 your SSH username on the server.
 
 ```sh
-qcat peer add outpost outpost.qpeer
-ssh -o 'ProxyCommand=qcat connect outpost %p' alice@outpost
+qcat peer add my-server my-server.qpeer
+ssh -o 'ProxyCommand=qcat connect my-server %p' alice@my-server
 ```
 
 SSH still checks the server's host key and authenticates your login. To use
-`ssh outpost` and `qcat mosh outpost`, save the alias in `~/.ssh/config`.
+`ssh my-server` and `qcat mosh my-server`, save the alias in `~/.ssh/config`.
 
 ```sshconfig
-Host outpost
+Host my-server
     User alice
-    ProxyCommand qcat connect outpost %p
+    ProxyCommand qcat connect my-server %p
 ```
 
 ## Mosh, forwarding, and SOCKS5
@@ -153,10 +153,10 @@ descriptor file.
 
 | Use | Additional server flags | Laptop command |
 | --- | --- | --- |
-| Mosh | `--udp 60000:61000=127.0.0.1:60000` | `qcat mosh outpost` |
-| HTTP on server port 8080 | `--allow-target 127.0.0.1:8080` | `qcat forward outpost 18080:127.0.0.1:8080` |
-| DNS over UDP on server port 53 | `--udp 1053=127.0.0.1:53` | `qcat forward --udp outpost 1053:1053` |
-| SOCKS5 for `example.com:443` | `--allow-target example.com:443` | `qcat socks --listen 127.0.0.1:1080 outpost` |
+| Mosh | `--udp 60000:61000=127.0.0.1:60000` | `qcat mosh my-server` |
+| HTTP on server port 8080 | `--allow-target 127.0.0.1:8080` | `qcat forward my-server 18080:127.0.0.1:8080` |
+| DNS over UDP on server port 53 | `--udp 1053=127.0.0.1:53` | `qcat forward --udp my-server 1053:1053` |
+| SOCKS5 for `example.com:443` | `--allow-target example.com:443` | `qcat socks --listen 127.0.0.1:1080 my-server` |
 
 Mosh uses the SSH alias above to start `mosh-server` on the server, then runs
 `mosh-client` on the laptop. Install Mosh on both.
@@ -188,14 +188,14 @@ qcat peer show laptop
 ```
 
 Run `qcat peer remove laptop` **on the server** to revoke the laptop's access and
-close its tunnels. Removing `outpost` on the laptop stops local clients paired
+close its tunnels. Removing `my-server` on the laptop stops local clients paired
 with that server.
 
 ### Status and shutdown
 
 ```sh
 qcat status          # show locally managed sessions as JSON
-qcat down outpost    # stop managed client sessions for outpost
+qcat down my-server    # stop managed client sessions for my-server
 qcat down serve      # stop the local server
 ```
 
@@ -213,7 +213,7 @@ records the last successful WireGuard handshake. A session with no running
 backend reports `null`. An empty result (`{}`) means there are no managed sessions.
 
 For transport logs on stderr, add `--verbose` before positional arguments,
-for example `qcat connect --verbose outpost 22`. Clients need DERP to renew
+for example `qcat connect --verbose my-server 22`. Clients need DERP to renew
 even on direct paths. If renewal fails for the full one-hour lease, the server
 removes the tunnel and existing application connections may need restarting.
 
