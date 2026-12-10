@@ -62,6 +62,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/tailscale/wireguard-go/device"
+	"github.com/tailscale/wireguard-go/tun"
 	go4mem "go4.org/mem"
 	"go4.org/netipx"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -79,6 +80,7 @@ import (
 	"tailscale.com/net/netmon"
 	"tailscale.com/net/netns"
 	"tailscale.com/net/tsdial"
+	"tailscale.com/net/tstun"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsd"
 	"tailscale.com/types/ipproto"
@@ -2238,6 +2240,23 @@ func newNetMon(bus *eventbus.Bus, logf logger.Logf) *netmon.Monitor {
 	return netMon
 }
 
+// On Windows, wireguard-go's single-packet receive buffer is only 2104 bytes.
+// Magicsock copies DERP packets into it before invoking OnDERPRecv. A fake TUN
+// supporting a batch of two selects the larger buffer required by bootstrap.
+type windowsBootstrapTUN struct{ tun.Device }
+
+func (windowsBootstrapTUN) BatchSize() int  { return 2 }
+func (windowsBootstrapTUN) IsFakeTun() bool { return true }
+
+func (t windowsBootstrapTUN) Write(bufs [][]byte, offset int) (int, error) {
+	for i := range bufs {
+		if _, err := t.Device.Write(bufs[i:i+1], offset); err != nil {
+			return i, err
+		}
+	}
+	return len(bufs), nil
+}
+
 // createEngine creates the wgengine.Engine with userspace networking.
 func createEngine(logf logger.Logf, lb *locoBackend) (err error) {
 	sys := &lb.sys
@@ -2251,6 +2270,9 @@ func createEngine(logf logger.Logf, lb *locoBackend) (err error) {
 		EventBus:      sys.Bus.Get(),
 		OnDERPRecv:    lb.onDERPRecv,
 		DERPAppName:   "tailcat-client",
+	}
+	if runtime.GOOS == "windows" {
+		conf.Tun = windowsBootstrapTUN{tstun.NewFake()}
 	}
 	if lb.isServer {
 		conf.DERPAppName = "tailcat-server"

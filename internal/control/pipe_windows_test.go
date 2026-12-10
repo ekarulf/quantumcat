@@ -80,7 +80,8 @@ func TestWindowsAbandonedRuntime(t *testing.T) {
 	}
 	defer close()
 	response, err = Query(dir, "serve", "status")
-	if err != nil || string(response["serve"]) != `"restarted"` {
+	var got string
+	if err != nil || len(response) != 1 || json.Unmarshal(response["serve"], &got) != nil || got != "restarted" {
 		t.Fatalf("restarted status: %v, %v", response, err)
 	}
 }
