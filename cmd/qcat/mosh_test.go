@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +61,9 @@ func TestParseMoshConnect(t *testing.T) {
 }
 
 func TestMoshRemoteQuoting(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executes a POSIX remote shell locally")
+	}
 	words := []string{"", "two words", "it's quoted", "$(exit 17)", "; exit 18", "line\nbreak"}
 	quoted := make([]string, len(words))
 	for i, word := range words {
@@ -81,6 +86,9 @@ func TestMoshRemoteQuoting(t *testing.T) {
 }
 
 func TestMoshServerDiscoveryPreservesArguments(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executes a POSIX remote shell locally")
+	}
 	dir := t.TempDir()
 	fake := filepath.Join(dir, "mosh-server")
 	if err := os.WriteFile(fake, []byte("#!/bin/sh\nprintf '%s\\000' \"$@\"\n"), 0700); err != nil {
@@ -99,19 +107,44 @@ func TestMoshServerDiscoveryPreservesArguments(t *testing.T) {
 	}
 }
 
-func fakeMoshSSH(t *testing.T, body string) string {
+// The test executable stands in for SSH without depending on a local shell.
+func fakeMoshSSH(t *testing.T, mode string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "ssh")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0700); err != nil {
+	t.Setenv("QCAT_TEST_MOSH_SSH", mode)
+	exe, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	return path
+	return exe
+}
+
+func runFakeMoshSSH(mode string, args []string) int {
+	if len(args) != 5 || args[0] != "-n" || args[1] != "-T" || args[2] != "--" {
+		return 42
+	}
+	switch mode {
+	case "error":
+		fmt.Fprintln(os.Stderr, "MOSH CONNECT 60001 "+testMoshKey+"\nPermission denied (publickey).\nkey="+testMoshKey)
+		return 255
+	case "stall":
+		time.Sleep(time.Minute)
+		return 1
+	case "fixed":
+		if args[3] != "mini-qcat" {
+			return 42
+		}
+		fmt.Println("banner\nMOSH CONNECT 60001 " + testMoshKey)
+	default:
+		if strings.Contains(args[4], "'-p'") {
+			return 43
+		}
+		fmt.Println("MOSH CONNECT", mode, testMoshKey)
+	}
+	return 0
 }
 
 func TestMoshBootstrap(t *testing.T) {
-	ssh := fakeMoshSSH(t, `[ "$1" = -n ] && [ "$2" = -T ] && [ "$3" = -- ] && [ "$4" = mini-qcat ] || exit 42
-printf 'banner\nMOSH CONNECT 60001 ABCDEFGHIJKLMNOPQRSTUV\n'
-`)
+	ssh := fakeMoshSSH(t, "fixed")
 	key, err := bootstrapMosh(context.Background(), ssh, "mini-qcat", "mosh-server", 60001, nil)
 	if err != nil || key.key != testMoshKey || key.port != 60001 {
 		t.Fatalf("bootstrap failed: %v", err)
@@ -119,7 +152,7 @@ printf 'banner\nMOSH CONNECT 60001 ABCDEFGHIJKLMNOPQRSTUV\n'
 }
 
 func TestMoshBootstrapFailureDoesNotLeakKey(t *testing.T) {
-	ssh := fakeMoshSSH(t, "printf 'MOSH CONNECT 60001 "+testMoshKey+"\\nPermission denied (publickey).\\nkey="+testMoshKey+"\\n' >&2\nexit 255\n")
+	ssh := fakeMoshSSH(t, "error")
 	key, err := bootstrapMosh(context.Background(), ssh, "mini", "mosh-server", 60001, nil)
 	if err == nil || key != (moshSession{}) || strings.Contains(err.Error(), testMoshKey) {
 		t.Fatal("failed SSH bootstrap accepted or leaked key")
@@ -137,7 +170,7 @@ func TestMoshDiagnosticBoundAndControlCharacters(t *testing.T) {
 }
 
 func TestMoshBootstrapCancellation(t *testing.T) {
-	ssh := fakeMoshSSH(t, "exec sleep 30\n")
+	ssh := fakeMoshSSH(t, "stall")
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	start := time.Now()
@@ -202,7 +235,11 @@ func TestMoshSessionWithMockExecutables(t *testing.T) {
 	defer func() { echo.Close(); <-echoDone }()
 	// macOS Unix socket paths are limited to 104 bytes; testing.TempDir's
 	// per-test prefix alone can exceed that before the runtime name is added.
-	configDir, err := os.MkdirTemp("/tmp", "qcat-mosh-")
+	tempRoot := os.TempDir()
+	if runtime.GOOS == "darwin" {
+		tempRoot = "/tmp"
+	}
+	configDir, err := os.MkdirTemp(tempRoot, "qcat-mosh-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,17 +276,15 @@ func TestMoshSessionWithMockExecutables(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	sshBody := fmt.Sprintf("#!/bin/sh\ncase \"$5\" in *\"'-p'\"*) exit 43;; esac\nprintf 'MOSH CONNECT %d %s\\n'\n", remotePort, testMoshKey)
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(sshBody), 0700); err != nil {
-		t.Fatal(err)
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	helper := "#!/bin/sh\nexec " + shellWord(exe) + " -test.run=^TestMoshClientProcess$ -- \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "mosh-client"), []byte(helper), 0700); err != nil {
-		t.Fatal(err)
+	exe := fakeMoshSSH(t, strconv.Itoa(remotePort))
+	for _, name := range []string{"ssh", "mosh-client"} {
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		// Temp and build caches can live on different volumes on Windows.
+		if err := copyTestExecutable(exe, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	resultPath := filepath.Join(bin, "bound-address")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -270,6 +305,17 @@ func TestMoshSessionWithMockExecutables(t *testing.T) {
 		t.Fatalf("forwarder retained local socket after mosh-client exited: %v", err)
 	}
 	rebound.Close()
+}
+
+func copyTestExecutable(src, dst string) error {
+	if err := os.Link(src, dst); err == nil {
+		return nil
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, 0700)
 }
 
 func TestMoshClientProcess(t *testing.T) {

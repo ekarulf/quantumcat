@@ -1,3 +1,5 @@
+//go:build !windows
+
 package config
 
 import (
@@ -6,7 +8,22 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"github.com/ekarulf/quantumcat/internal/trust"
 )
+
+func TestRejectPubliclyReadableIdentity(t *testing.T) {
+	s := Store{Dir: t.TempDir()}
+	if err := s.Init(t.Context(), "test", "software"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(s.Dir, "identity.json"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := s.Identity(t.Context()); err == nil {
+		t.Fatal("accepted publicly readable identity")
+	}
+}
 
 func TestAuthorizationStoreIntegrity(t *testing.T) {
 	for _, target := range []string{".", "peers", "peers/peer.qpeer"} {
@@ -96,11 +113,11 @@ type ownerInfo struct {
 func (i ownerInfo) Sys() any { return &syscall.Stat_t{Uid: i.uid} }
 func TestTrustedOwnership(t *testing.T) {
 	for _, uid := range []uint32{0, uint32(os.Geteuid())} {
-		if err := trustedOwner(ownerInfo{uid: uid}); err != nil {
+		if err := trust.Owner(ownerInfo{uid: uid}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := trustedOwner(ownerInfo{uid: uint32(os.Geteuid() + 10000)}); err == nil {
+	if err := trust.Owner(ownerInfo{uid: uint32(os.Geteuid() + 10000)}); err == nil {
 		t.Fatal("foreign owner trusted")
 	}
 }

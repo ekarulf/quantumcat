@@ -3,17 +3,28 @@ package control
 import (
 	"context"
 	"os"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func TestStatusAndShutdown(t *testing.T) {
+func controlTestDir(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return t.TempDir()
+	}
+	// Keep Unix socket paths short on systems where the temp root is long.
 	dir, err := os.MkdirTemp("/tmp", "qcat-control-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(dir)
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
+func TestStatusAndShutdown(t *testing.T) {
+	dir := controlTestDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	close, err := StartPeer(ctx, dir, "up-test", "test", func() any { return map[string]string{"state": "ready"} }, cancel)
@@ -36,11 +47,7 @@ func TestStatusAndShutdown(t *testing.T) {
 }
 
 func TestShutdownMatchesExplicitPeer(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "qcat-control-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
+	dir := controlTestDir(t)
 	type runtime struct {
 		name, peer string
 		stopped    atomic.Bool

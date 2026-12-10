@@ -1,5 +1,4 @@
-// Package control provides same-user local status and shutdown over a protected
-// Unix socket. It has no network listener and never returns key material.
+// Package control provides same-user local session status and shutdown.
 package control
 
 import (
@@ -8,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,45 +14,18 @@ import (
 	"time"
 )
 
+type endpoint struct {
+	name, address string
+}
+
 func Start(ctx context.Context, dir, name string, status func() any, stop func()) (func(), error) {
 	return StartPeer(ctx, dir, name, "", status, stop)
 }
 
 // StartPeer records peer identity explicitly, independent of runtime names.
 func StartPeer(ctx context.Context, dir, name, peer string, status func() any, stop func()) (func(), error) {
-	dir = filepath.Join(dir, "run")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	st, err := os.Lstat(dir)
+	ln, err := listenRuntime(filepath.Join(dir, "run"), name)
 	if err != nil {
-		return nil, err
-	}
-	if !st.IsDir() || st.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("runtime directory must have mode 0700")
-	}
-	path := filepath.Join(dir, name+".sock")
-	if st, err := os.Lstat(path); err == nil {
-		if st.Mode()&os.ModeSocket == 0 {
-			return nil, errors.New("runtime path is not a socket")
-		}
-		c, err := net.DialTimeout("unix", path, 200*time.Millisecond)
-		if err == nil {
-			c.Close()
-			return nil, errors.New("this Quantumcat command is already running")
-		}
-		if err = os.Remove(path); err != nil {
-			return nil, err
-		}
-	} else if !os.IsNotExist(err) {
-		return nil, err
-	}
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		return nil, err
-	}
-	if err = os.Chmod(path, 0600); err != nil {
-		ln.Close()
 		return nil, err
 	}
 	done := make(chan struct{})
@@ -93,8 +64,8 @@ func Query(dir, name, command string) (map[string]json.RawMessage, error) {
 	if name != "" && (strings.ContainsAny(name, "/\\") || name == "." || name == "..") {
 		return nil, errors.New("invalid runtime name")
 	}
-	entries, err := os.ReadDir(filepath.Join(dir, "run"))
-	if os.IsNotExist(err) {
+	entries, err := listRuntimes(filepath.Join(dir, "run"))
+	if errors.Is(err, os.ErrNotExist) {
 		return map[string]json.RawMessage{}, nil
 	}
 	if err != nil {
@@ -104,16 +75,12 @@ func Query(dir, name, command string) (map[string]json.RawMessage, error) {
 	// An exact runtime name takes precedence over any peer with the same name.
 	runtimeTarget := false
 	for _, e := range entries {
-		if name != "" && e.Name() == name+".sock" && e.Type()&os.ModeSocket != 0 {
+		if name != "" && e.name == name {
 			runtimeTarget = true
 		}
 	}
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".sock") || e.Type()&os.ModeSocket == 0 {
-			continue
-		}
-		n := strings.TrimSuffix(e.Name(), ".sock")
-		path := filepath.Join(dir, "run", e.Name())
+		n, path := e.name, e.address
 		if name != "" && n != name {
 			if runtimeTarget {
 				continue
@@ -140,7 +107,7 @@ func Query(dir, name, command string) (map[string]json.RawMessage, error) {
 }
 
 func request(path, command string) ([]byte, error) {
-	c, err := net.DialTimeout("unix", path, time.Second)
+	c, err := dialRuntime(path)
 	if err != nil {
 		return nil, err
 	}

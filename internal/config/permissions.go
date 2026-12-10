@@ -1,7 +1,6 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
 
 	"github.com/ekarulf/quantumcat/internal/trust"
@@ -11,10 +10,6 @@ import (
 // Root-owned 0750 directories and 0640 files support a root-managed service.
 func trustedPath(path string, directory bool) error {
 	return trust.Path(path, directory)
-}
-
-func trustedOwner(info os.FileInfo) error {
-	return trust.Owner(info)
 }
 
 func (s Store) checkStore() error {

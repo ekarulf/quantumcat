@@ -1,3 +1,5 @@
+//go:build !windows
+
 // Package trust validates local filesystem objects used as trust inputs.
 package trust
 

@@ -30,7 +30,7 @@ const (
 var nameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
 func CheckName(name string) error {
-	if !nameRE.MatchString(name) {
+	if !nameRE.MatchString(name) || !filepath.IsLocal(name) {
 		return errors.New("name must be 1–64 letters, digits, hyphens or underscores")
 	}
 	return nil
@@ -84,6 +84,11 @@ func DefaultDir() string {
 	if s := os.Getenv("XDG_CONFIG_HOME"); s != "" {
 		return filepath.Join(s, "qcat")
 	}
+	if runtime.GOOS == "windows" {
+		if dir, err := os.UserConfigDir(); err == nil {
+			return filepath.Join(dir, "qcat")
+		}
+	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "qcat")
 }
@@ -91,7 +96,7 @@ func Read(path string, out any, secret bool) error {
 	return read(path, out, secret, false)
 }
 func read(path string, out any, secret, authorization bool) error {
-	f, err := os.Open(path)
+	f, err := openConfigFile(path, secret || authorization)
 	if err != nil {
 		return err
 	}
@@ -103,17 +108,8 @@ func read(path string, out any, secret, authorization bool) error {
 	if !st.Mode().IsRegular() || st.Size() > MaxFile {
 		return errors.New("invalid config file")
 	}
-	if secret && st.Mode().Perm()&0077 != 0 {
-		return errors.New("identity file must have mode 0600")
-	}
 	if secret || authorization {
-		if err := trustedOwner(st); err != nil {
-			return err
-		}
-		if st.Mode().Perm()&0022 != 0 {
-			return fmt.Errorf("%s: authorization file is group/other writable", path)
-		}
-		if err := trustedPath(path, false); err != nil {
+		if err := validateOpenFile(f, st, secret); err != nil {
 			return err
 		}
 		current, err := os.Lstat(path)
@@ -142,10 +138,10 @@ func WriteNew(path string, v any) error {
 	}
 	b = append(b, '\n')
 	defer clear(b)
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err = mkdirPrivate(filepath.Dir(path)); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	f, err := createPrivateFile(path)
 	if err != nil {
 		return err
 	}
@@ -164,7 +160,7 @@ func (s Store) Init(ctx context.Context, name, kind string) error {
 	if err := CheckName(name); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(s.Dir, 0700); err != nil {
+	if err := mkdirPrivate(s.Dir); err != nil {
 		return err
 	}
 	if err := s.checkStore(); err != nil {
@@ -286,7 +282,7 @@ func (s Store) Add(name, path string) error {
 	if err := CheckName(name); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(s.Dir, 0700); err != nil {
+	if err := mkdirPrivate(s.Dir); err != nil {
 		return err
 	}
 	if err := s.checkStore(); err != nil {

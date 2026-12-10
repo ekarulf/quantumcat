@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -254,8 +255,11 @@ func mosh(parent context.Context, s config.Store, args []string) error {
 	cmd := exec.CommandContext(ctx, moshClient, "127.0.0.1", strconv.Itoa(port))
 	cmd.Env = moshEnvironment(os.Environ(), session.key)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	// Give mosh-client time to restore terminal settings on qcat down/SIGTERM.
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	// Windows does not implement Process.Signal(SIGTERM). Use CommandContext's
+	// default cancellation there, so qcat down also stops the local mosh-client.
+	if runtime.GOOS != "windows" {
+		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	}
 	cmd.WaitDelay = 3 * time.Second
 	return cmd.Run()
 }

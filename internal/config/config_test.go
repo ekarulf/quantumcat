@@ -51,12 +51,6 @@ func TestPairingAndStorage(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(s.Dir, "peers", "test.qpeer.revoked")); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Chmod(filepath.Join(s.Dir, "identity.json"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, _, err = s.Identity(ctx); err == nil {
-		t.Fatal("accepted publicly readable identity")
-	}
 }
 
 func TestOldIdentityVersionRequiresRegeneration(t *testing.T) {
