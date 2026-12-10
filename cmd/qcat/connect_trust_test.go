@@ -133,11 +133,21 @@ func TestConnectStopsOnServerRevocation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := stdout.SetReadDeadline(deadline); err != nil {
-				t.Fatal(err)
-			}
-			if n, err := stdout.Read(echo); n != 0 || err != io.EOF {
-				t.Fatalf("revoked stream did not close within the poll bound: n=%d, err=%v", n, err)
+			// Anonymous pipes on Windows do not support file read deadlines.
+			// Bound the wait independently of the child's process exit.
+			streamEnd := make(chan error, 1)
+			go func() {
+				var one [1]byte
+				_, err := io.ReadFull(stdout, one[:])
+				streamEnd <- err
+			}()
+			select {
+			case err := <-streamEnd:
+				if err != io.EOF {
+					t.Fatalf("expected EOF on revoked stream: %v", err)
+				}
+			case <-time.After(time.Until(deadline)):
+				t.Fatal("revoked stream did not close within the poll bound")
 			}
 			select {
 			case <-done:

@@ -202,9 +202,11 @@ installation, use the absolute path printed by `command -v qcat` in the template
 
 ### Peers and revocation
 
-The default configuration directory is `%APPDATA%\qcat` on Windows and
-`~/.config/qcat` on macOS, Linux, and FreeBSD. When using software-backed keys,
-a backup of this directory includes the device's private identity key.
+Windows stores each device's identity and pairings in `%LOCALAPPDATA%\qcat`
+by default, keeping them on that computer when a user's profile roams. The
+default directory on macOS, Linux, and FreeBSD is `~/.config/qcat`. When using
+software-backed keys, a backup of this directory includes the device's private
+identity key.
 
 ```sh
 qcat peer list

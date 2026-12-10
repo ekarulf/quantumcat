@@ -30,8 +30,18 @@ const (
 var nameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
 func CheckName(name string) error {
-	if !nameRE.MatchString(name) || !filepath.IsLocal(name) {
+	if !nameRE.MatchString(name) {
 		return errors.New("name must be 1–64 letters, digits, hyphens or underscores")
+	}
+	return nil
+}
+
+func checkPeerAlias(name string) error {
+	if err := CheckName(name); err != nil {
+		return err
+	}
+	if !filepath.IsLocal(name + ".qpeer") {
+		return fmt.Errorf("%q is reserved on this filesystem; choose another peer name", name)
 	}
 	return nil
 }
@@ -81,16 +91,7 @@ func DefaultDir() string {
 	if s := os.Getenv("QCAT_CONFIG_DIR"); s != "" {
 		return s
 	}
-	if s := os.Getenv("XDG_CONFIG_HOME"); s != "" {
-		return filepath.Join(s, "qcat")
-	}
-	if runtime.GOOS == "windows" {
-		if dir, err := os.UserConfigDir(); err == nil {
-			return filepath.Join(dir, "qcat")
-		}
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "qcat")
+	return platformDefaultDir()
 }
 func Read(path string, out any, secret bool) error {
 	return read(path, out, secret, false)
@@ -160,10 +161,7 @@ func (s Store) Init(ctx context.Context, name, kind string) error {
 	if err := CheckName(name); err != nil {
 		return err
 	}
-	if err := mkdirPrivate(s.Dir); err != nil {
-		return err
-	}
-	if err := s.checkStore(); err != nil {
+	if err := s.createStore(); err != nil {
 		return err
 	}
 	if kind == "" {
@@ -230,7 +228,7 @@ func (s Store) Identity(ctx context.Context) (provider.Identity, provider.NewKEM
 }
 func (s Store) Peer(name string) (Peer, error) {
 	var p Peer
-	if err := CheckName(name); err != nil {
+	if err := checkPeerAlias(name); err != nil {
 		return p, err
 	}
 	if err := s.checkPeers(); err != nil {
@@ -264,6 +262,9 @@ func (s Store) Peers() ([]Peer, error) {
 		if e.IsDir() || filepath.Ext(e.Name()) != ".qpeer" {
 			continue
 		}
+		if !filepath.IsLocal(e.Name()) {
+			return nil, fmt.Errorf("%q is reserved on this filesystem", e.Name())
+		}
 		var p Peer
 		if err = trustedPath(filepath.Join(s.Dir, "peers", e.Name()), false); err != nil {
 			return nil, err
@@ -279,13 +280,10 @@ func (s Store) Peers() ([]Peer, error) {
 	return peers, nil
 }
 func (s Store) Add(name, path string) error {
-	if err := CheckName(name); err != nil {
+	if err := checkPeerAlias(name); err != nil {
 		return err
 	}
-	if err := mkdirPrivate(s.Dir); err != nil {
-		return err
-	}
-	if err := s.checkStore(); err != nil {
+	if err := s.createStore(); err != nil {
 		return err
 	}
 	var p Peer

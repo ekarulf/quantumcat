@@ -2,10 +2,24 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 
 	"github.com/ekarulf/quantumcat/internal/trust"
 	"golang.org/x/sys/windows"
 )
+
+func platformDefaultDir() string {
+	dir := os.Getenv("LOCALAPPDATA")
+	if !filepath.IsAbs(dir) {
+		// Resolve the local (non-roaming) profile folder even when the
+		// caller's environment omits or misconfigures LOCALAPPDATA.
+		dir, _ = windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DEFAULT)
+	}
+	if !filepath.IsAbs(dir) {
+		return ""
+	}
+	return filepath.Join(dir, "qcat")
+}
 
 func openConfigFile(path string, trusted bool) (*os.File, error) {
 	if !trusted {
@@ -31,6 +45,13 @@ func validateOpenFile(f *os.File, _ os.FileInfo, secret bool) error {
 }
 
 func mkdirPrivate(path string) error {
+	// Existing directories may grant read access, e.g. when exporting a
+	// public descriptor. Files always receive their own private DACL.
+	if err := trust.Path(path, true); err == nil {
+		return trust.Ancestors(path)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	return trust.MkdirPrivate(path)
 }
 

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"path/filepath"
 
 	"github.com/ekarulf/quantumcat/internal/trust"
@@ -13,6 +14,9 @@ func trustedPath(path string, directory bool) error {
 }
 
 func (s Store) checkStore() error {
+	if s.Dir == "" {
+		return errors.New("configuration directory unavailable; specify --config or QCAT_CONFIG_DIR")
+	}
 	path, err := filepath.Abs(s.Dir)
 	if err != nil {
 		return err
@@ -21,6 +25,15 @@ func (s Store) checkStore() error {
 		return err
 	}
 	return trust.Ancestors(path)
+}
+
+func (s Store) createStore() error {
+	if s.Dir != "" {
+		if err := mkdirPrivate(s.Dir); err != nil {
+			return err
+		}
+	}
+	return s.checkStore()
 }
 
 func (s Store) checkPeers() error {

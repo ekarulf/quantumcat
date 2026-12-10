@@ -101,6 +101,9 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	args = f.Args()
+	if (name == "status" || name == "down") && s.Dir == "" {
+		return errors.New("configuration directory unavailable; specify --config DIR")
+	}
 	switch name {
 	case "version":
 		if len(args) != 0 {

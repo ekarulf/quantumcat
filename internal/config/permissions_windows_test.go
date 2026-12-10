@@ -11,6 +11,45 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestWindowsDefaultDir(t *testing.T) {
+	local := t.TempDir()
+	t.Setenv("QCAT_CONFIG_DIR", "")
+	t.Setenv("LOCALAPPDATA", local)
+	t.Setenv("APPDATA", filepath.Join(local, "roaming"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(local, "xdg"))
+	if got := DefaultDir(); got != filepath.Join(local, "qcat") {
+		t.Fatalf("local config directory = %q", got)
+	}
+	known, _ := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DEFAULT)
+	want := ""
+	if filepath.IsAbs(known) {
+		want = filepath.Join(known, "qcat")
+	}
+	for _, unavailable := range []string{"", "relative"} {
+		t.Setenv("LOCALAPPDATA", unavailable)
+		if got := DefaultDir(); got != want {
+			t.Fatalf("fallback when LOCALAPPDATA = %q: got %q, want %q", unavailable, got, want)
+		}
+	}
+	override := filepath.Join(local, "custom")
+	t.Setenv("QCAT_CONFIG_DIR", override)
+	if got := DefaultDir(); got != override {
+		t.Fatalf("explicit config directory = %q", got)
+	}
+}
+
+func TestWindowsReservedPeerAlias(t *testing.T) {
+	s := Store{Dir: t.TempDir()}
+	for _, alias := range []string{"aux", "CON", "com1", "LPT1"} {
+		if err := s.Add(alias, "unused"); err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Fatalf("add with local alias %q: %v", alias, err)
+		}
+		if _, err := s.Peer(alias); err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Fatalf("lookup with local alias %q: %v", alias, err)
+		}
+	}
+}
+
 // Keep full access for the test user, then add a specific grant for Everyone.
 func grantEveryone(t *testing.T, path, flags, rights string) {
 	t.Helper()
@@ -78,6 +117,20 @@ func TestPeerAndAncestorACLs(t *testing.T) {
 	grantEveryone(t, parent, "", "0x40") // FILE_DELETE_CHILD
 	if err := s.checkStore(); err == nil || !strings.Contains(err.Error(), "unsafe access") {
 		t.Fatalf("replaceable directory accepted or wrong error: %v", err)
+	}
+}
+
+func TestWriteNewInReadableDirectory(t *testing.T) {
+	dir := t.TempDir()
+	grantEveryone(t, dir, "OICI", "GR")
+	path := filepath.Join(dir, "example.qpeer")
+	if err := WriteNew(path, struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	// The parent's reader grant must not be inherited by the new file.
+	var data struct{}
+	if err := Read(path, &data, true); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -3,6 +3,7 @@ package control
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,7 +27,8 @@ func TestWindowsRuntimeScope(t *testing.T) {
 	}
 	for _, cfg := range []string{dir, other} {
 		response, err := Query(cfg, "", "status")
-		if err != nil || len(response) != 1 || string(response["serve"]) != fmt.Sprintf("%q", cfg) {
+		var got string
+		if err != nil || len(response) != 1 || json.Unmarshal(response["serve"], &got) != nil || got != cfg {
 			t.Fatalf("Query(%s) = %s, %v", cfg, response, err)
 		}
 	}
