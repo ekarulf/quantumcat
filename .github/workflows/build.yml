@@ -19,9 +19,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26]
+        os: [ubuntu-24.04, macos-26, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.os == 'windows-2025' && 40 || 20 }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -30,6 +30,14 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: '**/go.sum'
+      - name: Run Windows tests in the user profile
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $temp = Join-Path $env:LOCALAPPDATA 'Temp'
+          [IO.Directory]::CreateDirectory($temp) | Out-Null
+          "TMP=$temp" >> $env:GITHUB_ENV
+          "TEMP=$temp" >> $env:GITHUB_ENV
       - run: go mod verify
       - run: go vet -mod=readonly ./...
       - run: go test -mod=readonly -race -timeout 10m ./...
@@ -54,6 +62,8 @@ jobs:
             target: linux-arm64
           - os: ubuntu-24.04
             target: freebsd-amd64
+          - os: windows-2025
+            target: windows-amd64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -64,6 +74,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: '**/go.sum'
+      - uses: actions/setup-python@v6
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.x'
       - name: Build and package
         env:
           TARGET: ${{ matrix.target }}
@@ -72,11 +86,36 @@ jobs:
           # report "devel" plus the commit the toolchain stamped.
           VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: bash scripts/package-release.sh "$TARGET"
+      - name: Verify and exercise the packaged Windows CLI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $archive = 'dist/qcat-windows-amd64.zip'
+          $expected = ((Get-Content "$archive.sha256") -split '\s+')[0]
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'Archive checksum mismatch' }
+          $stage = Join-Path $env:LOCALAPPDATA 'qcat-smoke'
+          Expand-Archive $archive $stage
+          $package = Join-Path $stage 'qcat-windows-amd64'
+          if ((Get-Content "$package/BUILD_COMMIT") -ne $env:GITHUB_SHA) { throw 'Unexpected packaged commit' }
+          $qcat = "$package/qcat.exe"
+          & $qcat help connect
+          $laptop = "$stage/laptop"
+          $server = "$stage/server"
+          & $qcat --config $laptop identity init --name laptop > "$stage/laptop.qpeer"
+          & $qcat --config $server identity init --name server > "$stage/server.qpeer"
+          & $qcat --config $server peer add laptop "$stage/laptop.qpeer"
+          & $qcat --config $laptop peer add server "$stage/server.qpeer"
+          $identity = & $qcat --config $laptop identity show | ConvertFrom-Json
+          $peer = & $qcat --config $server peer show laptop | ConvertFrom-Json
+          if (!$identity.PeerID -or $identity.PeerID -ne $peer.PeerID) { throw 'Paired identity mismatch' }
+          & $qcat --config $laptop status
       - uses: actions/upload-artifact@v6
         with:
           name: qcat-${{ matrix.target }}
           path: |
             dist/*.tar.gz
+            dist/*.zip
             dist/*.sha256
           if-no-files-found: error
 
@@ -88,6 +127,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
           pattern: qcat-*
@@ -99,12 +141,10 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          shopt -s nullglob
-          archives=(qcat-*.tar.gz)
-          sums=(qcat-*.tar.gz.sha256)
-          test "${#archives[@]}" -eq 4
-          test "${#sums[@]}" -eq 4
-          cat "${sums[@]}" > SHA256SUMS
+          archives=(qcat-{darwin-arm64,linux-amd64,linux-arm64,freebsd-amd64}.tar.gz qcat-windows-amd64.zip)
+          for archive in "${archives[@]}"; do
+            cat "$archive.sha256"
+          done > SHA256SUMS
           sha256sum --check --strict SHA256SUMS
           # The per-archive .sha256 files exist only to carry each build job's
           # digest here; SHA256SUMS covers every archive, so publishing both
@@ -114,7 +154,15 @@ jobs:
           - [ ] Follow docs/RELEASING.md on Apple Silicon for this tag and its packaged helper.
           - [ ] Attach metadata.txt and test.json, then confirm the archive hash still matches.
           CHECKLIST
+          notes="../docs/releases/$GITHUB_REF_NAME.md"
+          {
+            if [[ -f "$notes" ]]; then
+              cat "$notes"
+              echo
+            fi
+            cat hardware-checklist.md
+          } > draft-notes.md
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$GITHUB_REF_NAME" --draft --generate-notes --notes-file hardware-checklist.md \
+            --title "$GITHUB_REF_NAME" --draft --generate-notes --notes-file draft-notes.md \
             "${archives[@]}" SHA256SUMS

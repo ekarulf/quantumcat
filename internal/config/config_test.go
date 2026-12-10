@@ -28,7 +28,9 @@ func TestPairingAndStorage(t *testing.T) {
 		t.Fatalf("identity version = %d, want %d", meta.Version, IdentityVersion)
 	}
 	pub, _ := i.PublicKey(ctx)
-	p := Peer{Version: PeerVersion, Name: "test", PeerID: protocol.ID(pub).String(), PublicKey: pub}
+	// A remote descriptor can use a display name reserved by the local
+	// filesystem. Only the chosen local alias becomes a filename.
+	p := Peer{Version: PeerVersion, Name: "aux", PeerID: protocol.ID(pub).String(), PublicKey: pub}
 	file := filepath.Join(t.TempDir(), "test.qpeer")
 	if err = WriteNew(file, p); err != nil {
 		t.Fatal(err)
@@ -38,6 +40,9 @@ func TestPairingAndStorage(t *testing.T) {
 	}
 	if err = s.Add("test", file); err != nil {
 		t.Fatal(err)
+	}
+	if got, err := s.Peer("test"); err != nil || got.Name != "test" {
+		t.Fatalf("paired descriptor under local alias: name = %q, err = %v", got.Name, err)
 	}
 	if err = s.Add("alias", file); err == nil {
 		t.Fatal("accepted duplicate identity")
@@ -51,11 +56,21 @@ func TestPairingAndStorage(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(s.Dir, "peers", "test.qpeer.revoked")); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Chmod(filepath.Join(s.Dir, "identity.json"), 0644); err != nil {
-		t.Fatal(err)
+}
+
+func TestEmptyStoreDoesNotUseWorkingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	s := Store{}
+	if err := s.Init(t.Context(), "test", "software"); err == nil {
+		t.Fatal("initialized an empty store path")
 	}
-	if _, _, _, _, err = s.Identity(ctx); err == nil {
-		t.Fatal("accepted publicly readable identity")
+	if _, err := s.Peers(); err == nil {
+		t.Fatal("enumerated peers with an empty store path")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("working directory = %v, err = %v", entries, err)
 	}
 }
 

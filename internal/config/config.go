@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 
 	"github.com/ekarulf/quantumcat/internal/crypto/provider"
 	"github.com/ekarulf/quantumcat/internal/crypto/provider/se"
@@ -32,6 +33,16 @@ var nameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 func CheckName(name string) error {
 	if !nameRE.MatchString(name) {
 		return errors.New("name must be 1–64 letters, digits, hyphens or underscores")
+	}
+	return nil
+}
+
+func checkPeerAlias(name string) error {
+	if err := CheckName(name); err != nil {
+		return err
+	}
+	if !filepath.IsLocal(name) {
+		return fmt.Errorf("%q is reserved on this filesystem; choose another peer name", name)
 	}
 	return nil
 }
@@ -81,17 +92,13 @@ func DefaultDir() string {
 	if s := os.Getenv("QCAT_CONFIG_DIR"); s != "" {
 		return s
 	}
-	if s := os.Getenv("XDG_CONFIG_HOME"); s != "" {
-		return filepath.Join(s, "qcat")
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "qcat")
+	return platformDefaultDir()
 }
 func Read(path string, out any, secret bool) error {
 	return read(path, out, secret, false)
 }
 func read(path string, out any, secret, authorization bool) error {
-	f, err := os.Open(path)
+	f, err := openConfigFile(path, secret || authorization)
 	if err != nil {
 		return err
 	}
@@ -103,17 +110,8 @@ func read(path string, out any, secret, authorization bool) error {
 	if !st.Mode().IsRegular() || st.Size() > MaxFile {
 		return errors.New("invalid config file")
 	}
-	if secret && st.Mode().Perm()&0077 != 0 {
-		return errors.New("identity file must have mode 0600")
-	}
 	if secret || authorization {
-		if err := trustedOwner(st); err != nil {
-			return err
-		}
-		if st.Mode().Perm()&0022 != 0 {
-			return fmt.Errorf("%s: authorization file is group/other writable", path)
-		}
-		if err := trustedPath(path, false); err != nil {
+		if err := validateOpenFile(f, st, secret); err != nil {
 			return err
 		}
 		current, err := os.Lstat(path)
@@ -142,10 +140,10 @@ func WriteNew(path string, v any) error {
 	}
 	b = append(b, '\n')
 	defer clear(b)
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err = mkdirPrivate(filepath.Dir(path)); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	f, err := createPrivateFile(path)
 	if err != nil {
 		return err
 	}
@@ -164,10 +162,7 @@ func (s Store) Init(ctx context.Context, name, kind string) error {
 	if err := CheckName(name); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(s.Dir, 0700); err != nil {
-		return err
-	}
-	if err := s.checkStore(); err != nil {
+	if err := s.createStore(); err != nil {
 		return err
 	}
 	if kind == "" {
@@ -234,7 +229,7 @@ func (s Store) Identity(ctx context.Context) (provider.Identity, provider.NewKEM
 }
 func (s Store) Peer(name string) (Peer, error) {
 	var p Peer
-	if err := CheckName(name); err != nil {
+	if err := checkPeerAlias(name); err != nil {
 		return p, err
 	}
 	if err := s.checkPeers(); err != nil {
@@ -268,6 +263,9 @@ func (s Store) Peers() ([]Peer, error) {
 		if e.IsDir() || filepath.Ext(e.Name()) != ".qpeer" {
 			continue
 		}
+		if !filepath.IsLocal(strings.TrimSuffix(e.Name(), ".qpeer")) {
+			return nil, fmt.Errorf("%q is reserved on this filesystem", e.Name())
+		}
 		var p Peer
 		if err = trustedPath(filepath.Join(s.Dir, "peers", e.Name()), false); err != nil {
 			return nil, err
@@ -283,13 +281,10 @@ func (s Store) Peers() ([]Peer, error) {
 	return peers, nil
 }
 func (s Store) Add(name, path string) error {
-	if err := CheckName(name); err != nil {
+	if err := checkPeerAlias(name); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(s.Dir, 0700); err != nil {
-		return err
-	}
-	if err := s.checkStore(); err != nil {
+	if err := s.createStore(); err != nil {
 		return err
 	}
 	var p Peer

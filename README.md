@@ -29,8 +29,8 @@ Homebrew provides `qcat` for Apple Silicon with macOS 26+ and for x86-64 or ARM6
 brew install ekarulf/tap/qcat
 ```
 
-FreeBSD amd64 users can install a release archive. Archives are also available
-for macOS and Linux. Install the same version on both devices.
+Windows x64 and FreeBSD amd64 users can install a release archive. Archives
+are also available for macOS and Linux. Install the same version on both devices.
 
 <details>
 <summary>Install from a release archive</summary>
@@ -43,8 +43,25 @@ Download your archive and the matching `SHA256SUMS` from [GitHub Releases](https
 | Linux x86-64 | `qcat-linux-amd64.tar.gz` |
 | Linux ARM64 | `qcat-linux-arm64.tar.gz` |
 | FreeBSD amd64 | `qcat-freebsd-amd64.tar.gz` |
+| Windows x64 | `qcat-windows-amd64.zip` |
 
-In the download directory, use `shasum` to verify the macOS archive.
+**Windows.** In PowerShell, verify the ZIP and extract it to your user programs
+directory. These commands add `qcat.exe` to the current shell's path.
+
+```powershell
+$archive = 'qcat-windows-amd64.zip'
+$hash = (Get-FileHash $archive -Algorithm SHA256).Hash
+if ((Get-Content .\SHA256SUMS) -notcontains "$hash  $archive") { throw 'Checksum mismatch' }
+Expand-Archive $archive "$env:LOCALAPPDATA\Programs" -Force
+$env:Path = "$env:LOCALAPPDATA\Programs\qcat-windows-amd64;$env:Path"
+qcat version
+```
+
+For future terminals, add `%LOCALAPPDATA%\Programs\qcat-windows-amd64` to your
+user `Path`.
+
+**macOS, Linux, and FreeBSD.** In the download directory, use `shasum` to verify
+the macOS archive.
 
 ```sh
 archive=qcat-darwin-arm64.tar.gz
@@ -117,6 +134,9 @@ authorizes it to use the services you publish.
 qcat identity init --name laptop > laptop.qpeer
 ```
 
+In Windows PowerShell 5.1, use `cmd /d /c "qcat identity init --name laptop > laptop.qpeer"`
+to write the descriptor as UTF-8. PowerShell 7.4 and later can use the command above.
+
 **On the server**, create its identity, import the laptop, and publish SSH.
 
 ```sh
@@ -159,7 +179,8 @@ descriptor file.
 | SOCKS5 for `example.com:443` | `--allow-target example.com:443` | `qcat socks --listen 127.0.0.1:1080 my-server` |
 
 Mosh uses the SSH alias above to start `mosh-server` on the server, then runs
-`mosh-client` on the laptop. Install Mosh on both.
+`mosh-client` on the laptop. The client needs `ssh` and `mosh-client` on its
+path. The remote SSH account needs a POSIX-compatible shell and `mosh-server`.
 
 The HTTP example is reachable at `http://127.0.0.1:18080/` on the laptop, and
 the DNS forward listens on `127.0.0.1:1053`. Any local process can use a
@@ -176,11 +197,16 @@ For a persistent SSH and Mosh server, adapt the service template for
 [macOS launchd](deploy/macos/com.quantumcat.server.plist),
 [Linux systemd --user](deploy/systemd/qcat.service), or
 [FreeBSD rc.d](deploy/freebsd/qcat). The forwarding process runs unprivileged.
+The macOS and Linux templates assume `~/.local/bin/qcat`. For a Homebrew
+installation, use the absolute path printed by `command -v qcat` in the template.
 
 ### Peers and revocation
 
-The default configuration directory is `~/.config/qcat`. On Linux and FreeBSD,
-a backup of this directory includes the device's private identity key.
+Windows stores each device's identity and pairings in `%LOCALAPPDATA%\qcat`
+by default, keeping them on that computer when a user's profile roams. The
+default directory on macOS, Linux, and FreeBSD is `~/.config/qcat`. When using
+software-backed keys, a backup of this directory includes the device's private
+identity key.
 
 ```sh
 qcat peer list
@@ -193,13 +219,8 @@ with that server.
 
 ### Status and shutdown
 
-```sh
-qcat status          # show locally managed sessions as JSON
-qcat down my-server    # stop managed client sessions for my-server
-qcat down serve      # stop the local server
-```
-
-On current `main`, each entry in the session's `Peer` map reports its send path.
+`qcat status` shows locally managed sessions as JSON. Starting with v0.0.8,
+each entry in a session's `Peer` map reports its send path.
 
 | `Path` | Meaning |
 | --- | --- |
@@ -216,6 +237,18 @@ For transport logs on stderr, add `--verbose` before positional arguments,
 for example `qcat connect --verbose my-server 22`. Clients need DERP to renew
 even on direct paths. If renewal fails for the full one-hour lease, the server
 removes the tunnel and existing application connections may need restarting.
+
+Run `qcat down my-server` to stop local client sessions for `my-server`.
+To stop a foreground `qcat serve`, press Ctrl-C or run `qcat down serve` from
+another terminal with the same configuration directory. The service templates
+restart qcat when its process exits. Use the service manager to stop a
+supervised server.
+
+| Service | Stop command |
+| --- | --- |
+| Linux systemd user service | `systemctl --user stop qcat.service` |
+| macOS launchd agent (run as the logged-in user) | `launchctl bootout "gui/$(id -u)/com.quantumcat.server"` |
+| FreeBSD rc.d service (run as root) | `service qcat stop` |
 
 ### Upgrading older installations
 
@@ -236,7 +269,7 @@ SSH, forwarding, or SOCKS5.
   used to derive a WireGuard preshared key for the session.
 - **Key storage.** On Apple silicon Macs running macOS 26 or later, QuantumCat
   defaults to the Secure Enclave for identity signing and for the client's
-  temporary ML-KEM private key. Linux and FreeBSD use software-backed keys.
+  temporary ML-KEM private key. Windows, Linux, and FreeBSD use software-backed keys.
 
 See the [wire protocol](PROTOCOL.md) for the handshake and renewal sequence,
 the [design and threat model](DESIGN.md) for what a relay can observe, and the
@@ -253,6 +286,9 @@ make build
 make test
 go vet ./...
 ```
+
+On Windows, run `go build -o qcat.exe ./cmd/qcat` and `.\qcat.exe version`
+from PowerShell.
 
 Local builds report `devel` and the commit. Use `make build VERSION=vX.Y.Z`
 to stamp a release version.

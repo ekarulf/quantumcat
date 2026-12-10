@@ -3,7 +3,7 @@
 set -euo pipefail
 target=${1:?usage: bash scripts/package-release.sh OS-ARCH}
 case "$target" in
-  darwin-arm64|linux-amd64|linux-arm64|freebsd-amd64) ;;
+  darwin-arm64|linux-amd64|linux-arm64|freebsd-amd64|windows-amd64) ;;
   *) echo "unsupported target: $target" >&2; exit 1 ;;
 esac
 release_os=${target%-*}
@@ -20,9 +20,13 @@ mkdir -p dist
 stage=$(mktemp -d "${TMPDIR:-/tmp}/qcat-release.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 name="qcat-$target"
+binary=qcat
+if [[ $release_os == windows ]]; then
+  binary=qcat.exe
+fi
 mkdir "$stage/$name"
 GOOS=$release_os GOARCH=$release_arch CGO_ENABLED=0 \
-  go build -mod=readonly -trimpath -ldflags "$ldflags" -o "$stage/$name/qcat" ./cmd/qcat
+  go build -mod=readonly -trimpath -ldflags "$ldflags" -o "$stage/$name/$binary" ./cmd/qcat
 if [[ $release_os == darwin ]]; then
   # A macOS 26 SDK is required; no Secure Enclave is needed to compile.
   xcrun swiftc -O -target arm64-apple-macosx26.0 \
@@ -34,8 +38,8 @@ if [[ $release_os == darwin ]]; then
   codesign --verify --strict "$stage/$name/qcat-se"
 fi
 if [[ $(go env GOHOSTOS)-$(go env GOHOSTARCH) == "$target" ]]; then
-  "$stage/$name/qcat" --help > /dev/null
-  stamped=$("$stage/$name/qcat" version)
+  "$stage/$name/$binary" --help > /dev/null
+  stamped=$("$stage/$name/$binary" version)
   # The linker silently ignores -X for a symbol it cannot find, so a renamed
   # package or variable would produce an unversioned release without any build
   # failure. Confirm the tag actually reached the binary.
@@ -47,17 +51,25 @@ if [[ $(go env GOHOSTOS)-$(go env GOHOSTARCH) == "$target" ]]; then
   echo "$stamped" >&2
 fi
 cp README.md LICENSE "$stage/$name/"
-cp -R deploy "$stage/$name/"
-mkdir "$stage/$name/scripts"
-cp scripts/setup-freebsd-daemon.sh "$stage/$name/scripts/"
 git rev-parse HEAD > "$stage/$name/BUILD_COMMIT"
 go version > "$stage/$name/BUILD_TOOLCHAIN"
-tar -czf "dist/$name.tar.gz" -C "$stage" "$name"
+if [[ $release_os == windows ]]; then
+  archive="$name.zip"
+  output="$PWD/dist/$archive"
+  (cd "$stage" && python3 -m zipfile -c "$output" "$name")
+else
+  cp -R deploy "$stage/$name/"
+  mkdir "$stage/$name/scripts"
+  cp scripts/setup-freebsd-daemon.sh "$stage/$name/scripts/"
+  archive="$name.tar.gz"
+  tar -czf "dist/$archive" -C "$stage" "$name"
+fi
 (
   cd dist
   if command -v sha256sum >/dev/null; then
-    sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+    sum=$(sha256sum --binary "$archive")
   else
-    shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+    sum=$(shasum -a 256 -b "$archive")
   fi
+  printf '%s  %s\n' "${sum%% *}" "$archive" > "$archive.sha256"
 )

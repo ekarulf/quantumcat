@@ -5,6 +5,7 @@ go 1.27.4
 require (
 	github.com/tailscale/tailcat v0.8.1-0.20261202233757-9245129f1aff
 	go4.org/mem v0.0.0-20240501181205-ae6ca9944745
+	golang.org/x/sys v0.50.0
 	tailscale.com v1.107.0-pre.0.20261201224323-cd4f62139953
 )
 
@@ -47,7 +48,6 @@ require (
 	golang.org/x/exp v0.0.0-20261007192929-f45ad48fbe92 // indirect
 	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.16.0 // indirect

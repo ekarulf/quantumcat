@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,6 +39,16 @@ func TestMain(m *testing.M) {
 		os.Args = []string{"qcat", "--config", dir, "connect", "server", "2222"}
 		main()
 		return
+	}
+	if os.Getenv("QCAT_TEST_CLI") == "1" {
+		main()
+		return
+	}
+	if mode := os.Getenv("QCAT_TEST_MOSH_SSH"); mode != "" && len(os.Args) > 1 && os.Args[1] == "-n" {
+		os.Exit(runFakeMoshSSH(mode, os.Args[1:]))
+	}
+	if os.Getenv("QCAT_MOSH_TEST_RESULT") != "" && strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "mosh-client" {
+		os.Args = append([]string{os.Args[0], "-test.run=^TestMoshClientProcess$", "--"}, os.Args[1:]...)
 	}
 	os.Exit(m.Run())
 }
@@ -122,11 +133,21 @@ func TestConnectStopsOnServerRevocation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := stdout.SetReadDeadline(deadline); err != nil {
-				t.Fatal(err)
-			}
-			if n, err := stdout.Read(echo); n != 0 || err != io.EOF {
-				t.Fatalf("revoked stream did not close within the poll bound: n=%d, err=%v", n, err)
+			// Anonymous pipes on Windows do not support file read deadlines.
+			// Bound the wait independently of the child's process exit.
+			streamEnd := make(chan error, 1)
+			go func() {
+				var one [1]byte
+				_, err := io.ReadFull(stdout, one[:])
+				streamEnd <- err
+			}()
+			select {
+			case err := <-streamEnd:
+				if err != io.EOF {
+					t.Fatalf("expected EOF on revoked stream: %v", err)
+				}
+			case <-time.After(time.Until(deadline)):
+				t.Fatal("revoked stream did not close within the poll bound")
 			}
 			select {
 			case <-done:

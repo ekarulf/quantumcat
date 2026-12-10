@@ -31,50 +31,16 @@ import (
 	"tailscale.com/wgengine/filter"
 )
 
-const usage = `qcat [--config DIR] identity init [--name NAME] [--provider software|secure-enclave]
-qcat [--config DIR] identity show
-qcat [--config DIR] peer add NAME FILE.qpeer
-qcat [--config DIR] peer list|show NAME|remove NAME
-qcat [--config DIR] serve [--tcp PORT=HOST:PORT] [--udp PORT=HOST:PORT]
-                         [--udp FIRST:LAST=HOST:BASE]
-                         [--allow-target HOST:PORT] [--udp-idle-timeout 2m]
-                         [--region ID] [--derp-map URL] [--export FILE.qpeer]
-qcat [--config DIR] forward PEER LOCALPORT:HOST:PORT
-qcat [--config DIR] forward --udp [--udp-idle-timeout 2m] PEER LOCALPORT:TUNNELPORT
-qcat [--config DIR] socks [--listen 127.0.0.1:1080] PEER
-qcat [--config DIR] connect PEER PORT
-qcat [--config DIR] mosh [--ssh-host HOST] [--server-port PORT] [--tunnel-port PORT]
-                        [--local-port 0] [--mosh-server PATH] PEER [-- COMMAND...]
-qcat [--config DIR] status
-qcat [--config DIR] down [PEER|serve]
-qcat debug
-qcat version
-
-Pair identity show output out of band; serve --export includes public reachability.
-Flags for each command precede positional arguments. Ctrl-C closes the tunnel.
-Use --verbose on serve, forward, socks, connect, or mosh for transport logs on stderr.
-`
-
-// help prefixes the usage text with the running build, so a bug report that
-// quotes --help output already says which binary produced it.
-func help() string {
-	return "Quantumcat " + version.Current().Short() + " — authenticated point-to-point networking\n\n" + usage
-}
-
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := run(ctx, os.Args[1:]); err != nil {
+	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "qcat:", err)
 		os.Exit(1)
 	}
 }
+
 func emit(v any) error { e := json.NewEncoder(os.Stdout); e.SetIndent("", "  "); return e.Encode(v) }
-func flags(name string) *flag.FlagSet {
-	f := flag.NewFlagSet(name, flag.ContinueOnError)
-	f.SetOutput(os.Stderr)
-	return f
-}
 
 func transportLogf(verbose bool) logger.Logf {
 	if verbose {
@@ -87,40 +53,73 @@ func run(ctx context.Context, args []string) error {
 	f := flags("qcat")
 	dir := f.String("config", config.DefaultDir(), "configuration directory")
 	if err := f.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fmt.Print(help())
-			return nil
-		}
 		return err
 	}
 	args = f.Args()
 	if len(args) == 0 {
-		fmt.Print(help())
+		fmt.Print(usageFor(""))
 		return nil
 	}
+	if args[0] == "help" {
+		h := flags("help")
+		if err := h.Parse(args[1:]); err != nil {
+			return err
+		}
+		if h.NArg() == 0 {
+			fmt.Print(usageFor(""))
+			return nil
+		}
+		topic := strings.Join(h.Args(), " ")
+		if usageFor(topic) == "" || topic == "" {
+			return fmt.Errorf("unknown help topic %q", topic)
+		}
+		// Use the command's own flag set for both spellings of help.
+		args = append(h.Args(), "--help")
+	}
+	name, args := args[0], args[1:]
+	if (name == "peer" || name == "identity") && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		name, args = name+" "+args[0], args[1:]
+	}
 	s := config.Store{Dir: *dir}
-	switch args[0] {
-	case "help":
-		fmt.Print(help())
-		return nil
+	switch name {
+	case "identity init":
+		return initIdentity(ctx, s, args)
+	case "serve":
+		return serve(ctx, s, args)
+	case "mosh":
+		return mosh(ctx, s, args)
+	case "forward", "socks", "connect":
+		return client(ctx, s, name, args)
+	}
+
+	// Commands with only positional arguments also support -h, --help and --.
+	if name == "" || usageFor(name) == "" {
+		return fmt.Errorf("unknown command %q; use qcat help", name)
+	}
+	f = flags(name)
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	args = f.Args()
+	if (name == "status" || name == "down") && s.Dir == "" {
+		return errors.New("configuration directory unavailable; specify --config DIR")
+	}
+	switch name {
 	case "version":
-		if len(args) != 1 {
+		if len(args) != 0 {
 			return errors.New("version takes no arguments")
 		}
 		fmt.Print(version.Current())
 		return nil
-	case "identity":
-		return identity(ctx, s, args[1:])
-	case "peer":
-		return peers(s, args[1:])
-	case "serve":
-		return serve(ctx, s, args[1:])
-	case "mosh":
-		return mosh(ctx, s, args[1:])
-	case "forward", "socks", "connect":
-		return client(ctx, s, args[0], args[1:])
+	case "identity show":
+		if len(args) != 0 {
+			return errors.New("identity show takes no arguments")
+		}
+		return showIdentity(ctx, s)
+	case "peer add", "peer remove", "peer show", "peer list":
+		return peers(s, name, args)
 	case "status":
-		if len(args) != 1 {
+		if len(args) != 0 {
 			return errors.New("status takes no arguments")
 		}
 		status, err := control.Query(s.Dir, "", "status")
@@ -133,19 +132,22 @@ func run(ctx context.Context, args []string) error {
 		}
 		return emit(sessions)
 	case "down":
-		if len(args) > 2 {
+		if len(args) > 1 {
 			return errors.New("down takes an optional peer or runtime name")
 		}
-		name := ""
-		if len(args) == 2 {
-			name = args[1]
+		target := ""
+		if len(args) == 1 {
+			target = args[0]
 		}
-		result, err := control.Query(s.Dir, name, "stop")
+		result, err := control.Query(s.Dir, target, "stop")
 		if err != nil {
 			return err
 		}
 		return emit(result)
 	case "debug":
+		if len(args) != 0 {
+			return errors.New("debug takes no arguments")
+		}
 		h, err := se.Open()
 		if err != nil {
 			return err
@@ -160,29 +162,27 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println(string(caps))
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q; use qcat help", args[0])
+		return fmt.Errorf("choose a subcommand; see qcat %s --help", name)
 	}
 }
-func identity(ctx context.Context, s config.Store, args []string) error {
-	if len(args) == 0 {
-		return errors.New("identity requires init or show")
+
+func initIdentity(ctx context.Context, s config.Store, args []string) error {
+	f := flags("identity init")
+	name := f.String("name", "default", "device name")
+	kind := f.String("provider", "", "key provider")
+	if err := f.Parse(args); err != nil {
+		return err
 	}
-	if args[0] == "init" {
-		f := flags("identity init")
-		name := f.String("name", "default", "device name")
-		kind := f.String("provider", "", "key provider")
-		if err := f.Parse(args[1:]); err != nil {
-			return err
-		}
-		if f.NArg() != 0 {
-			return errors.New("unexpected arguments")
-		}
-		if err := s.Init(ctx, *name, *kind); err != nil {
-			return err
-		}
-	} else if args[0] != "show" || len(args) != 1 {
-		return errors.New("identity requires init or show")
+	if f.NArg() != 0 {
+		return errors.New("identity init takes no positional arguments")
 	}
+	if err := s.Init(ctx, *name, *kind); err != nil {
+		return err
+	}
+	return showIdentity(ctx, s)
+}
+
+func showIdentity(ctx context.Context, s config.Store) error {
 	i, _, meta, close, err := s.Identity(ctx)
 	if err != nil {
 		return err
@@ -194,33 +194,31 @@ func identity(ctx context.Context, s config.Store, args []string) error {
 	}
 	return emit(config.Peer{Version: config.PeerVersion, Name: meta.Name, PeerID: protocol.ID(pub).String(), PublicKey: pub})
 }
-func peers(s config.Store, args []string) error {
-	if len(args) == 0 {
-		return errors.New("peer requires add, list, show or remove")
-	}
+
+func peers(s config.Store, name string, args []string) error {
 	switch {
-	case args[0] == "add" && len(args) == 3:
-		return s.Add(args[1], args[2])
-	case args[0] == "remove" && len(args) == 2:
-		if err := s.Remove(args[1]); err != nil {
+	case name == "peer add" && len(args) == 2:
+		return s.Add(args[0], args[1])
+	case name == "peer remove" && len(args) == 1:
+		if err := s.Remove(args[0]); err != nil {
 			return err
 		}
-		fmt.Println("Peer removed; recoverable from peers/" + args[1] + ".qpeer.revoked. Running servers revoke sessions within two seconds.")
+		fmt.Println("Peer removed; recoverable from peers/" + args[0] + ".qpeer.revoked. Running servers revoke sessions within two seconds.")
 		return nil
-	case args[0] == "show" && len(args) == 2:
-		p, err := s.Peer(args[1])
+	case name == "peer show" && len(args) == 1:
+		p, err := s.Peer(args[0])
 		if err != nil {
 			return err
 		}
 		return emit(p)
-	case args[0] == "list" && len(args) == 1:
+	case name == "peer list" && len(args) == 0:
 		p, err := s.Peers()
 		if err != nil {
 			return err
 		}
 		return emit(p)
 	default:
-		return errors.New("invalid peer arguments")
+		return fmt.Errorf("invalid arguments; see qcat %s --help", name)
 	}
 }
 
@@ -390,39 +388,13 @@ func serve(ctx context.Context, s config.Store, args []string) error {
 	}
 }
 func client(ctx context.Context, s config.Store, command string, args []string) error {
-	ctx, cancel := clientContext(ctx)
-	defer cancel()
-	f := flags(command)
-	verbose := f.Bool("verbose", false, "log transport and NAT traversal diagnostics to stderr")
-	listen := f.String("listen", "127.0.0.1:1080", "local SOCKS listen address")
-	udp := f.Bool("udp", false, "forward UDP using LOCALPORT:TUNNELPORT")
-	udpIdle := f.Duration("udp-idle-timeout", proxy.DefaultUDPIdleTimeout, "close inactive UDP flows after this duration")
-	if err := f.Parse(args); err != nil {
+	opts, err := parseClientArgs(command, args)
+	if err != nil {
 		return err
 	}
-	args = f.Args()
-	if len(args) < 1 {
-		return errors.New("peer name required")
-	}
-	if *udp && command != "forward" {
-		return errors.New("--udp is supported only by forward")
-	}
-	if *udpIdle <= 0 {
-		return errors.New("UDP idle timeout must be positive")
-	}
-	var udpListen string
-	var udpPort uint16
-	if *udp {
-		if len(args) != 2 {
-			return errors.New("UDP forward requires PEER LOCALPORT:TUNNELPORT")
-		}
-		var err error
-		udpListen, udpPort, err = udpForwardSpec(args[1])
-		if err != nil {
-			return err
-		}
-	}
-	p, err := s.Peer(args[0])
+	ctx, cancel := clientContext(ctx)
+	defer cancel()
+	p, err := s.Peer(opts.peer)
 	if err != nil {
 		return err
 	}
@@ -439,8 +411,8 @@ func client(ctx context.Context, s config.Store, command string, args []string) 
 		return err
 	}
 	defer c.Close()
-	guardClientTrust(ctx, cancel, c, s, args[0], p.PublicKey)
-	c.Logf = transportLogf(*verbose)
+	guardClientTrust(ctx, cancel, c, s, opts.peer, p.PublicKey)
+	c.Logf = transportLogf(opts.verbose)
 	if _, err = c.Ping(ctx); err != nil {
 		return err
 	}
@@ -458,29 +430,22 @@ func client(ctx context.Context, s config.Store, command string, args []string) 
 	}()
 	defer func() { stopRenewal(); <-renewDone }()
 	if command != "connect" {
-		name := command + "-" + args[0]
-		if *udp {
-			_, port, _ := net.SplitHostPort(udpListen)
-			name = "forward-udp-" + port + "-" + args[0]
+		name := command + "-" + opts.peer
+		if opts.udp {
+			_, port, _ := net.SplitHostPort(opts.listen)
+			name = "forward-udp-" + port + "-" + opts.peer
 		}
-		closeControl, err := control.StartPeer(ctx, s.Dir, name, args[0], func() any { return c.Status() }, cancel)
+		closeControl, err := control.StartPeer(ctx, s.Dir, name, opts.peer, func() any { return c.Status() }, cancel)
 		if err != nil {
 			return err
 		}
 		defer closeControl()
 	}
-	if *udp {
-		return forwardUDP(ctx, c, udpListen, udpPort, *udpIdle)
+	if opts.udp {
+		return forwardUDP(ctx, c, opts.listen, opts.port, opts.udpIdle)
 	}
 	if command == "connect" {
-		if len(args) != 2 {
-			return errors.New("connect requires PEER PORT")
-		}
-		port, err := strconv.ParseUint(args[1], 10, 16)
-		if err != nil || port < 2 {
-			return errors.New("invalid port")
-		}
-		conn, err := c.DialTCPPort(ctx, uint16(port))
+		conn, err := c.DialTCPPort(ctx, opts.port)
 		if err != nil {
 			return err
 		}
@@ -496,36 +461,7 @@ func client(ctx context.Context, s config.Store, command string, args []string) 
 		_, err = io.Copy(os.Stdout, conn)
 		return err
 	}
-	var target string
-	if command == "forward" {
-		if len(args) != 2 {
-			return errors.New("forward requires PEER LOCALPORT:HOST:PORT")
-		}
-		port, remote, ok := strings.Cut(args[1], ":")
-		if !ok {
-			return errors.New("invalid forwarding specification")
-		}
-		if err = proxy.ValidateTarget(remote); err != nil {
-			return err
-		}
-		n, err := strconv.ParseUint(port, 10, 16)
-		if err != nil {
-			return err
-		}
-		*listen = net.JoinHostPort("127.0.0.1", strconv.Itoa(int(n)))
-		target = remote
-	} else if len(args) != 1 {
-		return errors.New("socks requires PEER")
-	}
-	host, _, err := net.SplitHostPort(*listen)
-	if err != nil {
-		return err
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return errors.New("local listener must use a loopback IP")
-	}
-	ln, err := net.Listen("tcp", *listen)
+	ln, err := net.Listen("tcp", opts.listen)
 	if err != nil {
 		return err
 	}
@@ -556,8 +492,8 @@ func client(ctx context.Context, s config.Store, command string, args []string) 
 				return
 			}
 			defer remote.Close()
-			if target != "" {
-				remote, err = proxy.Dial(ctx, remote, target)
+			if opts.target != "" {
+				remote, err = proxy.Dial(ctx, remote, opts.target)
 				if err != nil {
 					return
 				}

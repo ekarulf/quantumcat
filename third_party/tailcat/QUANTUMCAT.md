@@ -11,6 +11,12 @@ restart handling. Quantumcat keeps its authenticated bootstrap and full-length
 per-peer PSKs. Upstream's experimental hybrid WireGuard mode is outside this
 mirror.
 
+On Windows, the userspace fake TUN advertises a batch size of two. This selects
+the larger receive buffer in the pinned wireguard-go, giving magicsock enough
+room to deliver authenticated DERP bootstrap frames to the callback. When
+updating either dependency, run the authenticated tunnel and renewal tests on
+Windows to verify that full-size frames still reach the callback.
+
 Quantumcat modifications add a bounded DERP bootstrap callback, disable Meow
 authorization when that callback is configured, gate client WireGuard peer
 configuration until authentication, and support per-client PSKs. Additional
