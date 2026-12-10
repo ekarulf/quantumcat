@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 
 	"github.com/ekarulf/quantumcat/internal/crypto/provider"
 	"github.com/ekarulf/quantumcat/internal/crypto/provider/se"
@@ -40,7 +41,7 @@ func checkPeerAlias(name string) error {
 	if err := CheckName(name); err != nil {
 		return err
 	}
-	if !filepath.IsLocal(name + ".qpeer") {
+	if !filepath.IsLocal(name) {
 		return fmt.Errorf("%q is reserved on this filesystem; choose another peer name", name)
 	}
 	return nil
@@ -262,7 +263,7 @@ func (s Store) Peers() ([]Peer, error) {
 		if e.IsDir() || filepath.Ext(e.Name()) != ".qpeer" {
 			continue
 		}
-		if !filepath.IsLocal(e.Name()) {
+		if !filepath.IsLocal(strings.TrimSuffix(e.Name(), ".qpeer")) {
 			return nil, fmt.Errorf("%q is reserved on this filesystem", e.Name())
 		}
 		var p Peer
