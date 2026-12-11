@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,9 +62,12 @@ func pinHelper() (helperOpener, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	defer cleanup()
 	p.image, err = os.Open(copyPath)
+	err = errors.Join(err, cleanup())
 	if err != nil {
+		if p.image != nil {
+			p.image.Close()
+		}
 		return nil, nil, err
 	}
 	if after, err := file.Stat(); err != nil || !sameHelperVersion(installed, after) {
@@ -145,9 +149,13 @@ func (p *pinnedHelper) open(ctx context.Context) (*Helper, error) {
 	if err != nil {
 		return nil, err
 	}
-	h, err := startWithCleanup(exec.Command(stage), cleanup)
+	h, err := startWithCleanup(exec.Command(stage), func() {
+		if err := cleanup(); err != nil {
+			log.Printf("qcat: remove staged Secure Enclave helper: %v", err)
+		}
+	})
 	if err != nil {
-		cleanup()
+		err = errors.Join(err, cleanup())
 	}
 	return h, err
 }
@@ -195,7 +203,7 @@ func checkedHelperFile(f *os.File) (os.FileInfo, error) {
 	return info, nil
 }
 
-func stageHelper(file *os.File) (string, func(), error) {
+func stageHelper(file *os.File) (string, func() error, error) {
 	// Darwin cannot exec /dev/fd/N. Use the system's sticky temporary
 	// directory rather than a caller-provided TMPDIR, including when root.
 	tmp, err := resolveHelperLinks("/private/tmp", "", false)
@@ -207,26 +215,21 @@ func stageHelper(file *os.File) (string, func(), error) {
 		return "", nil, err
 	}
 	path := filepath.Join(dir, "qcat-se")
-	// CLONE_ACL is defined in Darwin's sys/clonefile.h.
-	const cloneACL = 0x0004
-	err = unix.Fclonefileat(int(file.Fd()), unix.AT_FDCWD, path, cloneACL)
-	if errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ENOTSUP) {
-		err = copyHelperAcrossVolumes(file, path)
+	cleanup := func() error { return os.RemoveAll(dir) }
+	if err := copyHelper(file, path); err != nil {
+		return "", nil, errors.Join(fmt.Errorf("stage pinned Secure Enclave helper: %w", err), cleanup())
 	}
-	if err != nil {
-		os.RemoveAll(dir)
-		return "", nil, fmt.Errorf("stage pinned Secure Enclave helper: %w", err)
-	}
-	return path, func() { os.RemoveAll(dir) }, nil
+	return path, cleanup, nil
 }
 
-func copyHelperAcrossVolumes(file *os.File, path string) error {
+func copyHelper(file *os.File, path string) error {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	// macOS cp -p copies resource forks, ACLs, flags and extended attributes.
+	// Keep resource forks, ACLs and extended attributes. -N omits BSD flags
+	// such as Finder's Locked flag, which would prevent unlinking our copy.
 	// Ignore ambient COPYFILE_* settings which could disable that behavior.
-	cp := exec.Command("/bin/cp", "-p", "/dev/fd/3", path)
+	cp := exec.Command("/bin/cp", "-pN", "/dev/fd/3", path)
 	cp.Env = []string{"LC_ALL=C"}
 	cp.ExtraFiles = []*os.File{file}
 	if output, err := cp.CombinedOutput(); err != nil {

@@ -77,7 +77,49 @@ func TestPinnedHelperSurvivesKegRemoval(t *testing.T) {
 	check(true)
 }
 
-func TestPinnedHelperCrossVolumeCopy(t *testing.T) {
+func TestLockedHelperStageCleanup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "qcat-se")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Chflags(path, unix.UF_IMMUTABLE); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := unix.Chflags(path, 0); err != nil {
+			t.Error(err)
+		}
+	})
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	stage, release, err := stageHelper(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if _, err := os.Stat(filepath.Dir(stage)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("locked helper's staging directory survived release: %s, %v", stage, err)
+		// Clean up the fixture even when production cleanup regresses.
+		if err := unix.Chflags(stage, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Error(err)
+		}
+		if err := os.RemoveAll(filepath.Dir(stage)); err != nil {
+			t.Error(err)
+		}
+	}
+	var installed unix.Stat_t
+	if err := unix.Stat(path, &installed); err != nil {
+		t.Fatal(err)
+	}
+	if installed.Flags&unix.UF_IMMUTABLE == 0 {
+		t.Error("staging cleared the installed helper's Locked flag")
+	}
+}
+
+func TestPinnedHelperCopyPreservesQuarantine(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "source")
 	want := []byte("#!/bin/sh\nexit 0\n")
@@ -97,11 +139,11 @@ func TestPinnedHelperCrossVolumeCopy(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	// Exercise the cross-volume fallback twice on an already unlinked
+	// Exercise the copy twice on an already unlinked
 	// descriptor; both copies must start from the beginning of the file.
 	for _, name := range []string{"first", "second"} {
 		dst := filepath.Join(dir, name)
-		if err := copyHelperAcrossVolumes(f, dst); err != nil {
+		if err := copyHelper(f, dst); err != nil {
 			t.Fatal(err)
 		}
 		info, err := os.Stat(dst)
