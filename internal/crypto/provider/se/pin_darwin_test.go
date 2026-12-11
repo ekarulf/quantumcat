@@ -1,0 +1,119 @@
+package se
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+func TestPinnedHelperSurvivesKegRemoval(t *testing.T) {
+	keg := t.TempDir()
+	path := filepath.Join(keg, "qcat-se")
+	writeScript := func(label string) {
+		t.Helper()
+		// Write a helper protocol response. The shell must still be able to
+		// open the staged script after the parent's Start has returned.
+		script := "#!/bin/sh\nprintf '\\000\\000\\000\\004\\000" + label + "'\nexec /bin/cat >/dev/null\n"
+		if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeScript("old")
+	t.Setenv("QCAT_ENCLAVE_HELPER", path)
+	// Root intentionally ignores the override. Give it a matching install.
+	oldExe := qcatExecutable
+	qcatExecutable = filepath.Join(canonical(t, keg), "qcat")
+	t.Cleanup(func() { qcatExecutable = oldExe })
+	open, release, err := pinHelper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	check := func() {
+		t.Helper()
+		h, err := open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		stage := h.cmd.Path
+		if stage == filepath.Join(canonical(t, keg), "qcat-se") {
+			t.Fatalf("unexpected helper launch path %s", stage)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		got, err := h.Capabilities(ctx)
+		if err != nil || string(got) != "old" {
+			t.Fatalf("pinned helper returned %q, %v", got, err)
+		}
+		// A worker can exit independently of Close. Done must only signal
+		// completion once its private executable has been removed.
+		if err := h.cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-h.Done():
+		case <-ctx.Done():
+			t.Fatal("staged helper did not exit")
+		}
+		if _, err := os.Stat(filepath.Dir(stage)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("staged directory still present after Done: %s, %v", stage, err)
+		}
+	}
+	check()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	writeScript("new")
+	check()
+}
+
+func TestPinnedHelperCrossVolumeCopy(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "source")
+	want := []byte("#!/bin/sh\nexit 0\n")
+	if err := os.WriteFile(path, want, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const attr = "com.apple.quarantine"
+	quarantine := []byte("0081;12345678;QCatPinTest;")
+	if err := unix.Setxattr(path, attr, quarantine, 0); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the cross-volume fallback twice on an already unlinked
+	// descriptor; both copies must start from the beginning of the file.
+	for _, name := range []string{"first", "second"} {
+		dst := filepath.Join(dir, name)
+		if err := copyHelperAcrossVolumes(f, dst); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(dst)
+		if err != nil || info.Mode().Perm() != 0700 {
+			t.Fatalf("unexpected staging permissions: %v, %v", info, err)
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("copy contents %q, %v", got, err)
+		}
+		buf := make([]byte, len(quarantine))
+		n, err := unix.Getxattr(dst, attr, buf)
+		if err != nil || !bytes.Equal(buf[:n], quarantine) {
+			t.Fatalf("quarantine attribute %q, %v", buf, err)
+		}
+	}
+}

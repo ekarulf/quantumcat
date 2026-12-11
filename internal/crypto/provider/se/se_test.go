@@ -36,15 +36,12 @@ func TestSecureEnclaveStandardLibraryInteroperability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err = se.Open()
+	identity, err := se.OpenIdentity(ctx, ref)
+	clear(ref)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer h.Close()
-	if err = h.LoadIdentity(ctx, ref); err != nil {
-		t.Fatal(err)
-	}
-	clear(ref)
+	defer identity.Close()
 	si, err := software.Generate()
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +54,7 @@ func TestSecureEnclaveStandardLibraryInteroperability(t *testing.T) {
 	rand.Read(remote.Disco[:])
 	server := &protocol.Server{Identity: si, Public: sp, Keys: remote, Authorized: func(yield func(protocol.PeerID, []byte) bool) { yield(protocol.ID(pub), pub) }}
 	defer server.Close()
-	c, hello, err := protocol.NewClient(ctx, h, se.NewKEM, sp, local, remote, time.Now())
+	c, hello, err := protocol.NewClient(ctx, identity, identity.NewKEM, sp, local, remote, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +80,7 @@ func TestSecureEnclaveStandardLibraryInteroperability(t *testing.T) {
 	rand.Read(clientKeys.Disco[:])
 	rand.Read(serverKeys.WG[:])
 	rand.Read(serverKeys.Disco[:])
-	enclaveServer := &protocol.Server{Identity: h, Public: pub, Keys: serverKeys, Authorized: func(yield func(protocol.PeerID, []byte) bool) { yield(protocol.ID(sp), sp) }}
+	enclaveServer := &protocol.Server{Identity: identity, Public: pub, Keys: serverKeys, Authorized: func(yield func(protocol.PeerID, []byte) bool) { yield(protocol.ID(sp), sp) }}
 	defer enclaveServer.Close()
 	softwareClient, clientHello, err := protocol.NewClient(ctx, si, software.NewKEM, pub, clientKeys, serverKeys, time.Now())
 	if err != nil {

@@ -100,8 +100,11 @@ lack Developer ID signing and notarization.
 <details>
 <summary>macOS helper discovery and permissions</summary>
 
-Homebrew installs `qcat-se` in the formula's private `libexec`. Restart running
-qcat services after an upgrade, before `brew cleanup` removes the old version.
+Homebrew installs `qcat-se` in the formula's private `libexec`. A running
+Secure Enclave session keeps using the helper it opened at startup, even
+after Homebrew removes that version. Restart qcat when you want the session
+to use the upgraded version. Clients started with v0.0.8 or earlier still
+need their original helper on disk to renew.
 
 For custom installs, qcat resolves its own executable at startup. If it lives
 in `bin` or `sbin`, qcat searches the same prefix for `libexec/qcat/qcat-se`,
