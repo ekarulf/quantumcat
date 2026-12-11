@@ -32,7 +32,7 @@ func (i *Identity) NewKEM(ctx context.Context) (provider.KEM, error) {
 	}
 	if h == nil {
 		var err error
-		h, err = i.open()
+		h, err = i.open(ctx)
 		if err != nil {
 			return nil, err
 		}

@@ -86,7 +86,7 @@ func newKEMWorkers(t *testing.T) *kemWorkers {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	t.Cleanup(cancel)
 	w := &kemWorkers{children: make(map[uint32]*Helper), ctx: ctx}
-	i, err := openIdentity(ctx, []byte("reference"), func() (*Helper, error) {
+	i, err := openIdentity(ctx, []byte("reference"), func(context.Context) (*Helper, error) {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestKEMHelperChild$")
 		cmd.Env = append(os.Environ(), "QCAT_TEST_KEM_HELPER=1")
 		h, err := start(cmd)

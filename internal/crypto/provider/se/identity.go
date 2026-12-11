@@ -15,10 +15,12 @@ type Identity struct {
 	helper      *Helper
 	idleKEM     *Helper
 	ref, public []byte
-	open        func() (*Helper, error)
+	open        helperOpener
 	release     func()
 	closed      bool
 }
+
+type helperOpener func(context.Context) (*Helper, error)
 
 func OpenIdentity(ctx context.Context, ref []byte) (*Identity, error) {
 	open, release, err := pinHelper()
@@ -34,7 +36,7 @@ func OpenIdentity(ctx context.Context, ref []byte) (*Identity, error) {
 	return i, nil
 }
 
-func openIdentity(ctx context.Context, ref []byte, open func() (*Helper, error)) (*Identity, error) {
+func openIdentity(ctx context.Context, ref []byte, open helperOpener) (*Identity, error) {
 	i := &Identity{ref: append([]byte(nil), ref...), open: open}
 	if err := i.load(ctx); err != nil {
 		i.Close()
@@ -47,7 +49,7 @@ func (i *Identity) load(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	h, err := i.open()
+	h, err := i.open(ctx)
 	if err != nil {
 		return err
 	}

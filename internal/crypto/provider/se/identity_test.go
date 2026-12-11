@@ -54,7 +54,7 @@ func TestIdentityReloadsAfterTimeout(t *testing.T) {
 	for _, wrong := range []bool{false, true} {
 		t.Run(map[bool]string{false: "same-key", true: "changed-key"}[wrong], func(t *testing.T) {
 			opens := 0
-			open := func() (*Helper, error) {
+			open := func(context.Context) (*Helper, error) {
 				mode := "ok"
 				if opens == 0 {
 					mode = "stall"

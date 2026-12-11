@@ -113,6 +113,13 @@ beside the executable. It does not search `PATH` for the helper. An unprivileged
 `QCAT_ENCLAVE_HELPER` (legacy alias `QCAT_SE_HELPER`). Discovery skips missing
 candidates and stops on an unsafe or broken one.
 
+While the installed helper is intact, qcat launches it from its original
+location so wrappers can find sibling programs and libraries. If that
+executable changes or disappears, qcat can restart the standalone release
+helper from a private copy captured when the session opened. For custom
+helpers with install-relative dependencies, keep the versioned installation
+available until its sessions end.
+
 The helper must be a regular executable owned by root or the current user.
 Only its owner may have write permission. It also checks directory and symlink ownership and
 permissions along the resolved path. For unprivileged installs it permits group-writable

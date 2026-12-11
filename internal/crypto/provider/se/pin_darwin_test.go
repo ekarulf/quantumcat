@@ -19,7 +19,7 @@ func TestPinnedHelperSurvivesKegRemoval(t *testing.T) {
 		t.Helper()
 		// Write a helper protocol response. The shell must still be able to
 		// open the staged script after the parent's Start has returned.
-		script := "#!/bin/sh\nprintf '\\000\\000\\000\\004\\000" + label + "'\nexec /bin/cat >/dev/null\n"
+		script := "#!/bin/sh\nfor req in 1 2; do printf '\\000\\000\\000\\004\\000" + label + "'; done\nexec /bin/cat >/dev/null\n"
 		if err := os.WriteFile(path, []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -35,19 +35,19 @@ func TestPinnedHelperSurvivesKegRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	check := func() {
+	check := func(staged bool) {
 		t.Helper()
-		h, err := open()
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		h, err := open(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer h.Close()
 		stage := h.cmd.Path
-		if stage == filepath.Join(canonical(t, keg), "qcat-se") {
+		if (stage != filepath.Join(canonical(t, keg), "qcat-se")) != staged {
 			t.Fatalf("unexpected helper launch path %s", stage)
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		defer cancel()
 		got, err := h.Capabilities(ctx)
 		if err != nil || string(got) != "old" {
 			t.Fatalf("pinned helper returned %q, %v", got, err)
@@ -62,17 +62,19 @@ func TestPinnedHelperSurvivesKegRemoval(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("staged helper did not exit")
 		}
-		if _, err := os.Stat(filepath.Dir(stage)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("staged directory still present after Done: %s, %v", stage, err)
+		if staged {
+			if _, err := os.Stat(filepath.Dir(stage)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("staged directory still present after Done: %s, %v", stage, err)
+			}
 		}
 	}
-	check()
+	check(false)
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	check()
+	check(true)
 	writeScript("new")
-	check()
+	check(true)
 }
 
 func TestPinnedHelperCrossVolumeCopy(t *testing.T) {

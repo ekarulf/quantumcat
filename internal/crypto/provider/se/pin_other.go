@@ -2,6 +2,8 @@
 
 package se
 
-func pinHelper() (func() (*Helper, error), func(), error) {
-	return Open, func() {}, nil
+import "context"
+
+func pinHelper() (helperOpener, func(), error) {
+	return func(context.Context) (*Helper, error) { return Open() }, func() {}, nil
 }
