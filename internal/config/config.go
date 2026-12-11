@@ -222,7 +222,7 @@ func (s Store) Identity(ctx context.Context) (provider.Identity, provider.NewKEM
 		if err != nil {
 			return nil, nil, f, func() {}, err
 		}
-		return h, se.NewKEM, f, h.Close, nil
+		return h, h.NewKEM, f, h.Close, nil
 	default:
 		return nil, nil, f, func() {}, errors.New("unknown identity provider")
 	}

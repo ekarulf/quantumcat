@@ -100,8 +100,11 @@ lack Developer ID signing and notarization.
 <details>
 <summary>macOS helper discovery and permissions</summary>
 
-Homebrew installs `qcat-se` in the formula's private `libexec`. Restart running
-qcat services after an upgrade, before `brew cleanup` removes the old version.
+Homebrew installs `qcat-se` in the formula's private `libexec`. A running
+Secure Enclave session keeps using the helper it opened at startup, even
+after Homebrew removes that version. Restart qcat when you want the session
+to use the upgraded version. Clients started with v0.0.8 or earlier still
+need their original helper on disk to renew.
 
 For custom installs, qcat resolves its own executable at startup. If it lives
 in `bin` or `sbin`, qcat searches the same prefix for `libexec/qcat/qcat-se`,
@@ -109,6 +112,14 @@ then `libexec/qcat-se`, then `sbin/qcat-se`. It also checks
 beside the executable. It does not search `PATH` for the helper. An unprivileged process can select an absolute path with
 `QCAT_ENCLAVE_HELPER` (legacy alias `QCAT_SE_HELPER`). Discovery skips missing
 candidates and stops on an unsafe or broken one.
+
+While the installed helper is intact, qcat launches it from its original
+location so wrappers can find sibling programs and libraries. If that
+executable changes or disappears, qcat can restart the standalone release
+helper from a private copy captured when the session opened. For custom
+helpers with install-relative dependencies, keep the versioned installation
+available until its sessions end. An execute-only native helper can run
+from its original location. Recovery after removal requires a readable helper.
 
 The helper must be a regular executable owned by root or the current user.
 Only its owner may have write permission. It also checks directory and symlink ownership and

@@ -13,16 +13,30 @@ import (
 type Identity struct {
 	mu          sync.Mutex
 	helper      *Helper
+	idleKEM     *Helper
 	ref, public []byte
-	open        func() (*Helper, error)
+	open        helperOpener
+	release     func()
 	closed      bool
 }
 
+type helperOpener func(context.Context) (*Helper, error)
+
 func OpenIdentity(ctx context.Context, ref []byte) (*Identity, error) {
-	return openIdentity(ctx, ref, Open)
+	open, release, err := pinHelper()
+	if err != nil {
+		return nil, err
+	}
+	i, err := openIdentity(ctx, ref, open)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	i.release = release
+	return i, nil
 }
 
-func openIdentity(ctx context.Context, ref []byte, open func() (*Helper, error)) (*Identity, error) {
+func openIdentity(ctx context.Context, ref []byte, open helperOpener) (*Identity, error) {
 	i := &Identity{ref: append([]byte(nil), ref...), open: open}
 	if err := i.load(ctx); err != nil {
 		i.Close()
@@ -35,7 +49,7 @@ func (i *Identity) load(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	h, err := i.open()
+	h, err := i.open(ctx)
 	if err != nil {
 		return err
 	}
@@ -108,6 +122,14 @@ func (i *Identity) Close() {
 	if i.helper != nil {
 		i.helper.Close()
 		i.helper = nil
+	}
+	if i.idleKEM != nil {
+		i.idleKEM.Close()
+		i.idleKEM = nil
+	}
+	if i.release != nil {
+		i.release()
+		i.release = nil
 	}
 	clear(i.ref)
 	i.ref = nil

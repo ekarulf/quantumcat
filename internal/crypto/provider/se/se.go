@@ -9,8 +9,6 @@ import (
 	"io"
 	"os/exec"
 	"sync"
-
-	"github.com/ekarulf/quantumcat/internal/crypto/provider"
 )
 
 type Helper struct {
@@ -31,6 +29,11 @@ func Open() (*Helper, error) {
 }
 
 func start(cmd *exec.Cmd) (*Helper, error) {
+	return startWithCleanup(cmd, nil)
+}
+
+// On successful start, cleanup runs after the child exits and before Done closes.
+func startWithCleanup(cmd *exec.Cmd, cleanup func()) (*Helper, error) {
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -48,6 +51,9 @@ func start(cmd *exec.Cmd) (*Helper, error) {
 	h := &Helper{cmd: cmd, in: in, out: out, done: make(chan struct{})}
 	go func() {
 		cmd.Wait()
+		if cleanup != nil {
+			cleanup()
+		}
 		close(h.done)
 	}()
 	return h, nil
@@ -123,22 +129,3 @@ func (h *Helper) Sign(ctx context.Context, label string, msg []byte) ([]byte, er
 	return h.call(ctx, 4, append(append([]byte{byte(len(label))}, []byte(label)...), msg...))
 }
 func (h *Helper) Capabilities(ctx context.Context) ([]byte, error) { return h.call(ctx, 9, nil) }
-
-type ephemeral struct{ *Helper }
-
-func NewKEM(ctx context.Context) (provider.KEM, error) {
-	h, err := Open()
-	if err != nil {
-		return nil, err
-	}
-	if _, err = h.call(ctx, 5, nil); err != nil {
-		h.Close()
-		return nil, err
-	}
-	return &ephemeral{h}, nil
-}
-func (k *ephemeral) PublicKey(ctx context.Context) ([]byte, error) { return k.call(ctx, 6, nil) }
-func (k *ephemeral) Decapsulate(ctx context.Context, ct []byte) ([]byte, error) {
-	return k.call(ctx, 7, ct)
-}
-func (k *ephemeral) Destroy() { k.Close() }

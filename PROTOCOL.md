@@ -229,8 +229,11 @@ byte (0 success, 1 error) and result. Errors are bounded UTF-8 text.
 | 8 DestroyKEM | empty | empty |
 | 9 Capabilities | empty | capability text |
 
-Each KEM helper process owns one ephemeral key. Decapsulation discards it;
-closing the process also destroys it. Persistent identity storage contains
+Each handshake generates a fresh ephemeral key in a dedicated KEM helper.
+Decapsulation discards the key. On handshake cleanup qcat asks the helper to
+erase any remaining key before reusing its process for a later renewal. If
+cleanup fails, qcat terminates the process. Concurrent handshakes use
+separate helpers. Persistent identity storage contains
 only Apple's opaque representation, in a mode-0600 file. There is no operation
 to export a Secure Enclave private key and no network listener.
 
