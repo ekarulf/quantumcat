@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -116,6 +117,91 @@ func TestLockedHelperStageCleanup(t *testing.T) {
 	}
 	if installed.Flags&unix.UF_IMMUTABLE == 0 {
 		t.Error("staging cleared the installed helper's Locked flag")
+	}
+}
+
+func TestDeleteProtectedHelperStageCleanup(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "qcat-se")
+	writeVersionHelper(t, source, "v01")
+	if out, err := exec.Command("/bin/chmod", "+a", "everyone deny delete", source).CombinedOutput(); err != nil {
+		t.Fatalf("set source ACL: %v: %s", err, out)
+	}
+	t.Cleanup(func() {
+		if out, err := exec.Command("/bin/chmod", "-N", source).CombinedOutput(); err != nil {
+			t.Errorf("clear fixture ACL: %v: %s", err, out)
+		}
+	})
+	sourceACL := func() []byte {
+		t.Helper()
+		out, err := exec.Command("/bin/ls", "-lde", source).CombinedOutput()
+		if err != nil {
+			t.Fatalf("read source ACL: %v: %s", err, out)
+		}
+		_, entries, _ := bytes.Cut(out, []byte("\n"))
+		return entries
+	}
+	before := sourceACL()
+	if !bytes.Contains(before, []byte(" deny delete\n")) {
+		t.Fatalf("missing source ACL entry: %q", before)
+	}
+	f, err := os.Open(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	stage, cleanup, err := stageHelper(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// Reclaim this test's private stage even if cleanup regresses.
+		if _, err := os.Lstat(stage); err == nil {
+			if out, err := exec.Command("/bin/chmod", "-N", stage).CombinedOutput(); err != nil {
+				t.Errorf("clear staged fixture ACL: %v: %s", err, out)
+			}
+		}
+		if err := os.RemoveAll(filepath.Dir(stage)); err != nil {
+			t.Error(err)
+		}
+	})
+	h, err := start(exec.Command(stage))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	version, err := h.Capabilities(ctx)
+	h.Close()
+	if err != nil || string(version) != "v01" {
+		t.Errorf("staged helper build = %q, %v; want v01", version, err)
+	}
+	if err := cleanup(); err != nil {
+		t.Errorf("clean up staged helper: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(stage)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("staging directory survived cleanup: %s, %v", stage, err)
+	}
+	if after := sourceACL(); !bytes.Equal(before, after) {
+		t.Errorf("source ACL changed from %q to %q", before, after)
+	}
+}
+
+func TestPinnedHelperRequiresFirstInstalledLaunch(t *testing.T) {
+	path := helperInstall(t)
+	writeVersionHelper(t, path, "v01")
+	open, release, err := pinHelper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if h, err := open(ctx); err == nil {
+		h.Close()
+		t.Fatal("started a staged helper before a successful installed launch")
 	}
 }
 

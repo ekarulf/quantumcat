@@ -23,6 +23,7 @@ type pinnedHelper struct {
 	installed os.FileInfo
 	image     *os.File
 	digest    [sha256.Size]byte
+	launched  bool // The installed helper has passed the OS execution checks.
 }
 
 func pinHelper() (helperOpener, func(), error) {
@@ -129,6 +130,7 @@ func (p *pinnedHelper) open(ctx context.Context) (*Helper, error) {
 		after := p.installedVersion()
 		same := after != nil && sameHelperVersion(before, after)
 		if err == nil && same {
+			p.launched = true
 			return h, nil
 		}
 		if h != nil {
@@ -143,6 +145,12 @@ func (p *pinnedHelper) open(ctx context.Context) (*Helper, error) {
 	}
 	if p.image == nil {
 		return nil, fmt.Errorf("execute-only Secure Enclave helper changed or is unavailable at %s; restart qcat with the intended installation", p.path)
+	}
+	// The private copy has session-owned permissions. Only reuse it after
+	// an actual verified launch at the original location, where the OS
+	// applies the installation's execution policy, including its ACL.
+	if !p.launched {
+		return nil, fmt.Errorf("Secure Enclave helper changed before its first verified launch at %s", p.path)
 	}
 	// Identity serializes launches and release, including cp's seek offset.
 	stage, cleanup, err := stageHelper(p.image)
@@ -226,10 +234,10 @@ func copyHelper(file *os.File, path string) error {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	// Keep resource forks, ACLs and extended attributes. -N omits BSD flags
-	// such as Finder's Locked flag, which would prevent unlinking our copy.
-	// Ignore ambient COPYFILE_* settings which could disable that behavior.
-	cp := exec.Command("/bin/cp", "-pN", "/dev/fd/3", path)
+	// macOS cp copies data and extended attributes by default. The private
+	// file must not inherit installation ACLs or flags that prohibit deletion.
+	// Ignore ambient COPYFILE_* settings that would drop extended attributes.
+	cp := exec.Command("/bin/cp", "/dev/fd/3", path)
 	cp.Env = []string{"LC_ALL=C"}
 	cp.ExtraFiles = []*os.File{file}
 	if output, err := cp.CombinedOutput(); err != nil {
