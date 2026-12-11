@@ -118,7 +118,8 @@ location so wrappers can find sibling programs and libraries. If that
 executable changes or disappears, qcat can restart the standalone release
 helper from a private copy captured when the session opened. For custom
 helpers with install-relative dependencies, keep the versioned installation
-available until its sessions end.
+available until its sessions end. An execute-only native helper can run
+from its original location. Recovery after removal requires a readable helper.
 
 The helper must be a regular executable owned by root or the current user.
 Only its owner may have write permission. It also checks directory and symlink ownership and

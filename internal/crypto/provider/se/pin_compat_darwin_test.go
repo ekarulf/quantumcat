@@ -2,11 +2,22 @@ package se
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+// The installed native fixture receives no command-line arguments. Run the
+// existing protocol stub when this test binary is launched as that helper.
+func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "qcat-se" && os.Getenv("QCAT_TEST_KEM_HELPER") == "1" {
+		os.Args = append(os.Args, "-test.run=^TestKEMHelperChild$")
+	}
+	os.Exit(m.Run())
+}
 
 func helperInstall(t *testing.T) string {
 	t.Helper()
@@ -100,4 +111,56 @@ func TestPinnedHelperSurvivesInPlaceUpgrade(t *testing.T) {
 	checkWorkerVersion(t, ctx, original, "v01")
 	fresh := openVersionIdentity(t, ctx, "v02")
 	checkWorkerVersion(t, ctx, fresh, "v02")
+}
+
+func TestExecuteOnlyNativeHelper(t *testing.T) {
+	path := helperInstall(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, binary, 0100); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.Open(path); err == nil {
+		f.Close()
+		t.Skip("this user can read execute-only files")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	t.Setenv("QCAT_TEST_KEM_HELPER", "1")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	// Verify that the OS can run this unreadable installation and that its
+	// protocol responds before testing the identity's pinned launches.
+	h, err := Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	pub, err := h.PublicKey(ctx)
+	if err != nil || string(pub) != "identity-public" {
+		t.Fatalf("direct launch returned %q, %v", pub, err)
+	}
+	id := openVersionIdentity(t, ctx, "identity-public")
+	key, err := id.NewKEM(ctx)
+	if err != nil {
+		t.Fatalf("launching installed execute-only worker: %v", err)
+	}
+	defer key.Destroy()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	// The first worker is checked out, so this requires a new launch.
+	if another, err := id.NewKEM(ctx); err == nil {
+		another.Destroy()
+		t.Fatal("launched a new worker after the execute-only installation was removed")
+	} else if !strings.Contains(err.Error(), path) {
+		t.Fatalf("missing helper error should identify its installation: %v", err)
+	}
 }

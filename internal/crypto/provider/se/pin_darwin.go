@@ -15,106 +15,141 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// pinHelper keeps the original installation usable after an upgrade removes
-// it. Each call to open still starts a separate helper with its own key state.
-func pinHelper() (open helperOpener, release func(), err error) {
+// An identity retains the installed helper's location and, when readable,
+// its startup image. Workers can then recover without an installed copy.
+type pinnedHelper struct {
+	path      string
+	installed os.FileInfo
+	image     *os.File
+	digest    [sha256.Size]byte
+}
+
+func pinHelper() (helperOpener, func(), error) {
 	path, err := helperPath()
 	if err != nil {
 		return nil, nil, err
 	}
-	// helperPath returned a canonical path. Refuse substituted symlinks in
-	// any component and avoid blocking on a substituted FIFO.
-	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW_ANY|unix.O_NONBLOCK, 0)
+	installed, err := os.Lstat(path)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer file.Close()
-	installed, err := checkedHelperFile(file)
-	if err != nil {
-		return nil, nil, err
-	}
+	p := &pinnedHelper{path: path, installed: installed}
 	if err := checkPinnedPath(path, installed); err != nil {
 		return nil, nil, err
 	}
 
-	// An fd survives unlink, but still sees in-place writes. Keep an fd to a
-	// private copy made now, so every recovery uses the original contents.
+	file, err := openHelperFile(path)
+	if errors.Is(err, os.ErrPermission) {
+		// Execute-only native helpers can run in place, but cannot be copied.
+		return p.open, func() {}, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	defer file.Close()
+	info, err := checkedHelperFile(file)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !sameHelperVersion(installed, info) {
+		return nil, nil, fmt.Errorf("Secure Enclave helper changed while opening %s", path)
+	}
+
+	// An fd survives unlink, but still sees in-place writes. Pin a private
+	// copy once, then unlink it and keep only its read-only descriptor.
 	copyPath, cleanup, err := stageHelper(file)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer cleanup()
-	snapshot, err := os.Open(copyPath)
+	p.image, err = os.Open(copyPath)
 	if err != nil {
 		return nil, nil, err
 	}
 	if after, err := file.Stat(); err != nil || !sameHelperVersion(installed, after) {
-		snapshot.Close()
+		p.image.Close()
 		return nil, nil, fmt.Errorf("Secure Enclave helper changed while pinning %s", path)
 	}
-	digest, err := helperDigest(snapshot)
+	p.digest, err = helperDigest(p.image)
 	if err != nil {
-		snapshot.Close()
+		p.image.Close()
 		return nil, nil, err
 	}
+	return p.open, func() { p.image.Close() }, nil
+}
 
-	installedVersion := func() os.FileInfo {
-		if checkPinnedPath(path, installed) != nil {
-			return nil
-		}
-		f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW_ANY|unix.O_NONBLOCK, 0)
-		if err != nil {
-			return nil
-		}
-		defer f.Close()
-		info, err := f.Stat()
-		if err != nil || !os.SameFile(installed, info) || installed.Size() != info.Size() {
-			return nil
-		}
-		sum, err := helperDigest(f)
-		if err != nil || sum != digest {
-			return nil
-		}
-		return info
+// The canonical path from helperPath must not acquire symlinks. O_NONBLOCK
+// prevents a substituted FIFO from blocking the open before validation.
+func openHelperFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW_ANY|unix.O_NONBLOCK, 0)
+}
+
+func (p *pinnedHelper) installedVersion() os.FileInfo {
+	if err := checkPinnedPath(p.path, p.installed); err != nil {
+		return nil
 	}
-	open = func(ctx context.Context) (*Helper, error) {
-		// Wrappers and @loader_path libraries resolve resources relative to
-		// the installed executable. Revalidate around launch before giving a
-		// child the identity reference or asking it to generate a key.
-		if before := installedVersion(); before != nil {
-			h, err := start(exec.Command(path))
-			if err == nil {
-				// A shebang interpreter can open its script after Start returns.
-				// Wait for a harmless protocol reply before the second check.
-				_, err = h.call(ctx, 8, nil)
-			}
-			after := installedVersion()
-			same := after != nil && sameHelperVersion(before, after)
-			if err == nil && same {
-				return h, nil
-			}
-			if h != nil {
-				h.Close()
-			}
-			if same {
-				return nil, err
-			}
+	if p.image == nil {
+		info, err := os.Lstat(p.path)
+		if err == nil && sameHelperVersion(p.installed, info) {
+			return info
 		}
-		if err := ctx.Err(); err != nil {
+		return nil
+	}
+	f, err := openHelperFile(p.path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !os.SameFile(p.installed, info) || p.installed.Size() != info.Size() {
+		return nil
+	}
+	sum, err := helperDigest(f)
+	if err != nil || sum != p.digest {
+		return nil
+	}
+	return info
+}
+
+func (p *pinnedHelper) open(ctx context.Context) (*Helper, error) {
+	// Wrappers and @loader_path libraries resolve resources relative to the
+	// installed executable. Revalidate around launch before sharing identity
+	// data or generating keys in the child.
+	if before := p.installedVersion(); before != nil {
+		h, err := start(exec.Command(p.path))
+		if err == nil {
+			// A shebang interpreter can open its script after Start returns.
+			// Wait for a harmless protocol reply before the second check.
+			_, err = h.call(ctx, 8, nil)
+		}
+		after := p.installedVersion()
+		same := after != nil && sameHelperVersion(before, after)
+		if err == nil && same {
+			return h, nil
+		}
+		if h != nil {
+			h.Close()
+		}
+		if same {
 			return nil, err
 		}
-		// Identity serializes launches and release, including cp's seek offset.
-		stage, cleanup, err := stageHelper(snapshot)
-		if err != nil {
-			return nil, err
-		}
-		h, err := startWithCleanup(exec.Command(stage), cleanup)
-		if err != nil {
-			cleanup()
-		}
-		return h, err
 	}
-	return open, func() { snapshot.Close() }, nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if p.image == nil {
+		return nil, fmt.Errorf("execute-only Secure Enclave helper changed or is unavailable at %s; restart qcat with the intended installation", p.path)
+	}
+	// Identity serializes launches and release, including cp's seek offset.
+	stage, cleanup, err := stageHelper(p.image)
+	if err != nil {
+		return nil, err
+	}
+	h, err := startWithCleanup(exec.Command(stage), cleanup)
+	if err != nil {
+		cleanup()
+	}
+	return h, err
 }
 
 func helperDigest(f *os.File) ([sha256.Size]byte, error) {
