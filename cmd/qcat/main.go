@@ -32,6 +32,14 @@ import (
 )
 
 func main() {
+	// The relay transport honors SSLKEYLOGFILE by default. A debugging
+	// setting inherited from the shell must not export TLS session keys.
+	if os.Getenv("SSLKEYLOGFILE") != "" {
+		if err := os.Unsetenv("SSLKEYLOGFILE"); err != nil {
+			fmt.Fprintln(os.Stderr, "qcat: cannot disable TLS key logging:", err)
+			os.Exit(1)
+		}
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
@@ -49,9 +57,33 @@ func transportLogf(verbose bool) logger.Logf {
 	return logger.Discard
 }
 
+// Resolve after parsing each command's flags so help works even when the
+// default stores conflict. An explicit --config always skips discovery.
+func resolveStore(s *config.Store) error {
+	if s.Dir != "" {
+		return nil
+	}
+	dir, err := config.DefaultDir()
+	if err != nil {
+		return err
+	}
+	if dir == "" {
+		return errors.New("configuration directory unavailable; specify --config DIR")
+	}
+	s.Dir = dir
+	return nil
+}
+
 func run(ctx context.Context, args []string) error {
 	f := flags("qcat")
-	dir := f.String("config", config.DefaultDir(), "configuration directory")
+	var s config.Store
+	f.Func("config", "configuration directory", func(dir string) error {
+		if dir == "" {
+			return errors.New("missing directory")
+		}
+		s.Dir = dir
+		return nil
+	})
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -80,7 +112,6 @@ func run(ctx context.Context, args []string) error {
 	if (name == "peer" || name == "identity") && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		name, args = name+" "+args[0], args[1:]
 	}
-	s := config.Store{Dir: *dir}
 	switch name {
 	case "identity init":
 		return initIdentity(ctx, s, args)
@@ -101,8 +132,10 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	args = f.Args()
-	if (name == "status" || name == "down") && s.Dir == "" {
-		return errors.New("configuration directory unavailable; specify --config DIR")
+	if name != "version" && name != "debug" {
+		if err := resolveStore(&s); err != nil {
+			return err
+		}
 	}
 	switch name {
 	case "version":
@@ -176,6 +209,9 @@ func initIdentity(ctx context.Context, s config.Store, args []string) error {
 	if f.NArg() != 0 {
 		return errors.New("identity init takes no positional arguments")
 	}
+	if err := resolveStore(&s); err != nil {
+		return err
+	}
 	if err := s.Init(ctx, *name, *kind); err != nil {
 		return err
 	}
@@ -247,6 +283,9 @@ func serve(ctx context.Context, s config.Store, args []string) error {
 	}
 	if *udpIdle <= 0 {
 		return errors.New("UDP idle timeout must be positive")
+	}
+	if err := resolveStore(&s); err != nil {
+		return err
 	}
 	udpTargets, err := udpServiceSpecs(udp)
 	if err != nil {
@@ -390,6 +429,9 @@ func serve(ctx context.Context, s config.Store, args []string) error {
 func client(ctx context.Context, s config.Store, command string, args []string) error {
 	opts, err := parseClientArgs(command, args)
 	if err != nil {
+		return err
+	}
+	if err := resolveStore(&s); err != nil {
 		return err
 	}
 	ctx, cancel := clientContext(ctx)

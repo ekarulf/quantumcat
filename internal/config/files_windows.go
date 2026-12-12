@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -8,17 +9,27 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func platformDefaultDir() string {
-	dir := os.Getenv("LOCALAPPDATA")
-	if !filepath.IsAbs(dir) {
-		// Resolve the local (non-roaming) profile folder even when the
-		// caller's environment omits or misconfigures LOCALAPPDATA.
-		dir, _ = windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DEFAULT)
+func profileFolder(env string, id *windows.KNOWNFOLDERID) (string, error) {
+	if dir := os.Getenv(env); filepath.IsAbs(dir) {
+		return dir, nil
 	}
-	if !filepath.IsAbs(dir) {
-		return ""
+	dir, err := windows.KnownFolderPath(id, windows.KF_FLAG_DEFAULT)
+	if err != nil || !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("cannot resolve %s; specify --config DIR or QCAT_CONFIG_DIR", env)
 	}
-	return filepath.Join(dir, "qcat")
+	return dir, nil
+}
+
+func platformDefaultDir() (string, error) {
+	profile, err := profileFolder("USERPROFILE", windows.FOLDERID_Profile)
+	if err != nil {
+		return "", err
+	}
+	local, err := profileFolder("LOCALAPPDATA", windows.FOLDERID_LocalAppData)
+	if err != nil {
+		return "", err
+	}
+	return selectStore(filepath.Join(profile, ".config", "qcat"), filepath.Join(local, "qcat"))
 }
 
 func openConfigFile(path string, trusted bool) (*os.File, error) {

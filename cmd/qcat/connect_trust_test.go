@@ -85,7 +85,10 @@ func TestConnectStopsOnServerRevocation(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, os.Args[0])
-			cmd.Env = append(os.Environ(), "QCAT_TEST_CONNECT_CONFIG="+store.Dir)
+			// A global browser debugging setting must not capture the
+			// CLI's TLS session secrets when it connects to the relay.
+			keyLog := filepath.Join(t.TempDir(), "tls.keys")
+			cmd.Env = append(os.Environ(), "QCAT_TEST_CONNECT_CONFIG="+store.Dir, "SSLKEYLOGFILE="+keyLog)
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
 			stdin, err := cmd.StdinPipe()
@@ -122,6 +125,9 @@ func TestConnectStopsOnServerRevocation(t *testing.T) {
 			echo := make([]byte, len(message))
 			if _, err := io.ReadFull(stdout, echo); err != nil || string(echo) != message {
 				t.Fatalf("connect echo = %q, %v", echo, err)
+			}
+			if _, err := os.Stat(keyLog); !os.IsNotExist(err) {
+				t.Fatalf("expected no TLS key log, stat error = %v", err)
 			}
 			// Keep stdin open and the server echoing. Only the descriptor changes.
 			deadline := time.Now().Add(clientTrustPollInterval + 2*time.Second)
