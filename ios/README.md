@@ -112,7 +112,13 @@ correct alias.
   of the reserved TCP proxy port.
 - On network changes the provider refreshes the outer sockets and checks
   encrypted reachability. A successful handoff keeps the existing lease.
-  Failure prompts reauthentication and retry. The app displays the network,
+  Failure prompts reauthentication and retry. If a connection starts or
+  recovers on a relay, the phone advertises its direct endpoints immediately.
+  The delay between attempts doubles from 1 second to 2, 4, 8, 16, 32, 64,
+  128, 256 and finally 512 seconds.
+  It keeps retrying every 512 seconds until direct connectivity returns or
+  the tunnel stops. A new handoff restarts the sequence. The relay stays
+  available when direct UDP is blocked. The app displays the network,
   transport path and, under **Tunnel details**, the signing key type and most
   recent renewal that passed the encrypted probe. The provider runs while
   the app is suspended. The normal renewal interval is 45 minutes.
@@ -153,15 +159,34 @@ identification prefix. They send no SSH credentials. The proxy test first
 negotiates SOCKS5 with the server on port 1 and requests `127.0.0.1:22`.
 Without that variable both tests skip.
 
-If Xcode reinstalls the app when running tests, reconnect the VPN. To avoid
-reinstalling an active tunnel, build for testing, install just the signed
-`QuantumCatUITests-Runner.app`, and use a copy of the generated
-`.xctestrun` with `UseDestinationArtifacts` enabled. Configure
-`TestBundleDestinationRelativePath` with the original `TestBundlePath`,
-retain `TestHostBundleIdentifier`, and set `UITargetAppBundleIdentifier` to
-the installed app’s bundle ID. Remove `TestBundlePath`, `TestHostPath` and
-`UITargetAppPath`, set the test environment variable above, then use
-`xcodebuild test-without-building` with that file.
+To repeat these checks without reinstalling the app or interrupting an
+active VPN, use the script below after building the iPhone archive and
+provisioning the scheme. It uses Xcode, Python 3.9+, the existing team
+configuration and an unlocked phone with the VPN already connected.
+Only the separate XCTest runner is installed and removed.
+
+```sh
+xcrun devicectl list devices
+./ios/Tests/run-device.sh "$DEVICE_UDID" "$SERVER_IPV6"
+```
+
+For a **UDP echo check**, also set `QCAT_TEST_UDP_PORT` and
+`QCAT_TEST_UDP_TOKEN` in the runner environment. On the paired server,
+temporarily bind a loopback echo service to an unused published UDP target.
+Use a random ASCII token of 16–32 bytes and reflect only datagrams beginning
+with that token. Run `testPublishedUDP` to compare six exact echoes, including
+an odd length, 1,056 and 1,057 bytes across the QUD1 boundary, 1,200 and 1,232
+bytes. Stop the echo service after testing. No test needs an SSH password.
+
+For a **short locked-device check**, launch the Debug app with
+`--test-locked-renewal --usb-report`, connect, and lock the phone. The provider
+schedules one additional renewal 60 seconds after the first healthy status
+reply. Wait at least 75 seconds, unlock, then check **Tunnel details**. Its
+renewal time should fall inside the locked interval. The optional
+`--usb-report` flag writes only network type, path, key mode and last verified
+renewal to the app's protected `Documents/tunnel-report.json` while the app
+is active. Neither flag is available in Release. This accelerated test does
+not exercise the full one-hour lease.
 
 ### Optional USB pairing for a Debug build
 
@@ -189,21 +214,3 @@ xcrun devicectl device copy from --device "$device" --domain-type appDataContain
 Verify both PeerIDs and follow the normal authorization and connection steps
 above. The launch flag cannot create an identity, accept a server, authorize
 a peer or start a VPN on its own. Release ignores the flag.
-
-For a **UDP echo check**, also set `QCAT_TEST_UDP_PORT` and
-`QCAT_TEST_UDP_TOKEN` in the runner environment. On the paired server,
-temporarily bind a loopback echo service to an unused published UDP target.
-Use a random ASCII token of 16–32 bytes and reflect only datagrams beginning
-with that token. Run `testPublishedUDP` to compare six exact echoes, including
-an odd length, 1,056 and 1,057 bytes across the QUD1 boundary, 1,200 and 1,232
-bytes. Stop the echo service after testing. No test needs an SSH password.
-
-For a **short locked-device check**, launch the Debug app with
-`--test-locked-renewal --usb-report`, connect, and lock the phone. The provider
-schedules one additional renewal 60 seconds after the first healthy status
-reply. Wait at least 75 seconds, unlock, then check **Tunnel details**. Its
-renewal time should fall inside the locked interval. The optional
-`--usb-report` flag writes only network type, path, key mode and last verified
-renewal to the app's protected `Documents/tunnel-report.json` while the app
-is active. Neither flag is available in Release. This accelerated test does
-not exercise the full one-hour lease.

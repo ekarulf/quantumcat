@@ -20,10 +20,37 @@ func (c *Client) RefreshNetwork() error {
 	if c.closed || c.lb == nil {
 		return errors.New("authenticated client is not running")
 	}
+	if c.PacketDevice != nil {
+		// On iOS the Network Extension supplies a default-interface hint.
+		// Have netmon refresh its snapshot even if no OS event arrived.
+		c.lb.sys.NetMon.Get().Poll()
+	}
 	mc := c.lb.sys.MagicSock.Get()
 	mc.Rebind()
 	mc.ReSTUN("qcat-recovery")
 	return nil
+}
+
+// RecheckDirect gives an established client another opportunity to leave
+// a relay after roaming. Return true while another attempt is appropriate.
+// ReSTUN may have found exactly the same endpoints, which suppresses the
+// usual advertisement. Neither a successful TSMP probe nor a connected DERP
+// relay implies the peer received the earlier list of UDP candidates.
+func (c *Client) RecheckDirect() bool {
+	c.startMu.Lock()
+	defer c.startMu.Unlock()
+	if c.closed || !c.started || c.lb == nil {
+		return false
+	}
+	lb := c.lb
+	if p := lb.Status().Peer[lb.serverPub]; p != nil && p.CurAddr != "" {
+		return false
+	}
+	// Reuse the sealed discovery message and nudge candidate probing on our
+	// side as well. Leave the live sockets, transport keys and fallback alone.
+	lb.advertiseEndpoints()
+	lb.sys.Engine.Get().Ping(c.serverAddr, tailcfg.PingTSMP, 0, func(*ipnstate.PingResult) {})
+	return true
 }
 
 // Probe checks the encrypted data path, not just the relay/discovery path (which

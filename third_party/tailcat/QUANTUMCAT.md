@@ -54,3 +54,9 @@ the hooks. Install, disconnect, eviction, and expiry serialize changes to peer s
 Legacy admissions retain their per-key slot until the hook returns, and reject
 stale approval after disconnect or shutdown. A fresh retry consults the policy
 again after the cancelled hook has finished.
+
+Client.RecheckDirect reuses the sealed endpoint advertisement after network
+changes even when STUN returns an unchanged candidate list. It nudges TSMP
+discovery without another rebind. The mobile caller backs off from one second
+to 512 seconds between retries while relayed. Keep the direct → DERP → direct
+stream test when updating magicsock.

@@ -19,8 +19,11 @@ type Maintenance struct {
 	PathChanged <-chan struct{}
 	RenewNow    <-chan struct{}
 	Recovering  func(bool)
-	Renewed     func(time.Time)
-	Failed      func(error)
+	// Set only for an initially verified connection. Return true while
+	// the peer is still relayed and another attempt is useful.
+	RecheckDirect func() bool
+	Renewed       func(time.Time)
+	Failed        func(error)
 }
 
 func MaintainWithEvents(ctx context.Context, c *tailcat.Client, events Maintenance) {
@@ -43,11 +46,45 @@ func watch(ctx context.Context, renew, probe func(context.Context) error, refres
 	last := now().Round(0)
 	nextRenew, nextProbe := last.Add(interval), last.Add(30*time.Second)
 	recovering := false
+	// The first retries are faster than the 5s maintenance tick. Run the
+	// timer on this worker so discovery cannot race a rebind or renewal.
+	var directTimer *time.Timer
+	var retryDirect <-chan time.Time
+	delay := time.Second
+	stopDirect := func() {
+		if directTimer != nil {
+			directTimer.Stop()
+		}
+		retryDirect = nil
+		delay = time.Second
+	}
+	defer stopDirect()
+	recheck := func() {
+		if ctx.Err() != nil || events.RecheckDirect == nil || !events.RecheckDirect() {
+			stopDirect()
+			return
+		}
+		if directTimer == nil {
+			directTimer = time.NewTimer(delay)
+		} else {
+			directTimer.Reset(delay)
+		}
+		retryDirect = directTimer.C
+		delay = min(2*delay, 512*time.Second)
+	}
 	setRecovering := func(value bool) {
-		if recovering != value && events.Recovering != nil {
-			events.Recovering(value)
+		if recovering == value {
+			return
 		}
 		recovering = value
+		if events.Recovering != nil {
+			events.Recovering(value)
+		}
+		if value {
+			stopDirect()
+		} else {
+			recheck()
+		}
 	}
 	check := func() error {
 		if probe == nil {
@@ -57,11 +94,16 @@ func watch(ctx context.Context, renew, probe func(context.Context) error, refres
 		defer cancel()
 		return probe(probeCtx)
 	}
+	// A verified session can start on a relay even without a handoff.
+	recheck()
 	for {
 		var pathChanged, requested bool
 		select {
 		case <-ctx.Done():
 			return
+		case <-retryDirect:
+			recheck()
+			continue
 		case <-events.PathChanged:
 			pathChanged = true
 		case <-events.RenewNow:

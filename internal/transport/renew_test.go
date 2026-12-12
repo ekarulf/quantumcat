@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ekarulf/quantumcat/internal/crypto/provider/software"
@@ -472,4 +473,78 @@ func TestHandoffDoesNotReportUnverifiedRecovery(t *testing.T) {
 	if !verified || probes != 3 || attempts != 2 || failures != 1 || fmt.Sprint(statuses) != "[true false]" {
 		t.Fatalf("verified=%t probes=%d attempts=%d failures=%d states=%v", verified, probes, attempts, failures, statuses)
 	}
+}
+
+func TestDirectRediscoveryAfterHealthyRelayProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		path := make(chan struct{}, 1)
+		var direct atomic.Bool
+		attempts := make(chan time.Duration, 32)
+		var rebinds, probes, renewals int
+		start := time.Now()
+		go func() {
+			ticks := time.NewTicker(5 * time.Second)
+			defer ticks.Stop()
+			watch(ctx, func(context.Context) error { renewals++; return nil },
+				func(context.Context) error { probes++; return nil },
+				func() error { rebinds++; return nil },
+				time.Hour, time.Second, ticks.C, time.Now, Maintenance{
+					PathChanged: path,
+					RecheckDirect: func() bool {
+						if rebinds > probes {
+							t.Error("discovery before post-handoff probe")
+						}
+						attempts <- time.Since(start)
+						return !direct.Load()
+					},
+				})
+		}()
+
+		// Run the real select loop in virtual time, including the 5s
+		// maintenance ticks and 30s encrypted health probes.
+		wantCheck := func() {
+			t.Helper()
+			synctest.Wait()
+			now := time.Since(start)
+			select {
+			case got := <-attempts:
+				if got != now {
+					t.Fatalf("checked at %v, want %v", got, now)
+				}
+			default:
+				t.Fatalf("missing check at %v", now)
+			}
+		}
+		// Start on a verified relay. Roam while the next check is pending.
+		wantCheck()
+		time.Sleep(time.Second)
+		wantCheck()
+		path <- struct{}{}
+		wantCheck()
+		for _, seconds := range []int{1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 512, 512} {
+			time.Sleep(time.Duration(seconds) * time.Second)
+			wantCheck()
+		}
+		// A new handoff cancels the pending 512s timer. Finding a direct
+		// route on the next check must stop the restarted series too.
+		path <- struct{}{}
+		wantCheck()
+		direct.Store(true)
+		time.Sleep(time.Second)
+		wantCheck()
+		time.Sleep(520 * time.Second)
+		path <- struct{}{}
+		wantCheck()
+		time.Sleep(10 * time.Second)
+		stop()
+		synctest.Wait()
+		if len(attempts) != 0 {
+			t.Fatalf("unexpected check at %v after going direct", <-attempts)
+		}
+		if rebinds != 3 || renewals != 0 || probes < 80 {
+			t.Fatalf("rebinds=%d renewals=%d probes=%d", rebinds, renewals, probes)
+		}
+	})
 }

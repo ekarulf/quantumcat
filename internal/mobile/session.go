@@ -119,7 +119,8 @@ func (s *Session) Start() error {
 	s.wg.Go(func() {
 		transport.MaintainWithEvents(s.ctx, s.client, transport.Maintenance{
 			PathChanged: s.refresh, RenewNow: s.renew, Recovering: s.recovering.Store,
-			Renewed: func(at time.Time) { s.lastRenewal.Store(at.Unix()) },
+			RecheckDirect: s.client.RecheckDirect,
+			Renewed:       func(at time.Time) { s.lastRenewal.Store(at.Unix()) },
 		})
 	})
 	s.wg.Go(s.monitor)
@@ -172,6 +173,8 @@ func (s *Session) Status() string {
 				continue
 			}
 			switch {
+			case p.InMagicSock && !p.LastWrite.IsZero() && !p.Active:
+				return "Idle"
 			case p.CurAddr != "":
 				return "Direct"
 			case p.PeerRelay != "":

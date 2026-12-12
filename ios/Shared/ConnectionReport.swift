@@ -9,7 +9,7 @@ struct ConnectionReport: Codable {
 
     var available: Bool {
         switch path {
-        case "Direct", "DERP relay", "Peer relay": true
+        case "Direct", "DERP relay", "Peer relay", "Idle": true
         default: false
         }
     }

@@ -120,11 +120,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
             self.interface = link
-            if initial {
-                qc_network(session.handle, link.name, 0)
-            } else {
-                self.scheduleRebind(session)
-            }
+            // Give netmon the new interface immediately. Debounce only the
+            // disruptive socket rebind while iOS finishes changing routes.
+            qc_network(session.handle, link.name, 0)
+            if !initial { self.scheduleRebind(session) }
         }
         self.monitor = monitor
         monitor.start(queue: control)
