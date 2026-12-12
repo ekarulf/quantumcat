@@ -32,6 +32,14 @@ import (
 )
 
 func main() {
+	// The relay transport honors SSLKEYLOGFILE by default. A debugging
+	// setting inherited from the shell must not export TLS session keys.
+	if os.Getenv("SSLKEYLOGFILE") != "" {
+		if err := os.Unsetenv("SSLKEYLOGFILE"); err != nil {
+			fmt.Fprintln(os.Stderr, "qcat: cannot disable TLS key logging:", err)
+			os.Exit(1)
+		}
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
