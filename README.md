@@ -24,7 +24,7 @@ prove its identity without exposing its private identity key, even to QuantumCat
 ## Install
 
 An experimental [iOS app and packet tunnel](ios/README.md) lets other apps
-reach a paired server's published TCP ports or use its SOCKS5 proxy.
+reach a paired server's published TCP and UDP ports or use its SOCKS5 proxy.
 
 Homebrew provides `qcat` for Apple Silicon with macOS 26+ and for x86-64 or ARM64 Linux.
 

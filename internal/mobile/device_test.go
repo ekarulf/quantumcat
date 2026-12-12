@@ -8,8 +8,11 @@ import (
 	"net/netip"
 	"os"
 	"testing"
+	"time"
 
+	"github.com/ekarulf/quantumcat/internal/proxy"
 	"github.com/tailscale/wireguard-go/tun"
+	"tailscale.com/net/packet"
 )
 
 func testDevice(t *testing.T) *Device {
@@ -35,7 +38,7 @@ func TestDeviceRejectsUnrelatedTraffic(t *testing.T) {
 	for name, change := range map[string]func([]byte){
 		"other IP version": func(p []byte) { p[0] = 0x40 },
 		"wrong length":     func(p []byte) { p[5]++ },
-		"UDP":              func(p []byte) { p[6] = 17 },
+		"malformed UDP":    func(p []byte) { p[6] = 17 },
 		"IPv6 fragment":    func(p []byte) { p[6] = 44 },
 		"wrong source":     func(p []byte) { p[23]++ },
 		"wrong target":     func(p []byte) { p[39]++ },
@@ -126,5 +129,138 @@ func TestDeviceBackpressureAndShutdown(t *testing.T) {
 	}
 	if _, err := d.Write(in, 0); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("write after shutdown: %v", err)
+	}
+}
+
+// Use a different packet implementation to cross-check the adapter's
+// checksums. A calculated UDP checksum of zero is transmitted as all ones.
+func udpPacket(src, dst [16]byte, sport, dport uint16, payload []byte) []byte {
+	h := packet.UDP6Header{
+		IP6Header: packet.IP6Header{Src: netip.AddrFrom16(src), Dst: netip.AddrFrom16(dst), IPID: 42},
+		SrcPort:   sport, DstPort: dport,
+	}
+	p := packet.Generate(h, payload)
+	if binary.BigEndian.Uint16(p[46:48]) == 0 {
+		binary.BigEndian.PutUint16(p[46:48], 0xffff)
+	}
+	return p
+}
+
+func TestDeviceUDPValidation(t *testing.T) {
+	d := testDevice(t)
+	p := udpPacket(d.local, d.remote, 50505, 1, []byte("hello"))
+	for name, change := range map[string]func([]byte){
+		"fragment":          func(b []byte) { b[6] = 44 },
+		"UDP length":        func(b []byte) { b[45]++ },
+		"missing checksum":  func(b []byte) { clear(b[46:48]) },
+		"corrupted payload": func(b []byte) { b[48] ^= 1 },
+	} {
+		b := bytes.Clone(p)
+		change(b)
+		if d.Send(b) {
+			t.Errorf("accepted %s", name)
+		}
+	}
+	if d.Send(udpPacket(d.local, d.remote, 0, 1, nil)) ||
+		d.Send(udpPacket(d.local, d.remote, 1, 0, nil)) ||
+		d.Send(udpPacket(d.local, d.remote, 1, 1, make([]byte, 1233))) || len(d.udp) != 0 {
+		t.Fatal("created state for an invalid UDP packet")
+	}
+	// Port 1 is reserved on TCP only. Verify datagram IDs and framing,
+	// including odd lengths and an application payload starting with QUD1.
+	var previous uint64
+	for i, payload := range [][]byte{nil, []byte("QUD1!")} {
+		if !d.Send(udpPacket(d.local, d.remote, 50505, 1, payload)) || len(d.toWG) != 1 {
+			t.Fatal("expected one outgoing UDP frame")
+		}
+		got := <-d.toWG
+		id := binary.BigEndian.Uint64(got[52:60])
+		if i > 0 && id != previous+1 {
+			t.Fatal("datagram IDs did not advance on the same flow")
+		}
+		previous = id
+		frame := binary.BigEndian.AppendUint64([]byte("QUD1"), id)
+		frame = binary.BigEndian.AppendUint16(frame, uint16(len(payload)))
+		frame = binary.BigEndian.AppendUint16(frame, 0)
+		want := udpPacket(d.local, d.remote, 50505, 1, append(frame, payload...))
+		if !bytes.Equal(got, want) {
+			t.Fatal("unexpected QUD1 packet, ports, or checksum")
+		}
+	}
+}
+
+func TestDeviceUDPReplyIsolation(t *testing.T) {
+	d := testDevice(t)
+	const local = 50100
+	// Force two services to send the same reply ID on the same local port.
+	// Both must be reassembled independently, including out-of-order arrivals.
+	fragment := func(service, index uint16, data []byte) []byte {
+		b := binary.BigEndian.AppendUint64([]byte("QUD1"), 42)
+		b = binary.BigEndian.AppendUint16(b, 1057)
+		b = binary.BigEndian.AppendUint16(b, index)
+		return udpPacket(d.remote, d.local, service, local, append(b, data...))
+	}
+	a, b := bytes.Repeat([]byte{0xaa}, 1057), bytes.Repeat([]byte{0xbb}, 1057)
+	first, last := fragment(53, 0, a[:1056]), fragment(53, 1, a[1056:])
+	_, err := d.Write([][]byte{first, last}, 0)
+	check(t, err)
+	if len(d.udp) != 0 || len(d.toOS) != 0 {
+		t.Fatal("unsolicited inbound datagram opened a flow")
+	}
+	for _, service := range []uint16{53, 65535} {
+		if !d.Send(udpPacket(d.local, d.remote, local, service, nil)) {
+			t.Fatal("failed to start flow")
+		}
+	}
+	corrupt := bytes.Clone(first)
+	corrupt[len(corrupt)-1]++
+	_, err = d.Write([][]byte{last, corrupt, fragment(65535, 0, b[:1056]), last}, 0)
+	check(t, err)
+	if len(d.toOS) != 0 {
+		t.Fatal("accepted corrupt, partial, or cross-service reply")
+	}
+	_, err = d.Write([][]byte{first, fragment(65535, 1, b[1056:])}, 0)
+	check(t, err)
+	if len(d.toOS) != 2 || !bytes.Equal(<-d.toOS, udpPacket(d.remote, d.local, 53, local, a)) ||
+		!bytes.Equal(<-d.toOS, udpPacket(d.remote, d.local, 65535, local, b)) {
+		t.Fatal("incorrect reassembly or checksum")
+	}
+	d.udp[udpPorts{local, 53}].last = time.Now().Add(-proxy.DefaultUDPIdleTimeout)
+	_, err = d.Write([][]byte{first, last}, 0)
+	check(t, err)
+	if len(d.toOS) != 0 || len(d.udp) != 1 {
+		t.Fatal("expired flow accepted replies")
+	}
+}
+
+func TestDeviceUDPQueueAndFlowLimits(t *testing.T) {
+	d := testDevice(t)
+	for range queueDepth - 1 {
+		d.Send(tcpPacket(d.local, d.remote, 60))
+	}
+	if d.Send(udpPacket(d.local, d.remote, 100, 200, make([]byte, 1232))) ||
+		len(d.toWG) != queueDepth-1 || len(d.udp) != 0 {
+		t.Fatal("partially enqueued a two-frame datagram")
+	}
+	for len(d.toWG) > 0 {
+		<-d.toWG
+	}
+	for i := range proxy.MaxUDPFlows {
+		if !d.Send(udpPacket(d.local, d.remote, uint16(i+1), 53, nil)) {
+			t.Fatalf("rejected flow %d", i+1)
+		}
+		<-d.toWG
+	}
+	newFlow := udpPacket(d.local, d.remote, 65000, 53, nil)
+	if d.Send(newFlow) {
+		t.Fatal("flow cap exceeded")
+	}
+	d.udp[udpPorts{1, 53}].last = time.Now().Add(-proxy.DefaultUDPIdleTimeout)
+	if !d.Send(newFlow) || len(d.udp) != proxy.MaxUDPFlows {
+		t.Fatal("did not reclaim idle flow")
+	}
+	check(t, d.Close())
+	if len(d.udp) != 0 || d.Send(newFlow) {
+		t.Fatal("retained UDP state after shutdown")
 	}
 }

@@ -1,21 +1,62 @@
 import Network
 import XCTest
 
-// This runner has no packet-tunnel entitlement. Like an independent SSH app,
+// This runner has no packet-tunnel entitlement. Like an independent app,
 // it can only reach the server through a route already installed by iOS.
 final class LiveTunnelTests: XCTestCase {
     func testPublishedSSH() throws { try checkSSH(proxy: false) }
     func testSOCKS5SSH() throws { try checkSSH(proxy: true) }
 
-    private func checkSSH(proxy: Bool) throws {
-        guard let host = ProcessInfo.processInfo.environment["QCAT_TEST_SERVER"] else {
+    private func serverAddress() throws -> IPv6Address {
+        guard let host = ProcessInfo.processInfo.environment["QCAT_TEST_SERVER"], !host.isEmpty else {
             throw XCTSkip("Set QCAT_TEST_SERVER to a connected test server's IPv6 address.")
         }
         let address = try XCTUnwrap(IPv6Address(host))
-        guard address.rawValue.prefix(6) == Data([0xfd, 0x7a, 0x71, 0x63, 0x61, 0x74]) else {
-            XCTFail("Expected a qcat tunnel address.")
+        let qcatPrefix = Data([0xfd, 0x7a, 0x71, 0x63, 0x61, 0x74])
+        return try XCTUnwrap(address.rawValue.starts(with: qcatPrefix) ? address : nil,
+                             "Expected a qcat tunnel address.")
+    }
+
+    func testPublishedUDP() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let value = env["QCAT_TEST_UDP_PORT"], !value.isEmpty,
+              let token = env["QCAT_TEST_UDP_TOKEN"], !token.isEmpty else {
+            throw XCTSkip("Set QCAT_TEST_UDP_PORT and QCAT_TEST_UDP_TOKEN for a temporary UDP echo service.")
+        }
+        let address = try serverAddress()
+        guard let number = UInt16(value), number > 0, let port = NWEndpoint.Port(rawValue: number),
+              token.utf8.count <= 1056, token.utf8.allSatisfy({ $0 < 128 }) else {
+            XCTFail("Use a UDP port from 1 to 65535 and a short random ASCII token.")
             return
         }
+        let connection = NWConnection(host: .ipv6(address), port: port, using: .udp)
+        connection.start(queue: DispatchQueue(label: "qcat.live-test.udp"))
+        defer { connection.cancel() }
+
+        // Exercise odd checksums, the QUD1 chunk boundary, and the IPv6 MTU.
+        let prefix = Data(token.utf8)
+        let odd = prefix.count + (prefix.count.isMultiple(of: 2) ? 1 : 2)
+        for size in [prefix.count, odd, 1056, 1057, 1200, 1232] {
+            let payload = prefix + Data((prefix.count..<size).map { UInt8(truncatingIfNeeded: $0 + size) })
+            let done = expectation(description: "Echo one \(size)-byte UDP datagram")
+            connection.receiveMessage { data, _, complete, error in
+                defer { done.fulfill() }
+                if let error { XCTFail("UDP receive failed: \(error)"); return }
+                // Keep the token and datagram contents out of failure logs.
+                XCTAssertTrue(complete && data == payload, "Incorrect \(size)-byte UDP echo.")
+            }
+            connection.send(content: payload, completion: .contentProcessed { error in
+                if let error { XCTFail("UDP send failed: \(error)") }
+            })
+            guard XCTWaiter.wait(for: [done], timeout: 10) == .completed else {
+                XCTFail("Timed out waiting for the \(size)-byte UDP echo.")
+                return
+            }
+        }
+    }
+
+    private func checkSSH(proxy: Bool) throws {
+        let address = try serverAddress()
         let connection = NWConnection(host: .ipv6(address), port: proxy ? 1 : 22, using: .tcp)
         let queue = DispatchQueue(label: "qcat.live-test")
         connection.start(queue: queue)

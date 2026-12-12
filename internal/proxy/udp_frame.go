@@ -3,7 +3,7 @@ package proxy
 import (
 	"crypto/rand"
 	"encoding/binary"
-	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -32,10 +32,32 @@ type udpAssembly struct {
 	remaining int
 	expires   time.Time
 }
-type udpDecoder struct{ pending map[uint64]*udpAssembly }
 
-// accept validates sizes before allocation and bounds incomplete datagrams.
-func (d *udpDecoder) accept(frame []byte, now time.Time) ([]byte, bool) {
+// UDPFramer owns the QUD1 state for one UDP flow. One Encode and one Decode
+// may run concurrently. Callers serialize calls in the same direction.
+type UDPFramer struct {
+	next    uint64
+	limit   int
+	pending map[uint64]*udpAssembly
+}
+
+// NewUDPFramer limits complete application payloads before buffering fragments.
+func NewUDPFramer(maxPayload int) *UDPFramer {
+	var seed [8]byte
+	rand.Read(seed[:])
+	return &UDPFramer{next: binary.BigEndian.Uint64(seed[:]), limit: min(maxPayload, MaxUDPDatagram)}
+}
+
+// UDPFrameCount includes the header-only frame for an empty datagram.
+func UDPFrameCount(size int) int {
+	if size < 0 || size > MaxUDPDatagram {
+		return 0
+	}
+	return max(1, (size+udpChunkSize-1)/udpChunkSize)
+}
+
+// Decode accepts one frame. Only a complete datagram returns true.
+func (d *UDPFramer) Decode(frame []byte, now time.Time) ([]byte, bool) {
 	for id, p := range d.pending {
 		if !now.Before(p.expires) {
 			delete(d.pending, id)
@@ -47,13 +69,10 @@ func (d *udpDecoder) accept(frame []byte, now time.Time) ([]byte, bool) {
 	id := binary.BigEndian.Uint64(frame[4:12])
 	size := int(binary.BigEndian.Uint16(frame[12:14]))
 	index := int(binary.BigEndian.Uint16(frame[14:16]))
-	if size > MaxUDPDatagram {
+	if size > d.limit {
 		return nil, false
 	}
-	count := (size + udpChunkSize - 1) / udpChunkSize
-	if count == 0 {
-		count = 1
-	}
+	count := UDPFrameCount(size)
 	if index >= count {
 		return nil, false
 	}
@@ -109,29 +128,28 @@ func (d *udpDecoder) accept(frame []byte, now time.Time) ([]byte, bool) {
 // no retries, ordering or encryption; WireGuard provides encryption.
 // Both ends of a published qcat UDP service must use this framing.
 func FramedUDP(conn net.Conn) net.Conn {
-	var seed [8]byte
-	rand.Read(seed[:])
-	return &framedUDP{Conn: conn, next: binary.BigEndian.Uint64(seed[:])}
+	return &framedUDP{Conn: conn, framer: NewUDPFramer(MaxUDPDatagram)}
 }
 
 type framedUDP struct {
 	net.Conn
 	readMu, writeMu sync.Mutex
-	next            uint64
-	decoder         udpDecoder
+	framer          *UDPFramer
 }
 
 func (c *framedUDP) Write(packet []byte) (int, error) {
-	if len(packet) > MaxUDPDatagram {
-		return 0, errors.New("UDP datagram exceeds 65507 bytes")
-	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	c.next++
-	count := (len(packet) + udpChunkSize - 1) / udpChunkSize
-	if count == 0 {
-		count = 1
+	return c.framer.Encode(packet, c.Conn.Write)
+}
+
+// Encode calls write once per fragment. The frame is valid only during write.
+func (c *UDPFramer) Encode(packet []byte, write func([]byte) (int, error)) (int, error) {
+	if len(packet) > c.limit {
+		return 0, fmt.Errorf("UDP datagram exceeds %d bytes", c.limit)
 	}
+	c.next++
+	count := UDPFrameCount(len(packet))
 	var frame [udpFrameLimit]byte
 	copy(frame[:4], "QUD1")
 	binary.BigEndian.PutUint64(frame[4:12], c.next)
@@ -141,7 +159,7 @@ func (c *framedUDP) Write(packet []byte) (int, error) {
 		offset := index * udpChunkSize
 		n := copy(frame[udpFrameHeader:], packet[offset:])
 		size := udpFrameHeader + n
-		written, err := c.Conn.Write(frame[:size])
+		written, err := write(frame[:size])
 		if err != nil {
 			return 0, err
 		}
@@ -158,10 +176,10 @@ func (c *framedUDP) Read(dst []byte) (int, error) {
 	for {
 		n, err := c.Conn.Read(frame[:])
 		if err != nil {
-			clear(c.decoder.pending)
+			clear(c.framer.pending)
 			return 0, err
 		}
-		packet, ok := c.decoder.accept(frame[:n], time.Now())
+		packet, ok := c.framer.Decode(frame[:n], time.Now())
 		if !ok {
 			continue
 		}

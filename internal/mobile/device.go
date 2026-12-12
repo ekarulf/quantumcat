@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/tailscale/wireguard-go/tun"
 )
@@ -23,6 +24,10 @@ type Device struct {
 	events        chan tun.Event
 	done          chan struct{}
 	once          sync.Once
+	// Serialize producers so a multi-frame datagram can reserve queue space
+	// as a unit. Neither blocking consumer (Read or Receive) takes this lock.
+	mu  sync.Mutex
+	udp map[udpPorts]*udpFlow
 }
 
 var _ tun.Device = (*Device)(nil)
@@ -32,6 +37,7 @@ func newDevice(local, remote netip.Addr) *Device {
 		local: local.As16(), remote: remote.As16(),
 		toWG: make(chan []byte, queueDepth), toOS: make(chan []byte, queueDepth),
 		events: make(chan tun.Event, 1), done: make(chan struct{}),
+		udp: make(map[udpPorts]*udpFlow),
 	}
 	d.events <- tun.EventUp
 	return d
@@ -45,29 +51,49 @@ func (d *Device) MTU() (int, error)        { return MTU, nil }
 func (d *Device) Name() (string, error)    { return "qcat-packet-flow", nil }
 func (d *Device) Events() <-chan tun.Event { return d.events }
 func (d *Device) Close() error {
-	d.once.Do(func() { close(d.done); close(d.events) })
+	d.once.Do(func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		close(d.done)
+		close(d.events)
+		d.udp = nil
+	})
 	return nil
 }
 
-// The first version transports plain IPv6 TCP only. In particular a native
-// UDP payload must never be mistaken for a qcat QUD1 service datagram.
-func validTCP(p []byte, src, dst [16]byte) bool {
-	return len(p) >= 60 && len(p) <= MTU && p[0]>>4 == 6 && p[6] == 6 &&
-		int(binary.BigEndian.Uint16(p[4:6])) == len(p)-40 &&
-		p[52]>>4 >= 5 && int(p[52]>>4)*4 <= len(p)-40 &&
-		bytes.Equal(p[8:24], src[:]) && bytes.Equal(p[24:40], dst[:])
+// Only plain TCP and UDP between the two tunnel addresses. In particular,
+// fragmented IP packets and extension headers are not QUD1 fragments.
+func validPacket(p []byte, src, dst [16]byte) bool {
+	if len(p) < 40 || len(p) > MTU || p[0]>>4 != 6 ||
+		int(binary.BigEndian.Uint16(p[4:6])) != len(p)-40 ||
+		!bytes.Equal(p[8:24], src[:]) || !bytes.Equal(p[24:40], dst[:]) {
+		return false
+	}
+	switch p[6] {
+	case 6:
+		return len(p) >= 60 && p[52]>>4 >= 5 && int(p[52]>>4)*4 <= len(p)-40
+	case udpProtocol:
+		return validUDP(p)
+	default:
+		return false
+	}
 }
 
 // Send is called by the system packet reader. Drop on overload instead of
 // holding the Network Extension callback or growing queues without limit.
 func (d *Device) Send(p []byte) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	select {
 	case <-d.done:
 		return false
 	default:
 	}
-	if !validTCP(p, d.local, d.remote) {
+	if !validPacket(p, d.local, d.remote) {
 		return false
+	}
+	if p[6] == udpProtocol {
+		return d.sendUDP(p, time.Now().Round(0))
 	}
 	select {
 	case d.toWG <- bytes.Clone(p):
@@ -131,6 +157,8 @@ func (d *Device) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 }
 
 func (d *Device) Write(bufs [][]byte, offset int) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	for i, b := range bufs {
 		select {
 		case <-d.done:
@@ -141,11 +169,19 @@ func (d *Device) Write(bufs [][]byte, offset int) (int, error) {
 			return i, io.ErrShortBuffer
 		}
 		p := b[offset:]
-		if !validTCP(p, d.remote, d.local) {
+		if !validPacket(p, d.remote, d.local) {
 			continue
 		}
+		if p[6] == udpProtocol {
+			p = d.receiveUDP(p, time.Now().Round(0))
+			if p == nil {
+				continue
+			}
+		} else {
+			p = bytes.Clone(p)
+		}
 		select {
-		case d.toOS <- bytes.Clone(p):
+		case d.toOS <- p:
 		default:
 		}
 	}

@@ -28,7 +28,7 @@ func TestUDPFramesReorderAndBoundaries(t *testing.T) {
 		if n, err := conn.Write(payload); err != nil || n != size {
 			t.Fatalf("size %d: %d %v", size, n, err)
 		}
-		decoder := new(udpDecoder)
+		decoder := NewUDPFramer(MaxUDPDatagram)
 		now := time.Now()
 		for i := len(capture.frames) - 1; i >= 0; i-- {
 			frame := capture.frames[i]
@@ -41,12 +41,12 @@ func TestUDPFramesReorderAndBoundaries(t *testing.T) {
 					t.Fatal("encrypted IP packet exceeds 1200 bytes")
 				}
 			}
-			got, complete := decoder.accept(frame, now)
+			got, complete := decoder.Decode(frame, now)
 			if i > 0 {
 				if complete {
 					t.Fatal("partial datagram delivered")
 				}
-				if _, complete = decoder.accept(frame, now); complete {
+				if _, complete = decoder.Decode(frame, now); complete {
 					t.Fatal("duplicate fragment completed datagram")
 				}
 			} else if !complete || !bytes.Equal(got, payload) {
@@ -69,17 +69,17 @@ func TestUDPFramesLossExpiryAndLimits(t *testing.T) {
 	for i := 0; i < udpMaxAssemblies+4; i++ {
 		conn.Write(make([]byte, udpChunkSize+1))
 	}
-	decoder := new(udpDecoder)
+	decoder := NewUDPFramer(MaxUDPDatagram)
 	now := time.Now()
 	for i := 0; i < len(capture.frames); i += 2 {
-		if _, ok := decoder.accept(capture.frames[i], now); ok {
+		if _, ok := decoder.Decode(capture.frames[i], now); ok {
 			t.Fatal("incomplete datagram delivered")
 		}
 		if len(decoder.pending) > udpMaxAssemblies {
 			t.Fatal("unbounded reassembly")
 		}
 	}
-	decoder.accept(nil, now.Add(udpAssemblyLifetime))
+	decoder.Decode(nil, now.Add(udpAssemblyLifetime))
 	if len(decoder.pending) != 0 {
 		t.Fatal("expired reassemblies retained")
 	}
@@ -97,7 +97,7 @@ func TestUDPFramesLossExpiryAndLimits(t *testing.T) {
 		case "trailing":
 			b = append(b, 0)
 		}
-		if _, ok := decoder.accept(b, now); ok || len(decoder.pending) != 0 {
+		if _, ok := decoder.Decode(b, now); ok || len(decoder.pending) != 0 {
 			t.Fatalf("accepted malformed %s", kind)
 		}
 	}
@@ -108,8 +108,8 @@ func TestSparseFragmentsAllocateOnlyReceivedPayload(t *testing.T) {
 	if _, err := FramedUDP(capture).Write(make([]byte, MaxUDPDatagram)); err != nil {
 		t.Fatal(err)
 	}
-	decoder := new(udpDecoder)
-	decoder.accept(capture.frames[0], time.Now())
+	decoder := NewUDPFramer(MaxUDPDatagram)
+	decoder.Decode(capture.frames[0], time.Now())
 	retained := 0
 	for _, assembly := range decoder.pending {
 		for _, chunk := range assembly.chunks {
@@ -120,10 +120,31 @@ func TestSparseFragmentsAllocateOnlyReceivedPayload(t *testing.T) {
 		t.Fatalf("one fragment reserved %d bytes", retained)
 	}
 }
+
+func TestUDPFramerPayloadLimit(t *testing.T) {
+	const limit = 1232
+	sender := new(frameCapture)
+	if _, err := FramedUDP(sender).Write(make([]byte, limit+1)); err != nil {
+		t.Fatal(err)
+	}
+	receiver := NewUDPFramer(limit)
+	for _, frame := range sender.frames {
+		if _, ok := receiver.Decode(frame, time.Now()); ok || len(receiver.pending) != 0 {
+			t.Fatal("oversized datagram retained or delivered")
+		}
+	}
+	if _, err := receiver.Encode(make([]byte, limit+1), nil); err == nil {
+		t.Fatal("encoded an oversized datagram")
+	}
+}
+
 func FuzzUDPFrame(f *testing.F) {
 	f.Add([]byte("QUD1"))
 	c := new(frameCapture)
 	FramedUDP(c).Write([]byte("mosh"))
 	f.Add(c.frames[0])
-	f.Fuzz(func(t *testing.T, b []byte) { d := new(udpDecoder); d.accept(b, time.Unix(0, 0)) })
+	f.Fuzz(func(t *testing.T, b []byte) {
+		d := NewUDPFramer(MaxUDPDatagram)
+		d.Decode(b, time.Unix(0, 0))
+	})
 }

@@ -45,14 +45,16 @@ struct CopyValue: View {
 }
 
 private enum Service: String, CaseIterable {
-    case ssh = "SSH", http = "HTTP", https = "HTTPS", tcp = "TCP"
+    case ssh = "SSH", http = "HTTP", https = "HTTPS", tcp = "TCP", udp = "UDP"
+
+    var portLabel: String { self == .udp ? "Published UDP port" : "Published TCP port" }
 
     var defaultPort: String {
         switch self {
         case .ssh: "22"
         case .http: "18080"
         case .https: "443"
-        case .tcp: ""
+        case .tcp, .udp: ""
         }
     }
 }
@@ -79,17 +81,17 @@ struct ServicesView: View {
             .pickerStyle(.segmented)
             .onChange(of: service) { _, new in port = new.defaultPort }
 
-            LabeledContent("Published TCP port") {
+            LabeledContent(service.portLabel) {
                 TextField("Port", text: $port)
                     .keyboardType(.numberPad)
                     .multilineTextAlignment(.trailing)
                     .focused($editing)
                     .frame(minWidth: 60, maxWidth: 100)
-                    .accessibilityLabel("Published TCP port")
+                    .accessibilityLabel(service.portLabel)
             }
-            if let number = UInt16(port), number > 1 {
+            if let number = UInt16(port), number >= (service == .udp ? 1 : 2) {
                 let endpoint = "[\(server.address)]:\(number)"
-                if service == .tcp {
+                if service == .tcp || service == .udp {
                     CopyValue(title: "Host and port", value: endpoint)
                 } else if let url = URL(string: "\(service.rawValue.lowercased())://\(endpoint)") {
                     CopyValue(title: "Link", value: url.absoluteString)
@@ -102,13 +104,18 @@ struct ServicesView: View {
                     .disabled(!connected)
                 }
             } else {
-                Text("Enter a port from 2 to 65535. Port 1 is reserved for SOCKS5.")
+                Text(service == .udp ? "Enter a UDP port from 1 to 65535." :
+                     "Enter a TCP port from 2 to 65535. TCP port 1 is reserved for SOCKS5.")
                     .font(.footnote).foregroundStyle(.orange)
             }
         } header: {
             Text("Service shortcut")
         } footer: {
-            Text("Choose the port published by qcat serve --tcp. Other apps can use the server IPv6 address and port while connected.")
+            if service == .udp {
+                Text("Publish a UDP service with `qcat serve --udp`. While connected, use the server’s IPv6 address and published UDP port in your app. The IPv6 MTU is 1280 bytes. Keep each unfragmented UDP payload at or below 1232 bytes.")
+            } else {
+                Text("Choose the port published by qcat serve --tcp. Other apps can use the server IPv6 address and port while connected.")
+            }
         }
         .alert("No app opened the link", isPresented: $noHandler) {
             Button("OK", role: .cancel) {}
@@ -125,7 +132,7 @@ struct ServicesView: View {
         Section {
             DisclosureGroup("SOCKS5 proxy") {
                 CopyValue(title: "Proxy host", value: server.address)
-                LabeledContent("Port", value: "1")
+                LabeledContent("TCP port", value: "1")
                 LabeledContent("Authentication", value: "None")
                 Text("Choose SOCKS5 in a compatible app. Use server-side DNS for names. Only TCP CONNECT to exact targets allowed by the server is supported.")
                     .font(.footnote).foregroundStyle(.secondary)
