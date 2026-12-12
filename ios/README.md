@@ -1,0 +1,178 @@
+# QuantumCat for iPhone and iPad
+
+The SwiftUI app pairs one server and controls a split-tunnel VPN. After
+**Connect**, other apps can use the server’s private IPv6 address and a
+published TCP port. Apps that understand SOCKS5 can instead use port 1 on
+that address. QuantumCat can stay in the background.
+
+This prototype targets iOS 26+ on arm64. The protocol is experimental. Use
+test services and keep SSH host verification or application TLS enabled.
+Any app on the device can attempt to reach the published services while the
+VPN is active. Keep the server’s allowlist small.
+
+## Build
+
+Use a Mac with Xcode 26 or newer, the matching iOS SDK, and Go 1.27.4 or
+newer on PATH. Run these commands at the repository root.
+
+```sh
+./ios/build-bridge.sh iphoneos
+./ios/build-bridge.sh iphonesimulator   # Apple Silicon Simulator
+open ios/QuantumCat.xcodeproj
+```
+
+The scripts produce separate static archives under
+`ios/Build/<sdk>/arm64/`. Rebuild the relevant archive after Go changes.
+Select the **QuantumCat** scheme in Xcode. Debug supports Simulator setup
+and file-based test identities. Use a physical phone to test system routing.
+
+For a signed device build, [sign in to Xcode](https://developer.apple.com/documentation/xcode/running-your-app-in-simulator-or-on-a-device)
+and select a development team that can provision Network Extensions and App
+Groups. Set the team and a unique base ID in the ignored file
+`ios/Config/Local.xcconfig`. Replace both example values.
+
+```xcconfig
+DEVELOPMENT_TEAM = YOURTEAMID
+QCAT_BUNDLE_ID = com.example.quantumcat
+```
+
+Check **Signing & Capabilities** for both targets. The app uses the base ID
+and the extension appends `.PacketTunnel`. Both need the Packet Tunnel
+Provider entitlement, App Group `group.<base ID>`, and Keychain access group
+`$(AppIdentifierPrefix)<base ID>.shared`. The project supplies the entitlement
+file. Check the provisioning profiles if either target cannot read the group.
+
+Pair and unlock the phone, [enable Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
+for development installs, select the device in Xcode and run the scheme.
+
+## Pair and connect
+
+1. On the phone, choose **Create Secure Enclave identity**. Use **Share public
+   identity** to transfer `phone.qpeer` over a trusted channel. Compare its
+   full `PeerID` with the phone before authorizing it on the server. Every
+   device gets its own identity.
+2. On the initialized server, use an unused alias. Adding a peer grants it
+   access to the services published by that server.
+
+   ```sh
+   qcat peer add phone phone.qpeer
+   ```
+
+3. If the server is already running, reuse its current public descriptor.
+   A computer already paired to it can export its copy with
+   `qcat peer show ALIAS > server.qpeer`. For a **new** server, the following
+   example publishes SSH and a loopback web service. Leave the process running.
+
+   ```sh
+   qcat serve --tcp 22=127.0.0.1:22 --tcp 18080=127.0.0.1:8080 --export server.qpeer
+   ```
+
+4. Import the public server file on the phone or paste its JSON. Compare
+   the **entire** server ID with `qcat identity show` on the server over an
+   independent channel. Confirm the pairing and tap **Connect**. iOS asks
+   permission to add the VPN configuration. This can affect another active VPN.
+5. Copy the IPv6 address from the connection screen. Service shortcuts are
+   local bookmarks. The server controls which ports and targets actually work.
+
+| Client | Settings for the example |
+| --- | --- |
+| SSH app | Use the copied IPv6 host and port 22. Verify the SSH host key separately. |
+| Safari | Use the HTTP shortcut on port 18080. IPv6 in a URL needs brackets, as in `http://[address]:18080/`. |
+| SOCKS5 client | Use the copied IPv6 host, port 1, no proxy credentials, and proxy-side DNS. TCP CONNECT works for exact `--tcp` destinations and `--allow-target` entries. |
+
+**Disconnect** stops the VPN. **Remove pairing** also removes that pair’s
+profile and local server descriptor. It keeps the phone identity. To revoke
+the phone’s access, run `qcat peer remove phone` on the server, using the
+correct alias.
+
+## Keys and traffic
+
+- The app and provider use CryptoKit in process. The persistent ML-DSA-87
+  signing key stays in the Secure Enclave. An opaque key reference is stored
+  in the shared Keychain with `AfterFirstUnlockThisDeviceOnly`. Each exchange
+  uses a fresh Secure Enclave ML-KEM-1024 key. Swift returns signatures and
+  shared secrets to the Go transport. Session secrets live in process memory.
+- **Use a test key file** is an explicit Debug-only option for disposable
+  identities. The App Group file is owner-only, excluded from backup and
+  protected until first unlock. Release omits file creation and loading.
+  There is no automatic downgrade on a Keychain or hardware error. Use a
+  separate bundle ID for file tests and pair the hardware identity separately.
+- The extension authenticates the pinned peer and checks an encrypted probe
+  before installing one IPv6 `/128` route. It leaves default routes and system
+  DNS alone. The bridge accepts plain IPv6 TCP between the two tunnel addresses,
+  with a 1280-byte MTU and bounded queues. The transport can use direct UDP or
+  a DERP relay. Relays can observe connection metadata.
+- IPv4-only and localhost-only clients, native UDP, inbound hosting on the
+  phone, and transparent redirection of arbitrary apps are outside this version.
+  qcat’s UDP service needs a separate QUD1 adapter.
+
+## Verification
+
+```sh
+go test -race ./...
+go vet ./...
+./ios/Tests/run-bridge.sh
+./ios/Tests/run-bridge.sh --enclave  # supported Mac with macOS 26+
+```
+
+The macOS tests exercise the Swift callbacks and Go archive using a local
+relay and fresh temporary identities. They check pin mismatch, TCP echoes
+over renewal, and disconnect on removal. They leave the user’s qcat identity,
+Keychain and VPN preferences alone. In Xcode, run **Test** in Debug on a fresh
+Simulator to check explicit file enrollment and persistence across relaunch.
+
+On a signed phone verify shared Keychain access from both processes, SSH
+from another app, an allowed and denied SOCKS target, normal internet access,
+and disconnect. Before relying on background operation, test Wi-Fi to cellular
+handoff, relay fallback, renewal while locked for longer than an hour, server
+revocation, memory pressure and battery use. Host tests cannot establish these
+device behaviors.
+
+### Test from a second app on a real phone
+
+The optional `LiveTunnelTests` run in a separate XCTest runner with its own
+Keychain group and no VPN entitlement. They require a paired server that
+publishes `--tcp 22=127.0.0.1:22`. In the QuantumCat scheme’s Test action,
+set the runner environment variable `QCAT_TEST_SERVER` to the unbracketed
+server IPv6 address. With the phone unlocked and the tunnel connected, run
+`testPublishedSSH` and `testSOCKS5SSH`. Both expect the four-byte SSH
+identification prefix. They send no SSH credentials. The proxy test first
+negotiates SOCKS5 with the server on port 1 and requests `127.0.0.1:22`.
+Without that variable both tests skip.
+
+If Xcode reinstalls the app when running tests, reconnect the VPN. To avoid
+reinstalling an active tunnel, build for testing, install just the signed
+`QuantumCatUITests-Runner.app`, and use a copy of the generated
+`.xctestrun` with `UseDestinationArtifacts` enabled. Configure
+`TestBundleDestinationRelativePath` with the original `TestBundlePath`,
+retain `TestHostBundleIdentifier`, and set `UITargetAppBundleIdentifier` to
+the installed app’s bundle ID. Remove `TestBundlePath`, `TestHostPath` and
+`UITargetAppPath`, set the test environment variable above, then use
+`xcodebuild test-without-building` with that file.
+
+### Optional USB pairing for a Debug build
+
+To avoid copying files through another service, Xcode can stage the public
+server descriptor with `devicectl`. Install the Debug app first. Replace the
+device and bundle ID below, and use an existing public `server.qpeer`.
+
+```sh
+device="My iPhone"
+app="com.example.quantumcat"
+xcrun devicectl device copy to --device "$device" --domain-type appDataContainer \
+  --domain-identifier "$app" --source server.qpeer --destination Documents/incoming.qpeer
+xcrun devicectl device process launch --device "$device" --terminate-existing "$app" -- --usb-pairing
+```
+
+Create the phone identity in the app if needed. The app presents the usual
+verification screen for the staged descriptor and writes its public identity
+to its own Documents folder. While the phone is unlocked, retrieve that file.
+
+```sh
+xcrun devicectl device copy from --device "$device" --domain-type appDataContainer \
+  --domain-identifier "$app" --source Documents/phone.qpeer --destination phone.qpeer
+```
+
+Verify both PeerIDs and follow the normal authorization and connection steps
+above. The launch flag cannot create an identity, accept a server, authorize
+a peer or start a VPN on its own. Release ignores the flag.

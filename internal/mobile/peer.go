@@ -1,0 +1,102 @@
+package mobile
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/netip"
+	"os"
+
+	"github.com/ekarulf/quantumcat/internal/config"
+	"github.com/ekarulf/quantumcat/internal/protocol"
+	"github.com/tailscale/tailcat"
+)
+
+// Peer contains only material safe to display and export. Descriptor is the
+// canonical wire-compatible .qpeer JSON, never an identity file.
+type Peer struct {
+	Name       string `json:"name"`
+	PeerID     string `json:"peerID"`
+	Address    string `json:"address"`
+	Descriptor []byte `json:"descriptor"`
+}
+
+// Only the Go tests and the macOS integration harness opt in. Neither
+// device nor simulator builds accept descriptors that turn off relay TLS.
+var allowLoopbackTestRelay bool
+
+func describe(p config.Peer, address string) (Peer, error) {
+	data, err := json.Marshal(p)
+	if err != nil {
+		return Peer{}, err
+	}
+	return Peer{p.Name, p.PeerID, address, data}, nil
+}
+
+func Local(public []byte) (Peer, error) {
+	p := config.Peer{Version: config.PeerVersion, Name: "iphone", PeerID: protocol.ID(public).String(), PublicKey: public}
+	if err := p.Validate(); err != nil {
+		return Peer{}, err
+	}
+	return describe(p, "")
+}
+
+func parse(data []byte) (config.Peer, netip.Addr, error) {
+	var p config.Peer
+	var zero netip.Addr
+	if len(data) > config.MaxFile {
+		return p, zero, errors.New("server descriptor exceeds 128 KiB")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil || dec.Decode(new(any)) != io.EOF {
+		return p, zero, errors.New("invalid .qpeer file")
+	}
+	if err := p.Validate(); err != nil {
+		return p, zero, err
+	}
+	if p.Endpoint == "" {
+		return p, zero, errors.New("missing endpoint, import the file exported by qcat serve")
+	}
+	ci, err := tailcat.ParseAddr(p.Endpoint)
+	if err != nil {
+		return p, zero, err
+	}
+	if len(ci.Region) == 0 && ci.RegionID == 0 {
+		return p, zero, errors.New("server descriptor has no DERP region")
+	}
+	for _, region := range ci.Region {
+		if len(region.Nodes) == 0 {
+			return p, zero, errors.New("empty DERP region in server descriptor")
+		}
+		for _, node := range region.Nodes {
+			if node.InsecureForTests && !(allowLoopbackTestRelay && node.HostName == "127.0.0.1" &&
+				node.IPv4 == "127.0.0.1" && node.IPv6 == "none") {
+				return p, zero, errors.New("server descriptor disables relay TLS verification")
+			}
+		}
+	}
+	return p, tailcat.NodeAddress(ci.ServerPublic.NodePublic), nil
+}
+
+func ParseServer(data []byte) (Peer, error) {
+	p, addr, err := parse(data)
+	if err != nil {
+		return Peer{}, err
+	}
+	return describe(p, addr.String())
+}
+
+func readPin(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() > config.MaxFile {
+		return nil, errors.New("invalid server pairing")
+	}
+	return io.ReadAll(io.LimitReader(f, config.MaxFile+1))
+}

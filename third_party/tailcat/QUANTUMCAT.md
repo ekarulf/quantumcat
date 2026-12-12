@@ -38,6 +38,13 @@ installing the acknowledged PSK; it does not recreate the device or netstack.
 The upstream AllowClient hook also gates authenticated peer installation.
 DisconnectClient clears authentication, PSK, and validity state and synchronizes
 the WireGuard device.
+
+An optional Client.PacketDevice connects an external IPv6 stack to the
+authenticated client. In this mode the engine passes local replies to that
+device and permits only the paired server's /128. NodeAddress exposes the
+same derivation to the iOS route installer. Preserve the default netstack
+path for CLI clients. Exercise both internal/mobile and internal/transport
+when updating the engine, including the DERP bootstrap with a batch size of two.
 The local module manifest is tidied for the retained networking subset.
 
 Authenticated admission hooks run off the bootstrap worker with one pending

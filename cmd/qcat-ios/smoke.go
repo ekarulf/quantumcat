@@ -1,0 +1,214 @@
+//go:build darwin && !ios && qcat_bridge_test && cgo
+
+package main
+
+/*
+#include <stdint.h>
+*/
+import "C"
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http/httptest"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/ekarulf/quantumcat/internal/config"
+	"github.com/ekarulf/quantumcat/internal/crypto/provider/software"
+	"github.com/ekarulf/quantumcat/internal/mobile"
+	"github.com/ekarulf/quantumcat/internal/protocol"
+	"github.com/ekarulf/quantumcat/internal/transport"
+	"github.com/tailscale/wireguard-go/tun"
+	"github.com/tailscale/wireguard-go/tun/netstack"
+	"tailscale.com/derp/derpserver"
+	"tailscale.com/net/netcheck"
+	"tailscale.com/net/stun"
+	"tailscale.com/syncs"
+	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
+	"tailscale.com/wgengine/filter"
+)
+
+const echoPort = 2222
+
+// BridgeSmoke runs one test per process. Swift calls qc_test_stop after
+// closing its client, including on partial setup failure.
+var smokeCleanup []func()
+
+//export qc_test_stop
+func qc_test_stop() {
+	for i := len(smokeCleanup) - 1; i >= 0; i-- {
+		smokeCleanup[i]()
+	}
+	smokeCleanup = nil
+}
+
+//export qc_test_server
+func qc_test_server(ptr *C.uint8_t, length C.int32_t) *C.char {
+	peer, err := startSmokeServer(view(ptr, length, config.MaxFile))
+	return encoded(peer, err)
+}
+
+func startSmokeServer(descriptor []byte) (config.Peer, error) {
+	var client config.Peer
+	if err := json.Unmarshal(descriptor, &client); err != nil {
+		return config.Peer{}, err
+	}
+	if err := client.Validate(); err != nil {
+		return config.Peer{}, err
+	}
+	// Register Go's test flags so the network test hook can be installed.
+	testing.Init()
+	restore := netcheck.HookStartCaptivePortalDetection.SetForTest(func(context.Context, *netcheck.Client, *tailcfg.DERPMap, tailcfg.DERPRegionID, func(bool)) (<-chan struct{}, func()) {
+		return syncs.ClosedChan(), func() {}
+	})
+	smokeCleanup = append(smokeCleanup, restore)
+	quiet := func(string, ...any) {}
+	relay := derpserver.New(key.NewNode(), quiet)
+	https := httptest.NewTLSServer(derpserver.Handler(relay))
+	smokeCleanup = append(smokeCleanup, func() { relay.Close(); https.Close() })
+	pc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		return config.Peer{}, err
+	}
+	smokeCleanup = append(smokeCleanup, func() { pc.Close() })
+	go serveLocalSTUN(pc)
+
+	id, err := software.Generate()
+	if err != nil {
+		return config.Peer{}, err
+	}
+	smokeCleanup = append(smokeCleanup, id.Destroy)
+	public, err := id.PublicKey(context.Background())
+	if err != nil {
+		return config.Peer{}, err
+	}
+	server := transport.Server(id, public, key.NewNode(), func(yield func(protocol.PeerID, []byte) bool) {
+		yield(protocol.ID(client.PublicKey), client.PublicKey)
+	})
+	server.Logf = quiet
+	server.Region = &tailcfg.DERPRegion{RegionID: 1, RegionCode: "test", Nodes: []*tailcfg.DERPNode{{
+		Name: "test", RegionID: 1, HostName: "127.0.0.1", IPv4: "127.0.0.1", IPv6: "none",
+		DERPPort: https.Listener.Addr().(*net.TCPAddr).Port, STUNPort: pc.LocalAddr().(*net.UDPAddr).Port,
+		STUNTestIP: "127.0.0.1", InsecureForTests: true,
+	}}}
+	server.ServedTCPPorts = []filter.PortRange{{First: echoPort, Last: echoPort}}
+	server.OnTCP = func(port uint16) func(net.Conn) {
+		if port != echoPort {
+			return nil
+		}
+		return func(c net.Conn) { defer c.Close(); io.Copy(c, c) }
+	}
+	if err := server.Start(); err != nil {
+		return config.Peer{}, err
+	}
+	smokeCleanup = append(smokeCleanup, func() { server.Close() })
+	return config.Peer{Version: config.PeerVersion, Name: "home", PeerID: protocol.ID(public).String(),
+		PublicKey: public, Endpoint: server.TailcatAddr()}, nil
+}
+
+func serveLocalSTUN(pc *net.UDPConn) {
+	var buf [2048]byte
+	for {
+		n, addr, err := pc.ReadFromUDPAddrPort(buf[:])
+		if err != nil {
+			return
+		}
+		if txid, err := stun.ParseBindingRequest(buf[:n]); err == nil {
+			pc.WriteToUDPAddrPort(stun.Response(txid, addr), addr)
+		}
+	}
+}
+
+//export qc_test_echo
+func qc_test_echo(handle C.uint64_t) *C.char {
+	if err := smokeEcho(handle); err != nil {
+		return C.CString(err.Error())
+	}
+	return nil
+}
+
+func smokeEcho(handle C.uint64_t) error {
+	s := lookup(handle)
+	if s == nil {
+		return errors.New("unknown tunnel handle")
+	}
+	// Model the phone's IP stack outside the tunnel. Its only path to the
+	// server is through the same qc_send/qc_receive functions used on iOS.
+	dev, phone, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr(s.LocalAddress)}, nil, mobile.MTU)
+	if err != nil {
+		return err
+	}
+	inbound, outbound := make(chan struct{}), make(chan struct{})
+	smokeCleanup = append(smokeCleanup, func() {
+		<-inbound // qc_close has already unblocked qc_receive.
+		dev.Close()
+		<-outbound
+	})
+	go func() {
+		defer close(outbound)
+		slab := make([]byte, mobile.MTU+2*tun.ReadPacketSpacing)
+		var packets [1]tun.ReadPacket
+		for {
+			n, err := dev.Read(slab, packets[:])
+			if err != nil {
+				return
+			}
+			for _, p := range packets[:n] {
+				qc_send(handle, (*C.uint8_t)(&slab[p.Offset]), C.int32_t(p.Size))
+			}
+		}
+	}()
+	go func() {
+		defer close(inbound)
+		buf := make([]byte, mobile.MTU)
+		for {
+			n := int(qc_receive(handle, (*C.uint8_t)(&buf[0]), mobile.MTU))
+			if n == 0 {
+				return
+			}
+			if _, err := dev.Write([][]byte{buf[:n]}, 0); err != nil {
+				return
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	dst := netip.AddrPortFrom(netip.MustParseAddr(s.RemoteAddress), echoPort)
+	conn, err := phone.DialContextTCPAddrPort(ctx, dst)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	for i := range 2 {
+		if i == 1 {
+			if err := s.RenewForBridgeTest(ctx); err != nil {
+				return fmt.Errorf("renew: %w", err)
+			}
+		}
+		msg := bytes.Repeat([]byte{0, 1, 2, byte(i)}, 4096)
+		if _, err := conn.Write(msg); err != nil {
+			return err
+		}
+		got := make([]byte, len(msg))
+		if _, err := io.ReadFull(conn, got); err != nil {
+			return err
+		}
+		if !bytes.Equal(got, msg) {
+			return errors.New("corrupted TCP echo")
+		}
+	}
+	return nil
+}

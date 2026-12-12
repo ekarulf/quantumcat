@@ -333,6 +333,8 @@ func NewPrivateKey() *PrivateKey {
 // but there's no controlclient involved, because there's
 // no control plane.
 type locoBackend struct {
+	clientTUN tun.Device
+
 	// peerLifecycleMu serializes installation, disconnection, eviction, and expiry.
 	// Admission hooks never hold it.
 	peerLifecycleMu  sync.Mutex
@@ -1717,10 +1719,9 @@ func (b *locoBackend) peerConfig(k key.NodePublic) (_ wgcfg.PeerConfig, ok bool)
 		if b.authenticated && b.presharedKey.IsZero() {
 			return wgcfg.PeerConfig{}, false
 		}
-		// We're the client; the server is our only peer and may send
-		// from any address (it can act as an exit node).
+		// Packet clients only trust the server's own address.
 		if k == b.serverPub {
-			return withPSK([]netip.Prefix{pfxOf(tcAddrForKey(k)), allIPv6}), true
+			return withPSK(b.serverPrefixes(pfxOf(tcAddrForKey(k)))), true
 		}
 		return wgcfg.PeerConfig{}, false
 	}
@@ -1765,7 +1766,9 @@ func (s *Server) PeerKey(remote net.Addr) (_ key.NodePublic, ok bool) {
 // [wgengine.Engine.SetPeerByIPPacketFunc]).
 func (b *locoBackend) peerByIP(dst netip.Addr) (_ key.NodePublic, ok bool) {
 	if !b.serverPub.IsZero() {
-		// We're the client; all traffic goes to the server.
+		if b.clientTUN != nil && dst != tcAddrForKey(b.serverPub) {
+			return key.NodePublic{}, false
+		}
 		return b.serverPub, true
 	}
 	b.mu.Lock()
@@ -1944,7 +1947,7 @@ func (lb *locoBackend) Start() error {
 			Key:        lb.serverPub,
 			DiscoKey:   lb.serverDiscoPub,
 			Addresses:  []netip.Prefix{serverAddrPrefix},
-			AllowedIPs: []netip.Prefix{serverAddrPrefix, allIPv6},
+			AllowedIPs: lb.serverPrefixes(serverAddrPrefix),
 			HomeDERP:   derpRegion,
 		}).View())
 	}
@@ -2179,6 +2182,16 @@ var tailcatULASet = sync.OnceValue(func() *netipx.IPSet {
 	return s
 })
 
+// NodeAddress derives the tunnel address from a WireGuard node key.
+func NodeAddress(k key.NodePublic) netip.Addr { return tcAddrForKey(k) }
+
+func (b *locoBackend) serverPrefixes(host netip.Prefix) []netip.Prefix {
+	if b.clientTUN != nil {
+		return []netip.Prefix{host}
+	}
+	return []netip.Prefix{host, allIPv6}
+}
+
 func tcAddrForKey(k key.NodePublic) netip.Addr {
 	var a [16]byte
 	r := k.Raw32()
@@ -2271,7 +2284,9 @@ func createEngine(logf logger.Logf, lb *locoBackend) (err error) {
 		OnDERPRecv:    lb.onDERPRecv,
 		DERPAppName:   "tailcat-client",
 	}
-	if runtime.GOOS == "windows" {
+	if lb.clientTUN != nil {
+		conf.Tun = lb.clientTUN
+	} else if runtime.GOOS == "windows" {
 		conf.Tun = windowsBootstrapTUN{tstun.NewFake()}
 	}
 	if lb.isServer {
@@ -2303,6 +2318,12 @@ func createEngine(logf logger.Logf, lb *locoBackend) (err error) {
 // and is useful to test connectivity first or to measure the relay
 // round-trip time.
 type Client struct {
+	// PacketDevice optionally connects one authenticated peer to an external
+	// TCP/IP stack. This experimental mode requires a fresh device per start.
+	// Set before Ping. Do not combine with Dial methods. On iOS, support
+	// batches of at least two for the current DERP bootstrap frame size.
+	PacketDevice tun.Device
+
 	Bootstrap      func(context.Context, func([]byte) error, <-chan []byte) (PresharedKey, error)
 	bootstrapInbox chan []byte
 	// Server is the tailcat address identifying the server to connect to.
@@ -2385,7 +2406,11 @@ func (c *Client) initLocked() error {
 	if ci.ServerDiscoPublic.IsZero() {
 		return errors.New("legacy tailcat address lacks a separate disco key; generate a new address with an updated tailcat server")
 	}
+	if c.PacketDevice != nil && c.Bootstrap == nil {
+		return errors.New("packet mode requires authenticated bootstrap")
+	}
 	lb := newLocoBackend(c.nodeKeyLocked(), ci.PresharedKey)
+	lb.clientTUN = c.PacketDevice
 	if c.Bootstrap != nil {
 		lb.authenticated = true
 		lb.presharedKey = PresharedKey{}
@@ -2453,7 +2478,8 @@ func (c *Client) initLocked() error {
 		lb.Close()
 		return fmt.Errorf("newNetstack: %w", err)
 	}
-	ns.ProcessLocalIPs = true // required to even reply to TCP SYNs client sends out
+	// When the client has its own IP device, pass replies through to it.
+	ns.ProcessLocalIPs = c.PacketDevice == nil
 	ns.GetTCPHandlerForFlow = func(src, dst netip.AddrPort) (handler func(net.Conn), intercept bool) {
 		return nil, true // don't accept any incoming connections to client
 	}
@@ -2737,15 +2763,27 @@ func (c *Client) DiscoPing(ctx context.Context) (*ipnstate.PingResult, error) {
 	}
 }
 
+var errPacketModeDial = errors.New("tailcat: client dialing is disabled with a PacketDevice")
+
+// In packet mode the external stack owns the sockets. In particular, a
+// non-peer address passed to UserDial could otherwise use the system dialer.
+func (c *Client) prepareDial(ctx context.Context) error {
+	if c.PacketDevice != nil {
+		return errPacketModeDial
+	}
+	return c.up(ctx)
+}
+
 // Dial opens a connection to the given network/address through the server's
 // WireGuard tunnel. The address is resolved relative to the server.
+// All Dial methods return an error when [Client.PacketDevice] is set.
 //
 // On a Client's first use (any Dial method or [Client.Ping]), the
 // client lazily brings up its network stack, resolving the server's
 // DERP region over the network if the Addr didn't embed it, and
 // registers itself with the server.
 func (c *Client) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
-	if err := c.up(ctx); err != nil {
+	if err := c.prepareDial(ctx); err != nil {
 		return nil, err
 	}
 	return c.lb.sys.Dialer.Get().UserDial(ctx, network, addr)
@@ -2754,7 +2792,7 @@ func (c *Client) Dial(ctx context.Context, network, addr string) (net.Conn, erro
 // DialTCPPort opens a TCP connection to the given port on the server.
 // See [Client.Dial] for the lazy startup behavior.
 func (c *Client) DialTCPPort(ctx context.Context, port uint16) (net.Conn, error) {
-	if err := c.up(ctx); err != nil {
+	if err := c.prepareDial(ctx); err != nil {
 		return nil, err
 	}
 	return c.lb.sys.Dialer.Get().UserDial(ctx, "tcp", net.JoinHostPort(c.serverAddr.String(), fmt.Sprint(port)))
@@ -2771,7 +2809,7 @@ var (
 // transport over the IPv6-only WireGuard tunnel.
 // See [Client.Dial] for the lazy startup behavior.
 func (c *Client) DialTCP(ctx context.Context, ap netip.AddrPort) (net.Conn, error) {
-	if err := c.up(ctx); err != nil {
+	if err := c.prepareDial(ctx); err != nil {
 		return nil, err
 	}
 	if ap.Addr().Is4() {
@@ -2787,7 +2825,7 @@ func (c *Client) DialTCP(ctx context.Context, ap netip.AddrPort) (net.Conn, erro
 // server. Each Write sends one datagram and each Read receives one datagram.
 // See [Client.Dial] for the lazy startup behavior.
 func (c *Client) DialUDPPort(ctx context.Context, port uint16) (ConnPacketConn, error) {
-	if err := c.up(ctx); err != nil {
+	if err := c.prepareDial(ctx); err != nil {
 		return nil, err
 	}
 	return c.dialUDP(ctx, netip.AddrPortFrom(c.serverAddr, port))
@@ -2799,7 +2837,7 @@ func (c *Client) DialUDPPort(ctx context.Context, port uint16) (ConnPacketConn, 
 // transport over the IPv6-only WireGuard tunnel.
 // See [Client.Dial] for the lazy startup behavior.
 func (c *Client) DialUDP(ctx context.Context, ap netip.AddrPort) (ConnPacketConn, error) {
-	if err := c.up(ctx); err != nil {
+	if err := c.prepareDial(ctx); err != nil {
 		return nil, err
 	}
 	if ap.Addr().Is4() {

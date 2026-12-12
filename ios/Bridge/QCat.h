@@ -1,0 +1,28 @@
+#ifndef QCAT_H
+#define QCAT_H
+
+#include <stdint.h>
+
+enum { QCSign = 1, QCNewKEM, QCDecapsulate, QCDestroyKEM };
+
+// Swift owns the identity. Only public keys, messages, signatures, and the
+// ephemeral shared secret cross the boundary. The callback copies its output.
+typedef int32_t (*QCKeyOperation)(uintptr_t context, int32_t operation,
+    const uint8_t *input, int32_t count, uint8_t *output, int32_t capacity);
+
+#ifndef QCAT_IMPLEMENTATION
+// All returned strings are caller-owned and must be released by qc_free.
+// Descriptor and open return JSON, using {"error":"..."} on failure.
+char *qc_local(const uint8_t *publicKey, int32_t count);
+char *qc_server(const uint8_t *descriptor, int32_t count);
+char *qc_open(const char *path, const char *peerID, const char *identityID,
+    const uint8_t *publicKey, int32_t count, uintptr_t context, QCKeyOperation keyOperation);
+char *qc_start(uint64_t handle); // blocking, NULL on success
+char *qc_status(uint64_t handle);
+void qc_free(char *text);
+void qc_network(uint64_t handle, const char *interfaceName);
+void qc_send(uint64_t handle, const uint8_t *ip, int32_t count);
+int32_t qc_receive(uint64_t handle, uint8_t *ip, int32_t capacity); // blocking, 0 on close
+void qc_close(uint64_t handle); // cancels, wakes readers, waits for callbacks
+#endif
+#endif
