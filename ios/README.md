@@ -110,15 +110,19 @@ correct alias.
   a two-minute idle timeout. Delivery is best effort. IP fragments, extension
   headers and SOCKS5 UDP ASSOCIATE are unsupported. UDP port 1 is independent
   of the reserved TCP proxy port.
-- On network changes the provider refreshes the outer sockets and checks
+- On network changes the provider binds new outer sockets to the current
+  physical interface reported by the iOS path monitor and checks
   encrypted reachability. A successful handoff keeps the existing lease.
   Failure prompts reauthentication and retry. If a connection starts or
-  recovers on a relay, the phone advertises its direct endpoints immediately.
+  recovers on a relay, the phone advertises its direct endpoints immediately
+  and probes the peer’s known addresses.
   The delay between attempts doubles from 1 second to 2, 4, 8, 16, 32, 64,
   128, 256 and finally 512 seconds.
   It keeps retrying every 512 seconds until direct connectivity returns or
-  the tunnel stops. A new handoff restarts the sequence. The relay stays
-  available when direct UDP is blocked. The app displays the network,
+  the tunnel stops. A new interface, a gateway change or a return from
+  offline restarts the sequence. Duplicate path notifications do not.
+  The 30-second health check also detects a fallback to relay without a network change.
+  The relay stays available when direct UDP is blocked. The app displays the network,
   transport path and, under **Tunnel details**, the signing key type and most
   recent renewal that passed the encrypted probe. The provider runs while
   the app is suspended. The normal renewal interval is 45 minutes.
@@ -183,8 +187,9 @@ For a **short locked-device check**, launch the Debug app with
 schedules one additional renewal 60 seconds after the first healthy status
 reply. Wait at least 75 seconds, unlock, then check **Tunnel details**. Its
 renewal time should fall inside the locked interval. The optional
-`--usb-report` flag writes only network type, path, key mode and last verified
-renewal to the app's protected `Documents/tunnel-report.json` while the app
+`--usb-report` flag writes only network type, path, key mode, cumulative direct
+discovery attempts and last verified renewal to the app's protected
+`Documents/tunnel-report.json` while the app
 is active. Neither flag is available in Release. This accelerated test does
 not exercise the full one-hour lease.
 

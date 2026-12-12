@@ -10,7 +10,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var pending: ((Error?) -> Void)?
     private var monitor: NWPathMonitor?
     private var interface: NWInterface?
-    private var lastPath: Network.NWPath?
+    private var observedPath = false
+    private var route = PhysicalRoute()
     private var rebind: DispatchWorkItem?
     #if DEBUG
     private var renewalScheduled = false
@@ -110,20 +111,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let monitor = NWPathMonitor(prohibitedInterfaceTypes: [.loopback, .other])
         monitor.pathUpdateHandler = { [weak self, weak session] path in
             guard let self, let session, self.active === session else { return }
-            guard path != self.lastPath else { return }
-            let initial = self.lastPath == nil
-            self.lastPath = path
-            self.rebind?.cancel()
+            let initial = !self.observedPath
+            self.observedPath = true
             guard path.status == .satisfied,
                   let link = path.availableInterfaces.first(where: { path.usesInterfaceType($0.type) }) else {
+                self.rebind?.cancel()
                 self.interface = nil
                 return
             }
+            let wasOffline = !initial && self.interface == nil
             self.interface = link
             // Give netmon the new interface immediately. Debounce only the
             // disruptive socket rebind while iOS finishes changing routes.
             qc_network(session.handle, link.name, 0)
-            if !initial { self.scheduleRebind(session) }
+            if self.route.changed(name: link.name, index: link.index, gateways: path.gateways) || wasOffline {
+                self.scheduleRebind(session)
+            }
         }
         self.monitor = monitor
         monitor.start(queue: control)
@@ -131,6 +134,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     // Roaming can change the effective path while the device still calls it
     // en0. Coalesce quick transitions and keep the existing inner sockets.
+    // A wake alone need not invalidate a working path. Go already checks
+    // for sleep gaps and failed encrypted probes.
     private func scheduleRebind(_ session: PacketSession) {
         rebind?.cancel()
         let item = DispatchWorkItem { [weak self, weak session] in
@@ -139,12 +144,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         rebind = item
         control.asyncAfter(deadline: .now() + .milliseconds(350), execute: item)
-    }
-
-    override func wake() {
-        control.async {
-            if let session = self.active { self.scheduleRebind(session) }
-        }
     }
 
     private var networkName: String? {
@@ -181,12 +180,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             defer { qc_free(status) }
             let timestamp = qc_last_renewal(session.handle)
-            let report = ConnectionReport(
-                path: self.lastPath != nil && self.interface == nil ? "Waiting for network" : String(cString: status),
+            var report = ConnectionReport(
+                path: self.observedPath && self.interface == nil ? "Waiting for network" : String(cString: status),
                 network: self.networkName,
                 lastRenewal: timestamp == 0 ? nil : Date(timeIntervalSince1970: Double(timestamp)),
                 usingEnclave: session.usingEnclave
             )
+            #if DEBUG
+            report.directAttempts = qc_direct_attempts(session.handle)
+            #endif
             completionHandler?(try? JSONEncoder().encode(report))
         }
     }
@@ -197,7 +199,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         #endif
         rebind?.cancel()
         rebind = nil
-        lastPath = nil
+        observedPath = false
+        route = PhysicalRoute()
         monitor?.cancel()
         monitor = nil
         interface = nil

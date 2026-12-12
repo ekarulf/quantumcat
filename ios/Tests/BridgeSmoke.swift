@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 // This macOS executable exercises the extension's real Swift crypto callbacks
 // and C archive without an App Group, Keychain, or installed VPN configuration.
@@ -18,7 +19,31 @@ struct BridgeSmoke {
         }
     }
 
+    static func checkPathChanges() throws {
+        var route = PhysicalRoute()
+        let a = NWEndpoint.hostPort(host: "192.0.2.1", port: 1)
+        let b = NWEndpoint.hostPort(host: "2001:db8::1", port: 1)
+        guard !route.changed(name: "en0", index: 4, gateways: [a, b]) else {
+            throw QCatError("Initial interface forced a rebind.")
+        }
+        for _ in 0..<100 {
+            guard !route.changed(name: "en0", index: 4, gateways: []),
+                  !route.changed(name: "en0", index: 4, gateways: [b, a]) else {
+                throw QCatError("A duplicate path update restarted direct discovery.")
+            }
+        }
+        guard route.changed(name: "pdp_ip0", index: 7, gateways: []),
+              !route.changed(name: "pdp_ip0", index: 7, gateways: []),
+              route.changed(name: "en0", index: 4, gateways: [a]),
+              route.changed(name: "en0", index: 4, gateways: [b]),
+              route.changed(name: "en0", index: 5, gateways: [b]) else {
+            throw QCatError("Missed a network transition.")
+        }
+        print("Ignored duplicate paths and detected interface and gateway changes.")
+    }
+
     static func run() throws {
+        try checkPathChanges()
         let files = FileManager.default
         try files.createDirectory(at: directory, withIntermediateDirectories: false,
                                   attributes: [.posixPermissions: 0o700])

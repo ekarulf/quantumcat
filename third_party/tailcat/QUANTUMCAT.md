@@ -56,7 +56,9 @@ stale approval after disconnect or shutdown. A fresh retry consults the policy
 again after the cancelled hook has finished.
 
 Client.RecheckDirect reuses the sealed endpoint advertisement after network
-changes even when STUN returns an unchanged candidate list. It nudges TSMP
-discovery without another rebind. The mobile caller backs off from one second
+changes even when STUN returns an unchanged candidate list. It sends TSMP
+and explicit disco probes without another rebind. Only the dedicated iOS
+packet extension enables netns interface binding, using the physical route
+supplied by NWPathMonitor. The mobile caller backs off from one second
 to 512 seconds between retries while relayed. Keep the direct → DERP → direct
 stream test when updating magicsock.

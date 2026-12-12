@@ -195,6 +195,14 @@ func qc_last_renewal(id C.uint64_t) C.int64_t {
 	return 0
 }
 
+//export qc_direct_attempts
+func qc_direct_attempts(id C.uint64_t) C.int64_t {
+	if s := lookup(id); s != nil {
+		return C.int64_t(s.DirectAttempts())
+	}
+	return 0
+}
+
 //export qc_send
 func qc_send(id C.uint64_t, p *C.uint8_t, n C.int32_t) {
 	if s := lookup(id); s != nil {

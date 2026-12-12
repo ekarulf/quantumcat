@@ -496,8 +496,11 @@ func TestDirectRediscoveryAfterHealthyRelayProbe(t *testing.T) {
 						if rebinds > probes {
 							t.Error("discovery before post-handoff probe")
 						}
+						if direct.Load() {
+							return false
+						}
 						attempts <- time.Since(start)
-						return !direct.Load()
+						return true
 					},
 				})
 		}()
@@ -532,17 +535,26 @@ func TestDirectRediscoveryAfterHealthyRelayProbe(t *testing.T) {
 		path <- struct{}{}
 		wantCheck()
 		direct.Store(true)
-		time.Sleep(time.Second)
-		wantCheck()
 		time.Sleep(520 * time.Second)
 		path <- struct{}{}
-		wantCheck()
 		time.Sleep(10 * time.Second)
-		stop()
 		synctest.Wait()
 		if len(attempts) != 0 {
 			t.Fatalf("unexpected check at %v after going direct", <-attempts)
 		}
+		// Lose direct connectivity without an OS path change. The next
+		// successful 30s health probe should notice the fallback and
+		// restart the series at one second.
+		direct.Store(false)
+		select {
+		case <-attempts:
+		case <-time.After(36 * time.Second):
+			t.Fatal("missed silent fallback to relay")
+		}
+		time.Sleep(time.Second)
+		wantCheck()
+		stop()
+		synctest.Wait()
 		if rebinds != 3 || renewals != 0 || probes < 80 {
 			t.Fatalf("rebinds=%d renewals=%d probes=%d", rebinds, renewals, probes)
 		}

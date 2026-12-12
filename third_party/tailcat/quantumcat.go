@@ -46,10 +46,13 @@ func (c *Client) RecheckDirect() bool {
 	if p := lb.Status().Peer[lb.serverPub]; p != nil && p.CurAddr != "" {
 		return false
 	}
-	// Reuse the sealed discovery message and nudge candidate probing on our
-	// side as well. Leave the live sockets, transport keys and fallback alone.
+	// Send our candidates and probe the peer's known candidates right
+	// away. TSMP alone is subject to the normal discovery throttle.
+	// Ignore the first reply, which can arrive by relay before a UDP pong.
 	lb.advertiseEndpoints()
-	lb.sys.Engine.Get().Ping(c.serverAddr, tailcfg.PingTSMP, 0, func(*ipnstate.PingResult) {})
+	e := lb.sys.Engine.Get()
+	e.Ping(c.serverAddr, tailcfg.PingTSMP, 0, func(*ipnstate.PingResult) {})
+	e.Ping(c.serverAddr, tailcfg.PingDisco, 0, func(*ipnstate.PingResult) {})
 	return true
 }
 

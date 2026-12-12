@@ -1,4 +1,25 @@
 import Foundation
+import Network
+
+// NWPath can change while its active interface and route stay the same.
+// Ignore changes to other interfaces, cost, DNS and gateway ordering. A
+// transiently missing gateway list does not mean the network changed.
+struct PhysicalRoute {
+    private var name: String?
+    private var index: Int?
+    private var gateways: Set<NWEndpoint> = []
+
+    mutating func changed(name: String, index: Int, gateways: [NWEndpoint]) -> Bool {
+        let next = Set(gateways)
+        let newLink = self.name != name || self.index != index
+        let newGateway = !next.isEmpty && !self.gateways.isEmpty && self.gateways != next
+        let changed = self.name != nil && (newLink || newGateway)
+        self.name = name
+        self.index = index
+        if newLink || !next.isEmpty { self.gateways = next }
+        return changed
+    }
+}
 
 // Go invokes this synchronously during bootstrap and renewal. No Go buffer
 // escapes the callback and no Swift signing or decapsulation key is exported.

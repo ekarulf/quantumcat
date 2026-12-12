@@ -6,6 +6,9 @@ struct ConnectionReport: Codable {
     let network: String?
     let lastRenewal: Date?
     let usingEnclave: Bool
+    #if DEBUG
+    var directAttempts: Int64?
+    #endif
 
     var available: Bool {
         switch path {

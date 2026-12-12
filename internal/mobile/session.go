@@ -32,6 +32,7 @@ type Session struct {
 	finish                      sync.Once
 	refresh, renew              chan struct{}
 	lastRenewal                 atomic.Int64
+	directAttempts              atomic.Int64
 	recovering                  atomic.Bool
 }
 
@@ -119,8 +120,14 @@ func (s *Session) Start() error {
 	s.wg.Go(func() {
 		transport.MaintainWithEvents(s.ctx, s.client, transport.Maintenance{
 			PathChanged: s.refresh, RenewNow: s.renew, Recovering: s.recovering.Store,
-			RecheckDirect: s.client.RecheckDirect,
-			Renewed:       func(at time.Time) { s.lastRenewal.Store(at.Unix()) },
+			RecheckDirect: func() bool {
+				if !s.client.RecheckDirect() {
+					return false
+				}
+				s.directAttempts.Add(1)
+				return true
+			},
+			Renewed: func(at time.Time) { s.lastRenewal.Store(at.Unix()) },
 		})
 	})
 	s.wg.Go(s.monitor)
@@ -158,6 +165,9 @@ func (s *Session) RequestRenewal() {
 
 // LastRenewal returns zero until an authenticated renewal and probe succeed.
 func (s *Session) LastRenewal() int64 { return s.lastRenewal.Load() }
+
+// DirectAttempts excludes status checks when a direct path is already in use.
+func (s *Session) DirectAttempts() int64 { return s.directAttempts.Load() }
 
 func (s *Session) Status() string {
 	if s.ctx.Err() != nil {

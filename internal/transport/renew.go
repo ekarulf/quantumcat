@@ -146,6 +146,11 @@ func watch(ctx context.Context, renew, probe func(context.Context) error, refres
 			if check() != nil {
 				setRecovering(true)
 				nextRenew = current
+			} else if retryDirect == nil && events.RecheckDirect != nil {
+				// Direct can fall back to DERP without another OS event.
+				// Inspect the route after a successful health check. This
+				// sends nothing if still direct and preserves any backoff.
+				recheck()
 			}
 			nextProbe = now().Round(0).Add(30 * time.Second)
 		}
