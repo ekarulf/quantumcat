@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,6 +57,23 @@ func transportLogf(verbose bool) logger.Logf {
 	return logger.Discard
 }
 
+// Resolve after parsing each command's flags so help works even when the
+// default stores conflict. An explicit --config always skips discovery.
+func resolveStore(s *config.Store) error {
+	if s.Dir != "" {
+		return nil
+	}
+	dir, err := config.DefaultDir()
+	if err != nil {
+		return err
+	}
+	if dir == "" {
+		return errors.New("configuration directory unavailable; specify --config DIR")
+	}
+	s.Dir = dir
+	return nil
+}
+
 func run(ctx context.Context, args []string) error {
 	f := flags("qcat")
 	var s config.Store
@@ -96,16 +112,6 @@ func run(ctx context.Context, args []string) error {
 	if (name == "peer" || name == "identity") && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		name, args = name+" "+args[0], args[1:]
 	}
-	// Resolve the default only for commands that use it. An explicit
-	// --config must work even when the default stores conflict.
-	help := len(args) > 0 && slices.Contains([]string{"-h", "--help", "-help", "--h"}, args[0])
-	if s.Dir == "" && !help && name != "version" && name != "debug" {
-		dir, err := config.DefaultDir()
-		if err != nil {
-			return err
-		}
-		s.Dir = dir
-	}
 	switch name {
 	case "identity init":
 		return initIdentity(ctx, s, args)
@@ -126,8 +132,10 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	args = f.Args()
-	if (name == "status" || name == "down") && s.Dir == "" {
-		return errors.New("configuration directory unavailable; specify --config DIR")
+	if name != "version" && name != "debug" {
+		if err := resolveStore(&s); err != nil {
+			return err
+		}
 	}
 	switch name {
 	case "version":
@@ -201,6 +209,9 @@ func initIdentity(ctx context.Context, s config.Store, args []string) error {
 	if f.NArg() != 0 {
 		return errors.New("identity init takes no positional arguments")
 	}
+	if err := resolveStore(&s); err != nil {
+		return err
+	}
 	if err := s.Init(ctx, *name, *kind); err != nil {
 		return err
 	}
@@ -272,6 +283,9 @@ func serve(ctx context.Context, s config.Store, args []string) error {
 	}
 	if *udpIdle <= 0 {
 		return errors.New("UDP idle timeout must be positive")
+	}
+	if err := resolveStore(&s); err != nil {
+		return err
 	}
 	udpTargets, err := udpServiceSpecs(udp)
 	if err != nil {
@@ -415,6 +429,9 @@ func serve(ctx context.Context, s config.Store, args []string) error {
 func client(ctx context.Context, s config.Store, command string, args []string) error {
 	opts, err := parseClientArgs(command, args)
 	if err != nil {
+		return err
+	}
+	if err := resolveStore(&s); err != nil {
 		return err
 	}
 	ctx, cancel := clientContext(ctx)

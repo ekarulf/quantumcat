@@ -179,6 +179,9 @@ func mosh(parent context.Context, s config.Store, args []string) error {
 	if *serverPort < 0 || *serverPort > 65535 || *tunnelPort < 0 || *tunnelPort > 65535 || *localPort < 0 || *localPort > 65535 {
 		return errors.New("ports must be 1–65535, or zero for automatic selection")
 	}
+	if err := resolveStore(&s); err != nil {
+		return err
+	}
 	ssh, err := exec.LookPath("ssh")
 	if err != nil {
 		return err

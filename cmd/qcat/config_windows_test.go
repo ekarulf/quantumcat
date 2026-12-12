@@ -40,6 +40,13 @@ func TestWindowsConfigCLI(t *testing.T) {
 	}
 	runCLI(true, "version")
 	runCLI(true, "help", "identity", "init")
+	runCLI(true, "serve", "--verbose", "--help")
+	runCLI(true, "identity", "init", "--name", "example", "-h")
+	runCLI(true, "mosh", "--verbose", "--help")
+	runCLI(true, "connect", "--verbose", "-h")
+	if msg := runCLI(false, "identity", "init", "--name", "--help"); !strings.Contains(msg, "--config") {
+		t.Fatalf("help as a flag value must still require a store: %s", msg)
+	}
 	t.Setenv("QCAT_CONFIG_DIR", legacy)
 	if runCLI(true, "identity", "show") != old || runCLI(true, "--config", current, "identity", "show") != pub {
 		t.Fatal("explicit directory did not take precedence over ambiguous defaults")
