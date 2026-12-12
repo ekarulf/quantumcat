@@ -10,44 +10,99 @@ import (
 // Maintain refreshes the authenticated lease without closing application flows.
 // Failed attempts leave traffic state intact and retry while the caller lives.
 func Maintain(ctx context.Context, c *tailcat.Client, report func(error)) {
+	MaintainWithEvents(ctx, c, Maintenance{Failed: report})
+}
+
+// Maintenance serializes network changes, optional on-demand renewals and
+// scheduled lease refreshes on one worker. Callbacks must not block.
+type Maintenance struct {
+	PathChanged <-chan struct{}
+	RenewNow    <-chan struct{}
+	Recovering  func(bool)
+	Renewed     func(time.Time)
+	Failed      func(error)
+}
+
+func MaintainWithEvents(ctx context.Context, c *tailcat.Client, events Maintenance) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
-	watch(ctx, c.Renew, c.Probe, c.RefreshNetwork, RenewInterval, 5*time.Second, ticker.C, time.Now, report)
+	watch(ctx, c.Renew, c.Probe, c.RefreshNetwork, RenewInterval, 5*time.Second, ticker.C, time.Now, events)
 }
 
 func maintain(ctx context.Context, renew func(context.Context) error, interval, retry time.Duration, report func(error)) {
 	step := min(interval, retry, 5*time.Second)
 	ticker := time.NewTicker(step)
 	defer ticker.Stop()
-	watch(ctx, renew, nil, nil, interval, retry, ticker.C, time.Now, report)
+	watch(ctx, renew, nil, nil, interval, retry, ticker.C, time.Now, Maintenance{Failed: report})
 }
 
 // Use wall time: macOS's monotonic clock can stop during sleep. Read the clock
 // after receiving a tick rather than trusting a stale buffered ticker value.
 func watch(ctx context.Context, renew, probe func(context.Context) error, refresh func() error,
-	interval, retry time.Duration, ticks <-chan time.Time, now func() time.Time, report func(error)) {
+	interval, retry time.Duration, ticks <-chan time.Time, now func() time.Time, events Maintenance) {
 	last := now().Round(0)
 	nextRenew, nextProbe := last.Add(interval), last.Add(30*time.Second)
 	recovering := false
+	setRecovering := func(value bool) {
+		if recovering != value && events.Recovering != nil {
+			events.Recovering(value)
+		}
+		recovering = value
+	}
+	check := func() error {
+		if probe == nil {
+			return nil
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return probe(probeCtx)
+	}
 	for {
+		var pathChanged, requested bool
 		select {
 		case <-ctx.Done():
 			return
+		case <-events.PathChanged:
+			pathChanged = true
+		case <-events.RenewNow:
+			requested = true
 		case <-ticks:
 		}
 		current := now().Round(0)
 		gap := current.Sub(last)
 		last = current
 		if gap > 15*time.Second || gap < 0 {
-			recovering = true
+			setRecovering(true)
 			nextRenew = current
 		}
-		if !recovering && probe != nil && !current.Before(nextProbe) {
-			probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			err := probe(probeCtx)
-			cancel()
-			if err != nil {
-				recovering = true
+		if requested || (pathChanged && recovering) {
+			nextRenew = current
+		}
+
+		// A path change usually needs only a rebind and encrypted probe.
+		// It must not extend the lease or replace live application sockets.
+		var err error
+		rebound := false
+		if pathChanged && !recovering {
+			setRecovering(true)
+			if refresh != nil {
+				err = refresh()
+				rebound = true
+			}
+			if err == nil {
+				err = check()
+				if err == nil {
+					setRecovering(false)
+					nextProbe = now().Round(0).Add(30 * time.Second)
+				} else {
+					// Keep the failed health status through reauthentication.
+					nextRenew = current
+					err = nil
+				}
+			}
+		} else if !recovering && !current.Before(nextProbe) {
+			if check() != nil {
+				setRecovering(true)
 				nextRenew = current
 			}
 			nextProbe = now().Round(0).Add(30 * time.Second)
@@ -55,36 +110,38 @@ func watch(ctx context.Context, renew, probe func(context.Context) error, refres
 		if ctx.Err() != nil {
 			return
 		}
-		if current.Before(nextRenew) {
+		if err == nil && current.Before(nextRenew) {
 			last = now().Round(0)
 			continue
 		}
-		var err error
-		if recovering && refresh != nil {
+		if err == nil && recovering && !rebound && refresh != nil {
 			err = refresh()
 		}
 		if err == nil {
 			err = renew(ctx)
 		}
-		if err == nil && recovering && probe != nil {
-			probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			err = probe(probeCtx)
-			cancel()
+		// A successful relay handshake alone does not prove data can flow.
+		// Mobile clients only publish a renewal after checking the data path.
+		if err == nil && (recovering || events.Renewed != nil) {
+			err = check()
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		if err != nil {
-			if report != nil {
-				report(err)
-			}
-			recovering = true
-			nextRenew = now().Round(0).Add(retry)
-		} else {
-			recovering = false
-			nextRenew = now().Round(0).Add(interval)
-			nextProbe = now().Round(0).Add(30 * time.Second)
-		}
 		last = now().Round(0)
+		if err != nil {
+			setRecovering(true)
+			if events.Failed != nil {
+				events.Failed(err)
+			}
+			nextRenew = last.Add(retry)
+		} else {
+			setRecovering(false)
+			if events.Renewed != nil {
+				events.Renewed(last)
+			}
+			nextRenew = last.Add(interval)
+			nextProbe = last.Add(30 * time.Second)
+		}
 	}
 }

@@ -2,7 +2,7 @@
 
 The SwiftUI app pairs one server and controls a split-tunnel VPN. After
 **Connect**, other apps can use the server’s private IPv6 address and a
-published TCP port. Apps that understand SOCKS5 can instead use port 1 on
+published TCP or UDP port. Apps that understand SOCKS5 can instead use port 1 on
 that address. QuantumCat can stay in the background.
 
 This prototype targets iOS 26+ on arm64. The protocol is experimental. Use
@@ -78,6 +78,7 @@ for development installs, select the device in Xcode and run the scheme.
 | --- | --- |
 | SSH app | Use the copied IPv6 host and port 22. Verify the SSH host key separately. |
 | Safari | Use the HTTP shortcut on port 18080. IPv6 in a URL needs brackets, as in `http://[address]:18080/`. |
+| UDP app | Publish a UDP service, for example with `--udp 1053=127.0.0.1:53` for a test DNS server. Use the copied host and UDP port 1053. |
 | SOCKS5 client | Use the copied IPv6 host, port 1, no proxy credentials, and proxy-side DNS. TCP CONNECT works for exact `--tcp` destinations and `--allow-target` entries. |
 
 **Disconnect** stops the VPN. **Remove pairing** also removes that pair’s
@@ -99,12 +100,24 @@ correct alias.
   separate bundle ID for file tests and pair the hardware identity separately.
 - The extension authenticates the pinned peer and checks an encrypted probe
   before installing one IPv6 `/128` route. It leaves default routes and system
-  DNS alone. The bridge accepts plain IPv6 TCP between the two tunnel addresses,
-  with a 1280-byte MTU and bounded queues. The transport can use direct UDP or
-  a DERP relay. Relays can observe connection metadata.
-- IPv4-only and localhost-only clients, native UDP, inbound hosting on the
-  phone, and transparent redirection of arbitrary apps are outside this version.
-  qcat’s UDP service needs a separate QUD1 adapter.
+  DNS alone. The bridge accepts plain IPv6 TCP and UDP between the two tunnel
+  addresses, with a 1280-byte MTU and bounded queues. The transport can use
+  direct UDP or a DERP relay. Relays can observe connection metadata.
+- Native UDP works with existing `qcat serve --udp` mappings. A datagram may
+  carry **0–1,232 bytes**. The bridge wraps it in one or two QUD1 frames and
+  validates checksums and reply ports before delivering it. Only flows opened
+  from the phone can receive replies. The client tracks up to 128 flows with
+  a two-minute idle timeout. Delivery is best effort. IP fragments, extension
+  headers and SOCKS5 UDP ASSOCIATE are unsupported. UDP port 1 is independent
+  of the reserved TCP proxy port.
+- On network changes the provider refreshes the outer sockets and checks
+  encrypted reachability. A successful handoff keeps the existing lease.
+  Failure prompts reauthentication and retry. The app displays the network,
+  transport path and, under **Tunnel details**, the signing key type and most
+  recent renewal that passed the encrypted probe. The provider runs while
+  the app is suspended. The normal renewal interval is 45 minutes.
+- IPv4-only and localhost-only clients, inbound hosting on the phone and
+  transparent redirection of arbitrary apps are outside this version.
 
 ## Verification
 
@@ -176,3 +189,21 @@ xcrun devicectl device copy from --device "$device" --domain-type appDataContain
 Verify both PeerIDs and follow the normal authorization and connection steps
 above. The launch flag cannot create an identity, accept a server, authorize
 a peer or start a VPN on its own. Release ignores the flag.
+
+For a **UDP echo check**, also set `QCAT_TEST_UDP_PORT` and
+`QCAT_TEST_UDP_TOKEN` in the runner environment. On the paired server,
+temporarily bind a loopback echo service to an unused published UDP target.
+Use a random ASCII token of 16–32 bytes and reflect only datagrams beginning
+with that token. Run `testPublishedUDP` to compare six exact echoes, including
+an odd length, 1,056 and 1,057 bytes across the QUD1 boundary, 1,200 and 1,232
+bytes. Stop the echo service after testing. No test needs an SSH password.
+
+For a **short locked-device check**, launch the Debug app with
+`--test-locked-renewal --usb-report`, connect, and lock the phone. The provider
+schedules one additional renewal 60 seconds after the first healthy status
+reply. Wait at least 75 seconds, unlock, then check **Tunnel details**. Its
+renewal time should fall inside the locked interval. The optional
+`--usb-report` flag writes only network type, path, key mode and last verified
+renewal to the app's protected `Documents/tunnel-report.json` while the app
+is active. Neither flag is available in Release. This accelerated test does
+not exercise the full one-hour lease.

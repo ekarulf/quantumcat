@@ -20,7 +20,9 @@ char *qc_open(const char *path, const char *peerID, const char *identityID,
 char *qc_start(uint64_t handle); // blocking, NULL on success
 char *qc_status(uint64_t handle);
 void qc_free(char *text);
-void qc_network(uint64_t handle, const char *interfaceName);
+void qc_network(uint64_t handle, const char *interfaceName, int32_t refresh);
+void qc_request_renewal(uint64_t handle);
+int64_t qc_last_renewal(uint64_t handle); // Unix seconds, 0 until verified
 void qc_send(uint64_t handle, const uint8_t *ip, int32_t count);
 int32_t qc_receive(uint64_t handle, uint8_t *ip, int32_t capacity); // blocking, 0 on close
 void qc_close(uint64_t handle); // cancels, wakes readers, waits for callbacks

@@ -9,7 +9,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var active: PacketSession?
     private var pending: ((Error?) -> Void)?
     private var monitor: NWPathMonitor?
-    private var interface: String?
+    private var interface: NWInterface?
+    private var lastPath: Network.NWPath?
+    private var rebind: DispatchWorkItem?
+    #if DEBUG
+    private var renewalScheduled = false
+    #endif
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         control.async {
@@ -105,38 +110,95 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let monitor = NWPathMonitor(prohibitedInterfaceTypes: [.loopback, .other])
         monitor.pathUpdateHandler = { [weak self, weak session] path in
             guard let self, let session, self.active === session else { return }
+            guard path != self.lastPath else { return }
+            let initial = self.lastPath == nil
+            self.lastPath = path
+            self.rebind?.cancel()
             guard path.status == .satisfied,
-                  let name = path.availableInterfaces.first(where: { path.usesInterfaceType($0.type) })?.name else {
+                  let link = path.availableInterfaces.first(where: { path.usesInterfaceType($0.type) }) else {
                 self.interface = nil
                 return
             }
-            guard self.interface != name else { return }
-            self.interface = name
-            qc_network(session.handle, name)
+            self.interface = link
+            if initial {
+                qc_network(session.handle, link.name, 0)
+            } else {
+                self.scheduleRebind(session)
+            }
         }
         self.monitor = monitor
         monitor.start(queue: control)
     }
 
+    // Roaming can change the effective path while the device still calls it
+    // en0. Coalesce quick transitions and keep the existing inner sockets.
+    private func scheduleRebind(_ session: PacketSession) {
+        rebind?.cancel()
+        let item = DispatchWorkItem { [weak self, weak session] in
+            guard let self, let session, self.active === session, let link = self.interface else { return }
+            qc_network(session.handle, link.name, 1)
+        }
+        rebind = item
+        control.asyncAfter(deadline: .now() + .milliseconds(350), execute: item)
+    }
+
     override func wake() {
         control.async {
-            if let session = self.active { qc_network(session.handle, self.interface ?? "") }
+            if let session = self.active { self.scheduleRebind(session) }
+        }
+    }
+
+    private var networkName: String? {
+        switch interface?.type {
+        case .wifi: "Wi-Fi"
+        case .cellular: "Cellular"
+        case .wiredEthernet: "Ethernet"
+        default: nil
         }
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)? = nil) {
-        control.async {
-            guard messageData == Data("status".utf8), self.pending == nil, let session = self.active,
-                  let status = qc_status(session.handle) else {
+        control.async { [self] in
+            guard self.pending == nil, let session = self.active else {
+                completionHandler?(nil)
+                return
+            }
+            #if DEBUG
+            // One explicit test per session. The provider owns the deadline
+            // so it can renew after the app has been suspended or locked.
+            if messageData == Data("test-renewal".utf8), !self.renewalScheduled {
+                self.renewalScheduled = true
+                self.control.asyncAfter(deadline: .now() + 60) { [weak self, weak session] in
+                    guard let self, let session, self.active === session else { return }
+                    qc_request_renewal(session.handle)
+                }
+                completionHandler?(Data("scheduled".utf8))
+                return
+            }
+            #endif
+            guard messageData == Data("status".utf8), let status = qc_status(session.handle) else {
                 completionHandler?(nil)
                 return
             }
             defer { qc_free(status) }
-            completionHandler?(Data(String(cString: status).utf8))
+            let timestamp = qc_last_renewal(session.handle)
+            let report = ConnectionReport(
+                path: self.lastPath != nil && self.interface == nil ? "Waiting for network" : String(cString: status),
+                network: self.networkName,
+                lastRenewal: timestamp == 0 ? nil : Date(timeIntervalSince1970: Double(timestamp)),
+                usingEnclave: session.usingEnclave
+            )
+            completionHandler?(try? JSONEncoder().encode(report))
         }
     }
 
     private func shutdown() {
+        #if DEBUG
+        renewalScheduled = false
+        #endif
+        rebind?.cancel()
+        rebind = nil
+        lastPath = nil
         monitor?.cancel()
         monitor = nil
         interface = nil

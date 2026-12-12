@@ -171,11 +171,28 @@ func qc_close(id C.uint64_t) {
 }
 
 //export qc_network
-func qc_network(id C.uint64_t, iface *C.char) {
+func qc_network(id C.uint64_t, iface *C.char, refresh C.int32_t) {
 	if s := lookup(id); s != nil {
 		netmon.UpdateLastKnownDefaultRouteInterface(C.GoString(iface))
-		s.NetworkChanged()
+		if refresh != 0 {
+			s.NetworkChanged()
+		}
 	}
+}
+
+//export qc_request_renewal
+func qc_request_renewal(id C.uint64_t) {
+	if s := lookup(id); s != nil {
+		s.RequestRenewal()
+	}
+}
+
+//export qc_last_renewal
+func qc_last_renewal(id C.uint64_t) C.int64_t {
+	if s := lookup(id); s != nil {
+		return C.int64_t(s.LastRenewal())
+	}
+	return 0
 }
 
 //export qc_send

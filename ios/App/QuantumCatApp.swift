@@ -76,7 +76,7 @@ private struct HomeView: View {
                     ProgressView("Checking this device…")
                 } else if let local, let server {
                     connection(server)
-                    ServicesView(server: server, connected: tunnel.status == .connected)
+                    ServicesView(server: server, connected: tunnel.available)
                     Section("Pairing") {
                         DisclosureGroup("Device and server IDs") {
                             identityDetails(local)
@@ -277,7 +277,7 @@ private struct HomeView: View {
             HStack(spacing: 14) {
                 Image(systemName: "server.rack")
                     .font(.title)
-                    .foregroundStyle(tunnel.status == .connected ? Color.green : Color.accentColor)
+                    .foregroundStyle(tunnel.available ? Color.green : Color.accentColor)
                 VStack(alignment: .leading) {
                     Text(server.name).font(.headline)
                     Text(tunnel.statusLabel).font(.subheadline).foregroundStyle(.secondary)
@@ -297,6 +297,19 @@ private struct HomeView: View {
             .accessibilityIdentifier("tunnel.connect")
             .disabled(tunnel.busy || tunnel.status == .disconnecting)
             CopyValue(title: "Server IPv6 address", value: server.address)
+            if let report = tunnel.report {
+                DisclosureGroup("Tunnel details") {
+                    LabeledContent("Signing key", value: report.usingEnclave ? "Secure Enclave" : "Test key file")
+                    if let renewal = report.lastRenewal {
+                        LabeledContent("Last verified renewal") {
+                            Text(renewal, format: .dateTime.hour().minute().second())
+                        }
+                    } else {
+                        Text("The session renews automatically every 45 minutes.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
     }
 

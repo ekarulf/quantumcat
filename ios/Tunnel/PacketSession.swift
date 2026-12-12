@@ -46,6 +46,7 @@ private struct OpenResult: Decodable {
 // permits concurrent calls and invalidates the token before shutdown.
 final class PacketSession: @unchecked Sendable {
     private let keys: DeviceIdentity
+    var usingEnclave: Bool { keys.mode == .enclave }
     let handle: UInt64
     let local: String
     let remote: String

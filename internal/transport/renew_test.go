@@ -52,7 +52,7 @@ func TestWatchRecoversAfterSleepAndFailedProbe(t *testing.T) {
 					clock = clock.Add(5 * time.Second)
 				}
 				return clock
-			}, nil)
+			}, Maintenance{})
 			if attempts != 2 || refreshes != 2 || (!sleep && probes == 0) {
 				t.Fatalf("attempts=%d refreshes=%d probes=%d", attempts, refreshes, probes)
 			}
@@ -401,5 +401,75 @@ func TestDirectTunnelExpiresDuringRelayOutage(t *testing.T) {
 	defer stop()
 	if err := c.Probe(probeCtx); err == nil {
 		t.Fatal("expired tunnel still carries traffic")
+	}
+}
+
+// Test an interface roaming while a stream is open. A healthy path must not
+// defer the original lease deadline or trigger a second handshake by itself.
+func TestHandoffPreservesLeaseDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	base := time.Unix(100, 0)
+	clock := base
+	changed := make(chan struct{}, 1)
+	changed <- struct{}{}
+	ticks := make(chan time.Time, 1)
+	var events []string
+	watch(ctx, func(context.Context) error {
+		if !clock.Equal(base.Add(10 * time.Second)) {
+			t.Fatal("renewal moved off schedule")
+		}
+		events = append(events, "renew")
+		return nil
+	}, func(context.Context) error {
+		events = append(events, "probe")
+		return nil
+	}, func() error { events = append(events, "refresh"); return nil },
+		10*time.Second, time.Second, ticks, func() time.Time {
+			now := clock
+			if clock == base {
+				clock = clock.Add(time.Second)
+			}
+			return now
+		}, Maintenance{PathChanged: changed, Recovering: func(recovering bool) {
+			if !recovering {
+				clock = base.Add(10 * time.Second)
+				ticks <- clock
+			}
+		}, Renewed: func(at time.Time) { events = append(events, "verified"); cancel() }})
+	if fmt.Sprint(events) != "[refresh probe renew probe verified]" {
+		t.Fatalf("events %v", events)
+	}
+}
+
+func TestHandoffDoesNotReportUnverifiedRecovery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	changed := make(chan struct{}, 1)
+	changed <- struct{}{}
+	ticks := make(chan time.Time, 1)
+	clock := time.Unix(100, 0)
+	probes, attempts, failures := 0, 0, 0
+	var statuses []bool
+	var verified bool
+	watch(ctx, func(context.Context) error { attempts++; return nil }, func(context.Context) error {
+		probes++
+		if probes < 3 {
+			return errors.New("relay reachable but no data path")
+		}
+		return nil
+	}, func() error { return nil }, time.Hour, time.Second, ticks, func() time.Time { return clock }, Maintenance{
+		PathChanged: changed,
+		Recovering: func(r bool) {
+			statuses = append(statuses, r)
+			if !r && probes < 3 {
+				t.Fatal("reported healthy before the encrypted probe succeeded")
+			}
+		},
+		Failed:  func(error) { failures++; clock = clock.Add(2 * time.Second); ticks <- clock },
+		Renewed: func(time.Time) { verified = true; cancel() },
+	})
+	if !verified || probes != 3 || attempts != 2 || failures != 1 || fmt.Sprint(statuses) != "[true false]" {
+		t.Fatalf("verified=%t probes=%d attempts=%d failures=%d states=%v", verified, probes, attempts, failures, statuses)
 	}
 }

@@ -156,9 +156,18 @@ func TestSessionPublishedTCPAndUnpair(t *testing.T) {
 	check(t, conn.SetDeadline(until))
 	for i := range 2 {
 		if i == 1 {
-			s.recovering.Store(true)
-			check(t, s.client.Renew(ctx))
-			check(t, s.client.Probe(ctx))
+			s.NetworkChanged()
+			s.RequestRenewal()
+			for s.LastRenewal() == 0 {
+				select {
+				case <-ctx.Done():
+					t.Fatal("no verified renewal after handoff")
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			for s.Status() == "Recovering" && ctx.Err() == nil {
+				time.Sleep(10 * time.Millisecond)
+			}
 			if s.Status() == "Recovering" {
 				t.Fatal("healthy renewal did not clear recovery state")
 			}

@@ -5,20 +5,29 @@ import NetworkExtension
 @MainActor
 final class TunnelController: ObservableObject {
     @Published private(set) var status: NEVPNStatus = .disconnected
-    @Published private(set) var path: String?
+    @Published private(set) var report: ConnectionReport?
     @Published private(set) var busy = false
     @Published var errorMessage: String?
 
     private var manager: NETunnelProviderManager?
     private var pathRequest = 0
     private var stopping = false
+    #if DEBUG
+    private var requestedTest = false
+    #endif
     private var providerID: String { Bundle.main.bundleIdentifier! + ".PacketTunnel" }
 
     var idle: Bool { status == .invalid || status == .disconnected }
+    var available: Bool { status == .connected && report?.available == true }
+    private var connectionLabel: String {
+        guard let report else { return "Checking tunnel…" }
+        guard report.available else { return report.path }
+        return ["Connected", report.path, report.network].compactMap { $0 }.joined(separator: " · ")
+    }
     var statusLabel: String {
         switch status {
         case .connecting: "Connecting"
-        case .connected: path.map { "Connected · \($0)" } ?? "Connected"
+        case .connected: connectionLabel
         case .reasserting: "Reconnecting"
         case .disconnecting: "Disconnecting"
         default: "Disconnected"
@@ -85,7 +94,7 @@ final class TunnelController: ObservableObject {
         stopping = true
         manager.connection.stopVPNTunnel()
         status = .disconnecting
-        path = nil
+        report = nil
         if manager.connection.status == .disconnected || manager.connection.status == .invalid {
             readStatus()
         }
@@ -122,7 +131,8 @@ final class TunnelController: ObservableObject {
         let wasActive = !idle
         status = manager?.connection.status ?? .disconnected
         pathRequest += 1
-        path = nil
+        report = nil
+        if status == .connected { pollPath() }
         guard idle, wasActive, let connection = manager?.connection else { return }
         guard !stopping else { stopping = false; return }
         let identifier = ObjectIdentifier(connection)
@@ -146,11 +156,21 @@ final class TunnelController: ObservableObject {
             try session.sendProviderMessage(Data("status".utf8)) { [weak self] data in
                 Task { @MainActor in
                     guard let self, self.pathRequest == request, self.status == .connected else { return }
-                    self.path = data.flatMap { String(data: $0, encoding: .utf8) }
+                    self.report = data.flatMap { try? JSONDecoder().decode(ConnectionReport.self, from: $0) }
+                    #if DEBUG
+                    if self.available && !self.requestedTest && CommandLine.arguments.contains("--test-locked-renewal") {
+                        self.requestedTest = true
+                        try? session.sendProviderMessage(Data("test-renewal".utf8)) { _ in }
+                    }
+                    if let data, self.report != nil, CommandLine.arguments.contains("--usb-report") {
+                        let url = URL.documentsDirectory.appendingPathComponent("tunnel-report.json")
+                        try? data.write(to: url, options: [.atomic, .completeFileProtection])
+                    }
+                    #endif
                 }
             }
         } catch {
-            path = nil
+            report = nil
         }
     }
 }

@@ -30,7 +30,8 @@ type Session struct {
 	started                     bool
 	wg                          sync.WaitGroup
 	finish                      sync.Once
-	refresh                     chan struct{}
+	refresh, renew              chan struct{}
+	lastRenewal                 atomic.Int64
 	recovering                  atomic.Bool
 }
 
@@ -60,7 +61,7 @@ func New(identity provider.Identity, kem provider.NewKEM, path, peerID, identity
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{Device: newDevice(local, remote), LocalAddress: local.String(), RemoteAddress: remote.String(),
-		client: c, pinPath: path, pinned: data, ctx: ctx, cancel: cancel, refresh: make(chan struct{}, 1)}
+		client: c, pinPath: path, pinned: data, ctx: ctx, cancel: cancel, refresh: make(chan struct{}, 1), renew: make(chan struct{}, 1)}
 	c.PacketDevice = s.Device
 	c.Logf = func(string, ...any) {}
 	// Match the CLI's trust checks around every handshake and retransmit.
@@ -78,9 +79,6 @@ func New(identity provider.Identity, kem provider.NewKEM, path, peerID, identity
 		if !s.trusted() {
 			clear(psk[:])
 			return tailcat.PresharedKey{}, errTrust
-		}
-		if err == nil {
-			s.recovering.Store(false)
 		}
 		return psk, err
 	}
@@ -119,7 +117,10 @@ func (s *Session) Start() error {
 		return errTrust
 	}
 	s.wg.Go(func() {
-		transport.Maintain(s.ctx, s.client, func(error) { s.recovering.Store(true) })
+		transport.MaintainWithEvents(s.ctx, s.client, transport.Maintenance{
+			PathChanged: s.refresh, RenewNow: s.renew, Recovering: s.recovering.Store,
+			Renewed: func(at time.Time) { s.lastRenewal.Store(at.Unix()) },
+		})
 	})
 	s.wg.Go(s.monitor)
 	return s.ctx.Err()
@@ -136,10 +137,6 @@ func (s *Session) monitor() {
 			if !s.trusted() {
 				return
 			}
-		case <-s.refresh:
-			if s.client.RefreshNetwork() != nil {
-				s.recovering.Store(true)
-			}
 		}
 	}
 }
@@ -150,6 +147,16 @@ func (s *Session) NetworkChanged() {
 	default:
 	}
 }
+
+func (s *Session) RequestRenewal() {
+	select {
+	case s.renew <- struct{}{}:
+	default:
+	}
+}
+
+// LastRenewal returns zero until an authenticated renewal and probe succeed.
+func (s *Session) LastRenewal() int64 { return s.lastRenewal.Load() }
 
 func (s *Session) Status() string {
 	if s.ctx.Err() != nil {
