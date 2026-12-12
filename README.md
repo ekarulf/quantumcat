@@ -60,6 +60,24 @@ qcat version
 For future terminals, add `%LOCALAPPDATA%\Programs\qcat-windows-amd64` to your
 user `Path`.
 
+**Windows permission errors.** qcat checks the directory holding the
+identity and its parents, up to the volume root. A fixed NTFS drive root
+can allow Authenticated Users the standard Modify grant. A grant that
+also permits deleting children, changing permissions or taking ownership
+still fails the check. Ordinary folders keep the stricter checks.
+
+If `AppData\Local` fails validation on a new installation, choose a private,
+local profile directory before initialization. Let qcat create its folder.
+
+```powershell
+$env:QCAT_CONFIG_DIR = Join-Path $env:USERPROFILE '.config\qcat'
+```
+
+Use the same setting in each shell that runs qcat or SSH through qcat.
+Changing the directory selects a separate identity and peer list. If you
+already have an identity, keep its original configuration. Leave drive and
+profile permissions unchanged.
+
 **macOS, Linux, and FreeBSD.** In the download directory, use `shasum` to verify
 the macOS archive.
 

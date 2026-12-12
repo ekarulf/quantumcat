@@ -110,7 +110,10 @@ func checkHandle(h windows.Handle, path string, directory bool, policy accessPol
 	if err != nil || acl == nil {
 		return fmt.Errorf("%s: missing access control list", path)
 	}
+	return checkACL(h, path, policy, acl, trusted)
+}
 
+func checkACL(h windows.Handle, path string, policy accessPolicy, acl *windows.ACL, trusted func(*windows.SID) bool) error {
 	// An ancestor such as C:\ can grant users permission to create new
 	// children. Replacing an existing, protected child requires DELETE on
 	// that child or FILE_DELETE_CHILD on its parent. Check both.
@@ -136,8 +139,31 @@ func checkHandle(h windows.Handle, path string, directory bool, policy accessPol
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
 		if ace.Mask&forbidden != 0 && !trusted(sid) && !sid.IsWellKnown(windows.WinCreatorOwnerRightsSid) {
-			return fmt.Errorf("%s: unsafe access granted to %s", path, sid)
+			// A physical NTFS root has no parent entry to rename or
+			// delete. Its Modify grant cannot replace a protected child.
+			// Check each ACE independently, including later, broader grants.
+			if policy == ancestor && rootModifyCandidate(path, sid.String(), uint32(ace.Mask)) && fixedNTFSRoot(h) {
+				continue
+			}
+			return fmt.Errorf("%s: unsafe access granted to %s (blocked mask %#x)", path, sid, ace.Mask&forbidden)
 		}
 	}
 	return nil
+}
+
+// Verify the directory handle we checked, not a new lookup of the drive
+// letter. Unknown filesystems, failed queries and truncated names fail closed.
+func fixedNTFSRoot(h windows.Handle) bool {
+	const volumeNameGUID = 1
+	var name [64]uint16
+	n, err := windows.GetFinalPathNameByHandle(h, &name[0], uint32(len(name)), volumeNameGUID)
+	if err != nil || n == 0 || n >= uint32(len(name)) ||
+		!volumeRootName.MatchString(windows.UTF16ToString(name[:n])) ||
+		windows.GetDriveType(&name[0]) != windows.DRIVE_FIXED {
+		return false
+	}
+	var fs [32]uint16
+	var flags uint32
+	err = windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, &fs[0], uint32(len(fs)))
+	return err == nil && flags&windows.FILE_PERSISTENT_ACLS != 0 && windows.UTF16ToString(fs[:]) == "NTFS"
 }
