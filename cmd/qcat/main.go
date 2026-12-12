@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,7 +60,14 @@ func transportLogf(verbose bool) logger.Logf {
 
 func run(ctx context.Context, args []string) error {
 	f := flags("qcat")
-	dir := f.String("config", config.DefaultDir(), "configuration directory")
+	var s config.Store
+	f.Func("config", "configuration directory", func(dir string) error {
+		if dir == "" {
+			return errors.New("missing directory")
+		}
+		s.Dir = dir
+		return nil
+	})
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -88,7 +96,16 @@ func run(ctx context.Context, args []string) error {
 	if (name == "peer" || name == "identity") && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		name, args = name+" "+args[0], args[1:]
 	}
-	s := config.Store{Dir: *dir}
+	// Resolve the default only for commands that use it. An explicit
+	// --config must work even when the default stores conflict.
+	help := len(args) > 0 && slices.Contains([]string{"-h", "--help", "-help", "--h"}, args[0])
+	if s.Dir == "" && !help && name != "version" && name != "debug" {
+		dir, err := config.DefaultDir()
+		if err != nil {
+			return err
+		}
+		s.Dir = dir
+	}
 	switch name {
 	case "identity init":
 		return initIdentity(ctx, s, args)

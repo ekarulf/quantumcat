@@ -11,15 +11,15 @@ import (
 	"github.com/ekarulf/quantumcat/internal/trust"
 )
 
-func platformDefaultDir() string {
+func platformDefaultDir() (string, error) {
 	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
-		return filepath.Join(dir, "qcat")
+		return filepath.Join(dir, "qcat"), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return ""
+		return "", nil
 	}
-	return filepath.Join(home, ".config", "qcat")
+	return filepath.Join(home, ".config", "qcat"), nil
 }
 
 func openConfigFile(path string, _ bool) (*os.File, error) {

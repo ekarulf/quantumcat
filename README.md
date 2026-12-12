@@ -60,23 +60,10 @@ qcat version
 For future terminals, add `%LOCALAPPDATA%\Programs\qcat-windows-amd64` to your
 user `Path`.
 
-**Windows permission errors.** qcat checks the directory holding the
-identity and its parents, up to the volume root. A fixed NTFS drive root
-can allow Authenticated Users the standard Modify grant. A grant that
-also permits deleting children, changing permissions or taking ownership
-still fails the check. Ordinary folders keep the stricter checks.
-
-If `AppData\Local` fails validation on a new installation, choose a private,
-local profile directory before initialization. Let qcat create its folder.
-
-```powershell
-$env:QCAT_CONFIG_DIR = Join-Path $env:USERPROFILE '.config\qcat'
-```
-
-Use the same setting in each shell that runs qcat or SSH through qcat.
-Changing the directory selects a separate identity and peer list. If you
-already have an identity, keep its original configuration. Leave drive and
-profile permissions unchanged.
+New Windows installations use `%USERPROFILE%\.config\qcat`. Upgrading an
+existing installation keeps its identity and peers in place. See
+[configuration directories](#configuration-directories) if you have used
+more than one location.
 
 **macOS, Linux, and FreeBSD.** In the download directory, use `shasum` to verify
 the macOS archive.
@@ -229,13 +216,34 @@ For a persistent SSH and Mosh server, adapt the service template for
 The macOS and Linux templates assume `~/.local/bin/qcat`. For a Homebrew
 installation, use the absolute path printed by `command -v qcat` in the template.
 
-### Peers and revocation
+### Configuration directories
 
-Windows stores each device's identity and pairings in `%LOCALAPPDATA%\qcat`
-by default, keeping them on that computer when a user's profile roams. The
-default directory on macOS, Linux, and FreeBSD is `~/.config/qcat`. When using
-software-backed keys, a backup of this directory includes the device's private
-identity key.
+On Windows, qcat creates new identities in `%USERPROFILE%\.config\qcat`.
+If only the previous location, `%LOCALAPPDATA%\qcat`, has an identity or
+peers directory, qcat continues to use it. If both locations have data,
+choose one explicitly. For example, to use the previous location for this
+PowerShell session, run
+
+```powershell
+$env:QCAT_CONFIG_DIR = Join-Path $env:LOCALAPPDATA 'qcat'
+qcat identity show
+```
+
+The `--config DIR` flag takes precedence over `QCAT_CONFIG_DIR`. Neither
+setting moves keys or merges peer lists. Keep the same directory for all
+commands that use a given identity. On macOS, Linux, and FreeBSD the default
+is `~/.config/qcat` unless `XDG_CONFIG_HOME` is set.
+
+Keep software-backed identities on one device. Backups and roaming profiles
+can include the private key. If your profile syncs across devices, choose a
+private, local directory before running `identity init`.
+
+On Windows, qcat checks the identity directory and its parents. It accepts
+the standard Authenticated Users Modify grant on a verified fixed NTFS drive
+root. Ordinary folders still have stricter checks. If qcat rejects a path,
+leave system permissions in place and use a private directory.
+
+### Peers and revocation
 
 ```sh
 qcat peer list
@@ -299,6 +307,8 @@ SSH, forwarding, or SOCKS5.
 - **Key storage.** On Apple silicon Macs running macOS 26 or later, QuantumCat
   defaults to the Secure Enclave for identity signing and for the client's
   temporary ML-KEM private key. Windows, Linux, and FreeBSD use software-backed keys.
+- **TLS diagnostics.** qcat ignores an inherited `SSLKEYLOGFILE` so a shell's
+  debugging settings cannot enable TLS key logging for relay connections.
 
 See the [wire protocol](PROTOCOL.md) for the handshake and renewal sequence,
 the [design and threat model](DESIGN.md) for what a relay can observe, and the

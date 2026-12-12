@@ -88,12 +88,13 @@ func (p Peer) Validate() error {
 
 type Store struct{ Dir string }
 
-func DefaultDir() string {
+func DefaultDir() (string, error) {
 	if s := os.Getenv("QCAT_CONFIG_DIR"); s != "" {
-		return s
+		return s, nil
 	}
 	return platformDefaultDir()
 }
+
 func Read(path string, out any, secret bool) error {
 	return read(path, out, secret, false)
 }

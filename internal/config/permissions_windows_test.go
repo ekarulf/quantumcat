@@ -12,29 +12,53 @@ import (
 )
 
 func TestWindowsDefaultDir(t *testing.T) {
-	local := t.TempDir()
+	profile, local := t.TempDir(), t.TempDir()
 	t.Setenv("QCAT_CONFIG_DIR", "")
+	t.Setenv("USERPROFILE", profile)
 	t.Setenv("LOCALAPPDATA", local)
 	t.Setenv("APPDATA", filepath.Join(local, "roaming"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(local, "xdg"))
-	if got := DefaultDir(); got != filepath.Join(local, "qcat") {
-		t.Fatalf("local config directory = %q", got)
-	}
-	known, _ := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DEFAULT)
-	want := ""
-	if filepath.IsAbs(known) {
-		want = filepath.Join(known, "qcat")
-	}
-	for _, unavailable := range []string{"", "relative"} {
-		t.Setenv("LOCALAPPDATA", unavailable)
-		if got := DefaultDir(); got != want {
-			t.Fatalf("fallback when LOCALAPPDATA = %q: got %q, want %q", unavailable, got, want)
+	check := func(want string) {
+		t.Helper()
+		if got, err := DefaultDir(); err != nil || got != want {
+			t.Fatalf("DefaultDir() = %q, %v; want %q", got, err, want)
 		}
+	}
+	newDir, oldDir := filepath.Join(profile, ".config", "qcat"), filepath.Join(local, "qcat")
+	check(newDir)
+	for _, dir := range []string{oldDir, newDir} {
+		if err := os.MkdirAll(filepath.Join(dir, "peers"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if dir == oldDir {
+			check(oldDir)
+		}
+	}
+	if _, err := DefaultDir(); err == nil || !strings.Contains(err.Error(), "--config") {
+		t.Fatalf("expected ambiguous default, got %v", err)
 	}
 	override := filepath.Join(local, "custom")
 	t.Setenv("QCAT_CONFIG_DIR", override)
-	if got := DefaultDir(); got != override {
-		t.Fatalf("explicit config directory = %q", got)
+	check(override)
+}
+
+func TestWindowsProfileFallback(t *testing.T) {
+	for env, id := range map[string]*windows.KNOWNFOLDERID{
+		"USERPROFILE":  windows.FOLDERID_Profile,
+		"LOCALAPPDATA": windows.FOLDERID_LocalAppData,
+	} {
+		want, err := windows.KnownFolderPath(id, windows.KF_FLAG_DEFAULT)
+		for _, unavailable := range []string{"", "relative"} {
+			t.Setenv(env, unavailable)
+			got, gotErr := profileFolder(env, id)
+			if err != nil || !filepath.IsAbs(want) {
+				if got != "" || gotErr == nil {
+					t.Fatalf("missing %s resolved to %q, %v", env, got, gotErr)
+				}
+			} else if gotErr != nil || got != want {
+				t.Fatalf("fallback when %s = %q: got %q, %v, want %q", env, unavailable, got, gotErr, want)
+			}
+		}
 	}
 }
 
