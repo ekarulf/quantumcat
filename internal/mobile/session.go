@@ -140,6 +140,7 @@ func (s *Session) Start() error {
 	s.wg.Go(func() {
 		transport.MaintainWithEvents(s.ctx, s.client, transport.Maintenance{
 			PathChanged: s.refresh, RenewNow: s.renew, Recovering: s.recovering.Store,
+			IsDirect: s.client.IsDirect,
 			RecheckDirect: func() bool {
 				if !s.client.RecheckDirect() {
 					return false

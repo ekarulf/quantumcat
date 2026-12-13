@@ -31,6 +31,18 @@ func (c *Client) RefreshNetwork() error {
 	return nil
 }
 
+// IsDirect reads the route to the paired server without sending any packets.
+func (c *Client) IsDirect() bool {
+	c.startMu.Lock()
+	defer c.startMu.Unlock()
+	return !c.closed && c.started && c.lb != nil && c.lb.isDirect()
+}
+
+func (b *locoBackend) isDirect() bool {
+	p := b.Status().Peer[b.serverPub]
+	return p != nil && p.CurAddr != ""
+}
+
 // RecheckDirect gives an established client another opportunity to leave
 // a relay after roaming. Return true while another attempt is appropriate.
 // ReSTUN may have found exactly the same endpoints, which suppresses the
@@ -43,7 +55,7 @@ func (c *Client) RecheckDirect() bool {
 		return false
 	}
 	lb := c.lb
-	if p := lb.Status().Peer[lb.serverPub]; p != nil && p.CurAddr != "" {
+	if lb.isDirect() {
 		return false
 	}
 	// Send our candidates and probe the peer's known candidates right

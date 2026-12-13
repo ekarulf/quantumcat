@@ -43,13 +43,13 @@ func TestRecheckDirectPreservesTCP(t *testing.T) {
 	}
 	defer s.Close()
 	c := &Client{Server: s.TailcatAddr(), Logf: mkLogger(t, "client")}
-	if c.RecheckDirect() {
-		t.Fatal("unstarted client scheduled a retry")
+	if c.IsDirect() || c.RecheckDirect() {
+		t.Fatal("unstarted client reported a direct path or scheduled a retry")
 	}
 	defer func() {
 		c.Close()
-		if c.RecheckDirect() {
-			t.Error("closed client scheduled a retry")
+		if c.IsDirect() || c.RecheckDirect() {
+			t.Error("closed client reported a direct path or scheduled a retry")
 		}
 	}()
 	PingForTest(t, s, c)
@@ -88,6 +88,9 @@ func TestRecheckDirectPreservesTCP(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if got := c.IsDirect(); got != direct {
+			t.Fatalf("IsDirect = %t, want %t", got, direct)
 		}
 	}
 	waitPath(true)

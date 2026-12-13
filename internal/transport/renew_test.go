@@ -480,83 +480,82 @@ func TestDirectRediscoveryAfterHealthyRelayProbe(t *testing.T) {
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
 		path := make(chan struct{}, 1)
+		renew := make(chan struct{}, 1)
 		var direct atomic.Bool
-		attempts := make(chan time.Duration, 32)
-		var rebinds, probes, renewals int
+		var attempts []time.Duration
+		var rebinds, directProbes, renewals int
+		var needsProbe bool
 		start := time.Now()
 		go func() {
 			ticks := time.NewTicker(5 * time.Second)
 			defer ticks.Stop()
 			watch(ctx, func(context.Context) error { renewals++; return nil },
-				func(context.Context) error { probes++; return nil },
-				func() error { rebinds++; return nil },
+				func(context.Context) error {
+					needsProbe = false
+					if direct.Load() {
+						directProbes++
+					}
+					return nil
+				},
+				func() error { rebinds++; needsProbe = true; return nil },
 				time.Hour, time.Second, ticks.C, time.Now, Maintenance{
 					PathChanged: path,
+					RenewNow:    renew,
+					IsDirect:    direct.Load,
 					RecheckDirect: func() bool {
-						if rebinds > probes {
+						if needsProbe {
 							t.Error("discovery before post-handoff probe")
 						}
 						if direct.Load() {
 							return false
 						}
-						attempts <- time.Since(start)
+						attempts = append(attempts, time.Since(start))
 						return true
 					},
 				})
 		}()
 
-		// Run the real select loop in virtual time, including the 5s
-		// maintenance ticks and 30s encrypted health probes.
-		wantCheck := func() {
+		// Check every attempt, including any early retries caused by the
+		// 5s maintenance ticks, 30s health probes or a lease renewal.
+		checkThrough := func(seconds int, want ...int) {
 			t.Helper()
+			time.Sleep(time.Duration(seconds)*time.Second - time.Since(start))
 			synctest.Wait()
-			now := time.Since(start)
-			select {
-			case got := <-attempts:
-				if got != now {
-					t.Fatalf("checked at %v, want %v", got, now)
-				}
-			default:
-				t.Fatalf("missing check at %v", now)
+			if len(attempts) != len(want) {
+				t.Fatalf("through %ds: attempts %v, want seconds %v", seconds, attempts, want)
 			}
+			for i, sec := range want {
+				if attempts[i] != time.Duration(sec)*time.Second {
+					t.Fatalf("through %ds: attempts %v, want seconds %v", seconds, attempts, want)
+				}
+			}
+			attempts = nil
 		}
-		// Start on a verified relay. Roam while the next check is pending.
-		wantCheck()
-		time.Sleep(time.Second)
-		wantCheck()
-		path <- struct{}{}
-		wantCheck()
-		for _, seconds := range []int{1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 512, 512} {
-			time.Sleep(time.Duration(seconds) * time.Second)
-			wantCheck()
-		}
-		// A new handoff cancels the pending 512s timer. Finding a direct
-		// route on the next check must stop the restarted series too.
-		path <- struct{}{}
-		wantCheck()
+
+		// A continuous relay doubles up to 128s, then holds that delay.
+		checkThrough(210, 0, 1, 3, 7, 15, 31, 63, 127)
+		renew <- struct{}{}
+		checkThrough(512, 255, 383, 511)
+
+		// No OS event. Two healthy direct probes must cancel the pending
+		// retry at 639s. The next probe catches the silent return to DERP.
 		direct.Store(true)
-		time.Sleep(520 * time.Second)
-		path <- struct{}{}
-		time.Sleep(10 * time.Second)
-		synctest.Wait()
-		if len(attempts) != 0 {
-			t.Fatalf("unexpected check at %v after going direct", <-attempts)
+		checkThrough(572)
+		if directProbes != 2 {
+			t.Fatalf("got %d healthy direct probes, want 2", directProbes)
 		}
-		// Lose direct connectivity without an OS path change. The next
-		// successful 30s health probe should notice the fallback and
-		// restart the series at one second.
 		direct.Store(false)
-		select {
-		case <-attempts:
-		case <-time.After(36 * time.Second):
-			t.Fatal("missed silent fallback to relay")
-		}
-		time.Sleep(time.Second)
-		wantCheck()
+		checkThrough(730, 600, 601, 603, 607, 615, 631, 663, 727)
+
+		// Roaming while backed off starts a fresh series immediately.
+		path <- struct{}{}
+		checkThrough(733, 730, 731, 733)
+		direct.Store(true)
+		checkThrough(900)
 		stop()
 		synctest.Wait()
-		if rebinds != 3 || renewals != 0 || probes < 80 {
-			t.Fatalf("rebinds=%d renewals=%d probes=%d", rebinds, renewals, probes)
+		if rebinds != 1 || renewals != 1 {
+			t.Fatalf("rebinds=%d renewals=%d", rebinds, renewals)
 		}
 	})
 }

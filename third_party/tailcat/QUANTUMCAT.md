@@ -60,5 +60,6 @@ changes even when STUN returns an unchanged candidate list. It sends TSMP
 and explicit disco probes without another rebind. Only the dedicated iOS
 packet extension enables netns interface binding, using the physical route
 supplied by NWPathMonitor. The mobile caller backs off from one second
-to 512 seconds between retries while relayed. Keep the direct → DERP → direct
-stream test when updating magicsock.
+to 128 seconds between retries while relayed. Client.IsDirect lets health
+checks cancel a pending retry without sending extra discovery packets.
+Keep the direct → DERP → direct stream test when updating magicsock.

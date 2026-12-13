@@ -7,6 +7,8 @@ import (
 	"github.com/tailscale/tailcat"
 )
 
+const maxDirectRetryDelay = 128 * time.Second
+
 // Maintain refreshes the authenticated lease without closing application flows.
 // Failed attempts leave traffic state intact and retry while the caller lives.
 func Maintain(ctx context.Context, c *tailcat.Client, report func(error)) {
@@ -19,8 +21,10 @@ type Maintenance struct {
 	PathChanged <-chan struct{}
 	RenewNow    <-chan struct{}
 	Recovering  func(bool)
-	// Set only for an initially verified connection. Return true while
-	// the peer is still relayed and another attempt is useful.
+	// Set both for an initially verified connection. IsDirect only reads
+	// the route. RecheckDirect tries discovery if still relayed and
+	// returns true when another attempt is useful.
+	IsDirect      func() bool
 	RecheckDirect func() bool
 	Renewed       func(time.Time)
 	Failed        func(error)
@@ -70,7 +74,7 @@ func watch(ctx context.Context, renew, probe func(context.Context) error, refres
 			directTimer.Reset(delay)
 		}
 		retryDirect = directTimer.C
-		delay = min(2*delay, 512*time.Second)
+		delay = min(2*delay, maxDirectRetryDelay)
 	}
 	setRecovering := func(value bool) {
 		if recovering == value {
@@ -82,7 +86,18 @@ func watch(ctx context.Context, renew, probe func(context.Context) error, refres
 		}
 		if value {
 			stopDirect()
-		} else {
+		}
+	}
+	verified := func() {
+		setRecovering(false)
+		if ctx.Err() != nil || events.RecheckDirect == nil {
+			return
+		}
+		// The route can change in either direction without an OS event.
+		// Only an observed direct path cancels a pending relay retry.
+		if events.IsDirect != nil && events.IsDirect() {
+			stopDirect()
+		} else if retryDirect == nil {
 			recheck()
 		}
 	}
@@ -95,7 +110,7 @@ func watch(ctx context.Context, renew, probe func(context.Context) error, refres
 		return probe(probeCtx)
 	}
 	// A verified session can start on a relay even without a handoff.
-	recheck()
+	verified()
 	for {
 		var pathChanged, requested bool
 		select {
@@ -134,7 +149,7 @@ func watch(ctx context.Context, renew, probe func(context.Context) error, refres
 			if err == nil {
 				err = check()
 				if err == nil {
-					setRecovering(false)
+					verified()
 					nextProbe = now().Round(0).Add(30 * time.Second)
 				} else {
 					// Keep the failed health status through reauthentication.
@@ -146,11 +161,8 @@ func watch(ctx context.Context, renew, probe func(context.Context) error, refres
 			if check() != nil {
 				setRecovering(true)
 				nextRenew = current
-			} else if retryDirect == nil && events.RecheckDirect != nil {
-				// Direct can fall back to DERP without another OS event.
-				// Inspect the route after a successful health check. This
-				// sends nothing if still direct and preserves any backoff.
-				recheck()
+			} else {
+				verified()
 			}
 			nextProbe = now().Round(0).Add(30 * time.Second)
 		}
@@ -169,7 +181,7 @@ func watch(ctx context.Context, renew, probe func(context.Context) error, refres
 		}
 		// A successful relay handshake alone does not prove data can flow.
 		// Mobile clients only publish a renewal after checking the data path.
-		if err == nil && (recovering || events.Renewed != nil) {
+		if err == nil && (recovering || events.Renewed != nil || events.RecheckDirect != nil) {
 			err = check()
 		}
 		if ctx.Err() != nil {
@@ -183,7 +195,7 @@ func watch(ctx context.Context, renew, probe func(context.Context) error, refres
 			}
 			nextRenew = last.Add(retry)
 		} else {
-			setRecovering(false)
+			verified()
 			if events.Renewed != nil {
 				events.Renewed(last)
 			}
