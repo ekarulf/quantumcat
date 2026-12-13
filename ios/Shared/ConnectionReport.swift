@@ -8,6 +8,19 @@ struct ConnectionReport: Codable {
     let usingEnclave: Bool
     #if DEBUG
     var directAttempts: Int64?
+    var outboundTCPSYNs: Int?
+    // Resolver counts cover the entire tunnel, even with multiple peers.
+    var resolver: ResolverCounts?
+
+    struct ResolverCounts: Codable {
+        var packets = 0
+        var rejected = 0
+        var aQueries = 0
+        var aaaaQueries = 0
+        var otherQueries = 0
+        var aaaaAnswers = 0
+        var writeFailures = 0
+    }
     #endif
 
     var available: Bool {

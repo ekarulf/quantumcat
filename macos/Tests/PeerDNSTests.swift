@@ -59,9 +59,10 @@ struct PeerDNSTests {
         var lookups: [String] = []
         // Exercise nonzero Data.startIndex as well as both checksum parities.
         let packet = Data([0] + input).dropFirst()
-        let reply = PeerDNS.response(to: packet, local: local, resolver: resolver) {
-            lookups.append($0)
-            return $0 == name.lowercased() ? peer : nil
+        let reply = PeerDNS.response(to: packet, local: local, resolver: resolver) { queryName, queryType in
+            precondition(queryType == Int(type))
+            lookups.append(queryName)
+            return queryName == name.lowercased() ? peer : nil
         }
         precondition(lookups == [host.lowercased()], "host=\(host) got=\(lookups)")
         let bytes = Array(reply!)
@@ -84,7 +85,7 @@ struct PeerDNSTests {
     }
 
     static func reject(_ bytes: [UInt8], line: UInt = #line) {
-        let reply = PeerDNS.response(to: Data(bytes), local: local, resolver: resolver) { _ in
+        let reply = PeerDNS.response(to: Data(bytes), local: local, resolver: resolver) { _, _ in
             preconditionFailure("Invalid query triggered a lookup at line \(line)")
         }
         precondition(reply == nil, "Invalid query answered at line \(line)")
@@ -95,7 +96,7 @@ struct PeerDNSTests {
     static func checkZeroChecksum() {
         var request = query()
         func reply() -> [UInt8] {
-            Array(PeerDNS.response(to: Data(seal(request)), local: local, resolver: resolver) { _ in peer }!)
+            Array(PeerDNS.response(to: Data(seal(request)), local: local, resolver: resolver) { _, _ in peer }!)
         }
         request[48] = 0
         request[49] = 0

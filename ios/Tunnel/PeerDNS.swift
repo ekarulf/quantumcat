@@ -9,7 +9,7 @@ enum PeerDNS {
     private static let question = dns + 12
 
     static func response(to packet: Data, local: IPv6Address, resolver: IPv6Address,
-                         lookup: (String) -> IPv6Address?) -> Data? {
+                         lookup: (String, Int) -> IPv6Address?) -> Data? {
         guard (question...1280).contains(packet.count),
               packet.dropFirst(24).prefix(16) == resolver.rawValue,
               packet.dropFirst(8).prefix(16) == local.rawValue else { return nil }
@@ -68,7 +68,7 @@ enum PeerDNS {
             return nil
         }
 
-        let address = lookup(labels.joined(separator: ".").lowercased())
+        let address = lookup(labels.joined(separator: ".").lowercased(), type)
         let answer = type == 28 ? address : nil
         var reply: [UInt8] = [0x60, 0, 0, 0, 0, 0, 17, 64]
         reply += resolver.rawValue

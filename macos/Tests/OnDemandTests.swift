@@ -105,8 +105,8 @@ struct OnDemandTests {
         precondition(settings.dnsSettings?.servers == ["fd7a:7163:6175::53"])
         precondition(ip.includedRoutes?.map(\.destinationAddress) == [office.address, "fd7a:7163:6175::53"])
         precondition(ip.includedRoutes?.allSatisfy { $0.destinationNetworkPrefixLength == 128 } == true)
-        func query(_ name: String) -> Data {
-            var packet = PeerDNSTests.query(name)
+        func query(_ name: String, type: UInt8 = 28) -> Data {
+            var packet = PeerDNSTests.query(name, type: type)
             packet.replaceSubrange(8..<24, with: IPv6Address(source)!.rawValue)
             packet.replaceSubrange(24..<40, with: TunnelDNS.resolver.rawValue)
             return Data(PeerDNSTests.seal(packet))
@@ -154,6 +154,19 @@ struct OnDemandTests {
         }
         let failed = dns.drain(ready: first, installed: first, starting: [])
         precondition(failed.count == 64 && failed.allSatisfy { $0[51] == 3 })
+        #if DEBUG
+        // Retrying a queued request must not count as another incoming datagram.
+        precondition(dns.counts.packets == 106 && dns.counts.aaaaQueries == 106)
+        precondition(dns.counts.aaaaAnswers == 2 && dns.counts.rejected == 36)
+        for type: UInt8 in [1, 65] {
+            _ = dns.reply(to: query(mini.hostname, type: type), ready: both, installed: both, starting: [])
+        }
+        _ = dns.reply(to: request.dropLast(), ready: both, installed: both, starting: [])
+        precondition(dns.counts.packets == 109 && dns.counts.rejected == 37)
+        precondition(dns.counts.aQueries == 1 && dns.counts.otherQueries == 1)
+        precondition(dns.counts.aaaaAnswers == 2 && dns.counts.writeFailures == 0)
+        print("Passed debug DNS counters, queued requests and malformed packets.")
+        #endif
         print("Passed split DNS, exact names, pending and failed peers, route installation and queue bounds.")
     }
 }

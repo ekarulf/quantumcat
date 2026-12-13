@@ -1,7 +1,7 @@
 import Network
 import XCTest
 
-// This runner has no packet-tunnel entitlement. A hostname lookup can
+// This runner has no packet-tunnel entitlement. Connecting by name can
 // trigger On Demand just as it would from another app.
 final class LiveTunnelTests: XCTestCase {
     func testOnDemandSSH() throws {
@@ -73,6 +73,12 @@ final class LiveTunnelTests: XCTestCase {
         let host = hostname.map { NWEndpoint.Host.name($0, nil) } ?? .ipv6(address)
         let connection = NWConnection(host: host, port: proxy ? 1 : 22, using: .tcp)
         let queue = DispatchQueue(label: "qcat.live-test")
+        connection.stateUpdateHandler = { state in
+            print("QuantumCat TCP state \(state)")
+        }
+        connection.pathUpdateHandler = { path in
+            print("QuantumCat TCP path \(path.status), IPv6 \(path.supportsIPv6), DNS \(path.supportsDNS)")
+        }
         connection.start(queue: queue)
         defer { connection.cancel() }
 

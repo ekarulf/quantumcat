@@ -10,7 +10,7 @@ if [[ ! -f macos/Build/libqcat.a ]]; then
 fi
 build=$(mktemp -d "${TMPDIR:-/tmp}/qcat-mac.XXXXXXXX")
 trap 'rm -rf "$build"' EXIT
-xcrun --sdk macosx swiftc -swift-version 5 -target arm64-apple-macosx26.0 \
+xcrun --sdk macosx swiftc -D DEBUG -swift-version 5 -target arm64-apple-macosx26.0 \
     -module-cache-path "$build/Modules" -import-objc-header ios/Bridge/QCat.h \
     ios/Shared/*.swift ios/Tunnel/PeerDNS.swift ios/Tunnel/TunnelDNS.swift macos/Tests/*.swift \
     -L macos/Build -lqcat -lresolv -framework Security -framework CoreFoundation \

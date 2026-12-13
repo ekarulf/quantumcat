@@ -276,7 +276,11 @@ xcrun devicectl list devices
 For an optional **On Demand check**, start disconnected with VPN On Demand
 enabled. Use the copied hostname and corresponding IPv6 address. The script
 runs the hostname test first, verifies the resolved endpoint and checks the
-SSH banner before running the usual checks.
+SSH greeting before running the usual checks. The runner prints TCP state and
+path changes. If the VPN starts but the first connection times out, run
+the same command again while connected. This tests a fresh connection
+over the existing tunnel. Success on retry alone does not establish that
+the original connection survived startup.
 
 ```sh
 QCAT_TEST_HOSTNAME=mini.qcat.internal ./ios/Tests/run-device.sh "$DEVICE_UDID" "$SERVER_IPV6"
@@ -295,10 +299,12 @@ For a **short locked-device check**, launch the Debug app with
 schedules one additional renewal 60 seconds after the first healthy status
 reply. Wait at least 75 seconds, unlock, then check **Tunnel details**. Its
 renewal time should fall inside the locked interval. The optional
-`--usb-report` flag writes only network type, path, key mode, cumulative direct
-discovery attempts and last verified renewal to the app's protected
-`Documents/tunnel-report.json` while the app
-is active. Neither flag is available in Release. This accelerated test does
+`--usb-report` flag writes network type, path, key mode, direct discovery
+attempts, last verified renewal and outbound TCP SYN counts per server to
+the app's protected `Documents/tunnel-report.json` while the app is active.
+Each report includes the same tunnel-wide DNS counts for queries, answers,
+rejections and write failures. The report omits hostnames, IP addresses,
+peer IDs and packet contents. Neither flag is available in Release. This accelerated test does
 not exercise the full one-hour lease.
 
 ### Optional USB pairing for a Debug build

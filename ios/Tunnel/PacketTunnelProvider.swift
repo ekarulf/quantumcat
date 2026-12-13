@@ -19,6 +19,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var rebind: DispatchWorkItem?
     #if DEBUG
     private var renewalScheduled = false
+    private var outboundTCPSYNs: [String: Int] = [:]
     #endif
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
@@ -141,7 +142,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func flushDNS() {
         guard let replies = dns?.drain(ready: ready, installed: installed, starting: starting),
               !replies.isEmpty else { return }
-        packetFlow.writePacketObjects(replies.map { NEPacket(data: $0, protocolFamily: sa_family_t(AF_INET6)) })
+        writeDNS(replies)
+    }
+
+    private func writeDNS(_ replies: [Data]) {
+        let packets = replies.map { NEPacket(data: $0, protocolFamily: sa_family_t(AF_INET6)) }
+        if !packetFlow.writePacketObjects(packets) {
+            #if DEBUG
+            dns?.counts.writeFailures += 1
+            #endif
+        }
     }
 
     private func readFromSystem(_ group: PacketGroup) {
@@ -154,12 +164,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     guard let session = group.destination(for: data) else {
                         if let reply = self.dns?.reply(to: data, ready: self.ready, installed: self.installed,
                                                        starting: self.starting) {
-                            self.packetFlow.writePacketObjects([NEPacket(data: reply, protocolFamily: sa_family_t(AF_INET6))])
+                            self.writeDNS([reply])
                         }
                         continue
                     }
                     guard self.ready.contains(session.peerID), self.installed.contains(session.peerID) else { continue }
                     data.withUnsafeBytes { bytes in
+                        #if DEBUG
+                        // Plain IPv6/TCP only. Count SYN (including retries), excluding SYN+ACK.
+                        if bytes.count >= 60, bytes[6] == 6, bytes[53] & 0x12 == 0x02 {
+                            self.outboundTCPSYNs[session.peerID, default: 0] += 1
+                        }
+                        #endif
                         qc_send(session.handle, bytes.bindMemory(to: UInt8.self).baseAddress, Int32(bytes.count))
                     }
                 }
@@ -323,6 +339,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 )
                 #if DEBUG
                 report.directAttempts = qc_direct_attempts(session.handle)
+                report.outboundTCPSYNs = outboundTCPSYNs[session.peerID, default: 0]
+                report.resolver = dns?.counts
                 #endif
                 reports[session.peerID] = report
             }
@@ -333,6 +351,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func shutdown() {
         #if DEBUG
         renewalScheduled = false
+        outboundTCPSYNs.removeAll()
         #endif
         rebind?.cancel()
         rebind = nil

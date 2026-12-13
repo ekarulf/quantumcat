@@ -10,6 +10,9 @@ final class TunnelDNS {
     private let policy: OnDemand
     private var bindings: [String: (id: String, address: IPv6Address)] = [:]
     private var pending: [Data] = []
+    #if DEBUG
+    var counts = ConnectionReport.ResolverCounts()
+    #endif
 
     init(policy: OnDemand, local: String, sessions: [(id: String, name: String, address: String)]) throws {
         guard let source = IPv6Address(local), source != Self.resolver else {
@@ -42,14 +45,35 @@ final class TunnelDNS {
     // A different peer may have completed startup first. Hold the initial
     // lookup until this peer's route is installed or its bounded start fails.
     // Drop excess requests rather than buffering arbitrary amounts of traffic.
-    func reply(to data: Data, ready: Set<String>, installed: Set<String>, starting: Set<String>) -> Data? {
+    func reply(to data: Data, ready: Set<String>, installed: Set<String>, starting: Set<String>,
+               retry: Bool = false) -> Data? {
         var wait = false
-        let answer = PeerDNS.response(to: data, local: local, resolver: Self.resolver) { name in
+        let answer = PeerDNS.response(to: data, local: local, resolver: Self.resolver) { name, type in
+            #if DEBUG
+            if !retry {
+                switch type {
+                case 1: self.counts.aQueries += 1
+                case 28: self.counts.aaaaQueries += 1
+                default: self.counts.otherQueries += 1
+                }
+            }
+            #endif
             guard let peer = self.bindings[name] else { return nil }
-            if ready.contains(peer.id), installed.contains(peer.id) { return peer.address }
+            if ready.contains(peer.id), installed.contains(peer.id) {
+                #if DEBUG
+                if type == 28 { self.counts.aaaaAnswers += 1 }
+                #endif
+                return peer.address
+            }
             wait = starting.contains(peer.id) || ready.contains(peer.id)
             return nil
         }
+        #if DEBUG
+        if !retry, data.dropFirst(24).prefix(16) == Self.resolver.rawValue {
+            counts.packets += 1
+            if answer == nil || (wait && pending.count >= 64) { counts.rejected += 1 }
+        }
+        #endif
         if !wait { return answer }
         if pending.count < 64 { pending.append(data) }
         return nil
@@ -58,6 +82,6 @@ final class TunnelDNS {
     func drain(ready: Set<String>, installed: Set<String>, starting: Set<String>) -> [Data] {
         let requests = pending
         pending = []
-        return requests.compactMap { reply(to: $0, ready: ready, installed: installed, starting: starting) }
+        return requests.compactMap { reply(to: $0, ready: ready, installed: installed, starting: starting, retry: true) }
     }
 }
