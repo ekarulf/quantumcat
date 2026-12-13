@@ -2,18 +2,30 @@ import Foundation
 import NetworkExtension
 
 extension Peer {
-    var hostname: String { OnDemand.hostname(for: name) }
+    var hostname: String { OnDemand.hostname(for: name, suffixFor: needsHostnameSuffix ? peerID : nil) }
 }
 
 // The pinned peer name is ASCII and begins with an alphanumeric character.
 // Preserve ordinary labels, fold case, and keep the result within DNS limits.
-// Resolve no collisions implicitly. A name must never move to a different
-// server merely because the selection or the order of the pins changed.
 struct OnDemand {
-    static func hostname(for name: String) -> String {
+    static func hostname(for name: String, suffixFor id: String? = nil) -> String {
         let parts = name.lowercased().split { $0 == "_" || $0 == "-" }
-        let label = parts.joined(separator: "-").prefix(63)
-        return (label.last == "-" ? String(label.dropLast()) : String(label)) + ".qcat.internal"
+        // A double hyphen cannot occur in a normalized unsuffixed label.
+        let suffix = id.map { "-id--" + $0.suffix(12).lowercased() } ?? ""
+        let label = parts.joined(separator: "-").prefix(63 - suffix.count)
+        return (label.last == "-" ? String(label.dropLast()) : String(label)) + suffix + ".qcat.internal"
+    }
+
+    // Older iOS versions allowed matching names. Assign against the entire
+    // pairing list, before filtering by selection. Remember the suffix even
+    // after the original server is removed so existing bookmarks keep working.
+    static func distinguish(_ servers: [Peer], suffixed: Set<String>) -> [Peer] {
+        var used = Set<String>()
+        return servers.map { server in
+            var peer = server
+            peer.needsHostnameSuffix = suffixed.contains(server.peerID) || !used.insert(hostname(for: peer.name)).inserted
+            return peer
+        }
     }
 
     let hosts: [String: String] // Peer ID to hostname.
@@ -45,6 +57,13 @@ struct OnDemand {
             throw QCatError("Open QuantumCat and save the selected servers again.")
         }
         self.hosts = hosts
+    }
+
+    // Profiles saved before iOS supported DNS are still usable from Settings.
+    // An invalid mapping must never silently become a legacy profile.
+    static func saved(configuration: [String: Any]?, selection: TunnelSelection) throws -> OnDemand? {
+        guard configuration?["peerHosts"] != nil else { return nil }
+        return try OnDemand(configuration: configuration, selection: selection)
     }
 
     func apply(to profile: NETunnelProviderManager, enabled: Bool) {

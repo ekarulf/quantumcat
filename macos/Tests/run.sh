@@ -12,7 +12,7 @@ build=$(mktemp -d "${TMPDIR:-/tmp}/qcat-mac.XXXXXXXX")
 trap 'rm -rf "$build"' EXIT
 xcrun --sdk macosx swiftc -swift-version 5 -target arm64-apple-macosx26.0 \
     -module-cache-path "$build/Modules" -import-objc-header ios/Bridge/QCat.h \
-    ios/Shared/*.swift macos/Shared/*.swift macos/Tunnel/*.swift macos/Tests/*.swift \
+    ios/Shared/*.swift ios/Tunnel/PeerDNS.swift ios/Tunnel/TunnelDNS.swift macos/Tests/*.swift \
     -L macos/Build -lqcat -lresolv -framework Security -framework CoreFoundation \
     -framework Foundation -framework NetworkExtension -framework SystemConfiguration \
     -o "$build/on-demand-tests"

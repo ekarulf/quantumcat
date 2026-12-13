@@ -11,9 +11,7 @@ final class TunnelController: ObservableObject {
     @Published private(set) var status: NEVPNStatus = .disconnected
     @Published private(set) var reports: [String: ConnectionReport] = [:]
     @Published private(set) var configuredIDs: [String] = []
-    #if os(macOS)
     @Published private(set) var onDemandEnabled = false
-    #endif
     @Published private(set) var busy = false
     @Published var errorMessage: String?
 
@@ -27,6 +25,11 @@ final class TunnelController: ObservableObject {
     private var providerID: String { Bundle.main.bundleIdentifier! + ".PacketTunnel" }
 
     var idle: Bool { status.idle }
+    var hasLegacyRoutes: Bool {
+        guard !idle, let config = manager?.protocolConfiguration as? NETunnelProviderProtocol else { return false }
+        return config.providerConfiguration?["peerHosts"] == nil
+    }
+
     var statusLabel: String {
         switch status {
         case .connecting: "Connecting"
@@ -38,6 +41,7 @@ final class TunnelController: ObservableObject {
     }
 
     func label(for id: String) -> String {
+        if idle && onDemandEnabled && configuredIDs.contains(id) { return "On Demand" }
         guard !idle, configuredIDs.contains(id) else { return "Disconnected" }
         guard status == .connected else { return statusLabel }
         guard let report = reports[id] else { return "Checking tunnel…" }
@@ -81,9 +85,7 @@ final class TunnelController: ObservableObject {
 
     private func adopt(_ profile: NETunnelProviderManager?) {
         manager = profile
-        #if os(macOS)
         onDemandEnabled = profile?.isEnabled == true && profile?.isOnDemandEnabled == true
-        #endif
         configuredIDs = profile.flatMap { selection($0)?.peers } ?? []
         readStatus()
     }
@@ -109,15 +111,13 @@ final class TunnelController: ObservableObject {
         let config = NETunnelProviderProtocol()
         config.providerBundleIdentifier = providerID
         config.serverAddress = first.address
-        var metadata: [String: Any] = ["peerIDs": servers.map(\.peerID), "identityID": local.peerID]
-        #if os(macOS)
         let policy = try OnDemand(servers: servers)
-        metadata["peerHosts"] = policy.hosts
+        config.providerConfiguration = [
+            "peerIDs": servers.map(\.peerID), "identityID": local.peerID, "peerHosts": policy.hosts
+        ]
         let previouslyEnabled = profile.isEnabled && profile.isOnDemandEnabled
-        policy.apply(to: profile, enabled: onDemand ?? previouslyEnabled)
-        #endif
-        config.providerConfiguration = metadata
         profile.protocolConfiguration = config
+        policy.apply(to: profile, enabled: onDemand ?? previouslyEnabled)
         profile.localizedDescription = servers.count == 1
             ? "QuantumCat · \(first.name)" : "QuantumCat · \(servers.count) servers"
         // Editing a disabled profile must not displace another VPN.
@@ -126,9 +126,8 @@ final class TunnelController: ObservableObject {
         try await profile.loadFromPreferences()
     }
 
-    #if os(macOS)
     // Save rules without dialing. A later DNS lookup starts the extension
-    // through macOS even if the app has quit. Turning the feature off must
+    // through the system even if the app has quit. Turning the feature off must
     // work even if a selected peer can no longer be loaded.
     @discardableResult
     func setOnDemand(_ enabled: Bool, servers: [Peer], selected: Set<String>, local: Peer) async -> Bool {
@@ -167,7 +166,6 @@ final class TunnelController: ObservableObject {
             return false
         }
     }
-    #endif
 
     func connect(servers: [Peer], selected: Set<String>, local: Peer) async {
         guard idle, !busy else { return }
@@ -180,14 +178,12 @@ final class TunnelController: ObservableObject {
             adopt(profile)
             guard idle else { return }
             var needsUpdate = Set(configuredIDs) != selected || !profile.isEnabled
-            #if os(macOS)
             let saved = (profile.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
             let policy = try OnDemand(servers: chosen)
             if saved?["peerHosts"] as? [String: String] != policy.hosts { needsUpdate = true }
             if needsUpdate && onDemandEnabled {
                 throw QCatError("Turn off On Demand before changing the selected servers.")
             }
-            #endif
             if needsUpdate {
                 try await save(profile, servers: chosen, local: local, enable: true)
                 adopt(profile)

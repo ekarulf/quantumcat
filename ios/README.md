@@ -3,7 +3,8 @@
 The SwiftUI app connects to several servers at once through one split-tunnel
 VPN. Each server has a distinct private IPv6 address. Other apps can use a
 published TCP or UDP port, or SOCKS5 on TCP port 1 of that address. QuantumCat
-can stay in the background.
+can stay in the background. With [VPN On Demand](#vpn-on-demand) enabled,
+using a paired hostname can start the VPN from another app.
 
 This prototype targets iOS 26+ on arm64. The protocol is experimental. Use
 test services and keep SSH host verification or application TLS enabled.
@@ -71,9 +72,9 @@ for development installs, select the device in Xcode and run the scheme.
    the **entire** server ID with `qcat identity show` on the server over an
    independent channel. Confirm the pairing and tap **Connect**. iOS asks
    permission to add the VPN configuration. This can affect another active VPN.
-5. Tap the server name, then tap its IPv6 address to copy it. Enter that
-   address and the published port in your client app. The server controls
-   which ports and targets are available.
+5. Tap the server name, then tap **Server hostname** or **Server IPv6 address**
+   to copy it. Enter the copied host and the published port in your client app.
+   The server controls which ports and targets are available.
 
 | Client | Settings for the example |
 | --- | --- |
@@ -82,21 +83,48 @@ for development installs, select the device in Xcode and run the scheme.
 | UDP app | Publish a UDP service, for example with `--udp 1053=127.0.0.1:53` for a test DNS server. Use the copied host and UDP port 1053. |
 | SOCKS5 client | Use the copied IPv6 host, port 1, no proxy credentials, and proxy-side DNS. TCP CONNECT works for exact `--tcp` destinations and `--allow-target` entries. |
 
+## VPN On Demand
+
+On Demand starts off. With the VPN disconnected, check the servers to use
+and turn on **VPN On Demand**. Review the names and tap **Enable**. If iOS
+asks to add the VPN configuration, approve it to continue. This can affect
+another VPN. Saving the rules does not initiate a manual connection.
+
+For example, select the server `mini` and copy **Server hostname**. Enter
+`mini.qcat.internal` and port 22 in an SSH client that uses system DNS.
+A matching lookup can start the tunnel for **all checked servers**. Using
+an IP address, a cached answer or an app's own resolver can bypass the
+trigger. Changing networks alone does not start the tunnel.
+
+- iOS [matches whole domain labels by suffix](https://developer.apple.com/documentation/networkextension/neevaluateconnectionrule).
+  A subdomain can also wake the VPN. The tunnel responds with an IPv6 address
+  only for an exact name after that peer authenticates and its route is ready.
+- Names are lowercase, with hyphens and underscores normalized. If two saved
+  names would match, the app adds an identity suffix to distinguish them.
+  Copy the displayed name. The suffix stays with that pairing when you
+  uncheck or remove the other server.
+- **Disconnect** stops the current tunnel. A background lookup can start
+  it again. To prevent this, turn off **VPN On Demand** before disconnecting.
+  Do both before changing the selection or removing a pairing.
+- Existing pairings remain valid. A profile saved by an older build can
+  still connect by IPv6 from Settings. Connect once from QuantumCat or enable
+  On Demand to save hostnames. Manual connections can use these names too.
+
 ## Connect to several servers
 
 1. Open **Add server**. Share the same public phone identity with the new
    server and authorize it there. Import or paste that server's descriptor
    and verify its full ID separately. Existing pairings remain available.
-2. While disconnected, check the servers to use together and tap **Connect**.
-   A server added while connected joins on the next connection. Starting the
-   VPN from iOS Settings uses the selection last saved to the VPN profile.
+2. With On Demand off and the VPN disconnected, check the servers to use
+   together and tap **Connect**. Starting the VPN from Settings uses the
+   selection last saved to the VPN profile. Pairing a new server while On
+   Demand is enabled leaves the active selection unchanged.
 3. Tap a name to see its details. This leaves the checkmarks unchanged.
    Tap the address to copy it or expand **SOCKS5 proxy** or **Pairing details**.
    Two SSH servers can both use port 22 because their addresses differ.
    Short IDs distinguish matching names. Verify the full ID when pairing.
 
-**Disconnect** stops the whole VPN. To change the active set, disconnect,
-change the checkmarks and reconnect. A missing pairing or failed handshake
+**Disconnect** stops the whole VPN. A missing pairing or failed handshake
 leaves that server unavailable while other verified servers can connect. If
 no selected pairing works, the tunnel does not start. Reconnect to retry
 failed servers. A normal disconnect in Settings does not trigger an alert.
@@ -105,7 +133,7 @@ If a saved pairing is damaged, disconnect and confirm **Remove invalid
 server file**. Once the remaining pairings load, QuantumCat updates its
 inactive profiles for this device. Verify the server again to restore access.
 
-While disconnected, open **Pairing details** and tap **Remove this server**
+With On Demand off and the VPN disconnected, open **Pairing details** and tap **Remove this server**
 to remove its pairing and update the saved VPN configuration. The phone
 identity and other pairings remain. To revoke access, run
 `qcat peer remove phone` on that server, using the correct alias.
@@ -123,8 +151,10 @@ identity and other pairings remain. To revoke access, run
   There is no automatic downgrade on a Keychain or hardware error. Use a
   separate bundle ID for file tests and pair the hardware identity separately.
 - The extension authenticates each pinned peer and checks an encrypted probe
-  before installing that server's IPv6 `/128` route. It leaves default routes
-  and system DNS alone. The phone has one local interface address. The bridge
+  before installing that server's IPv6 `/128` route. The provider adds one
+  more `/128` for the private DNS responder. [Split DNS](https://developer.apple.com/documentation/networkextension/nednssettings/matchdomains)
+  covers the selected hostnames. Default routes, search domains and other
+  DNS lookups are unchanged. The phone has one local interface address. The bridge
   looks up the exact destination, translates the local address to the chosen
   session's wire address and adjusts checksums in both directions. Each session
   has independent keys, renewal, discovery, queues and UDP flow state. Duplicate
@@ -170,6 +200,8 @@ go test -race ./...
 go vet ./...
 ./ios/Tests/run-bridge.sh
 ./ios/Tests/run-bridge.sh --enclave  # supported Mac with macOS 26+
+./macos/build-bridge.sh
+./macos/Tests/run.sh                # shared rules, name migration and DNS packets
 ```
 
 The macOS tests exercise two servers with local relays and fresh identities.
@@ -183,7 +215,8 @@ On a fresh Debug simulator run `IdentityTests` for enrollment. Separately,
 run `ServerTests` on another fresh installation with two distinct public
 descriptor JSON strings in the test environment variables `QCAT_TEST_PEER_1`
 and `QCAT_TEST_PEER_2`. This UI test checks verification, saved selections
-and each server’s IPv6 address and SOCKS5 host. It never starts a VPN.
+and each server’s hostname, IPv6 address and SOCKS5 host. It cancels the
+On Demand confirmation and never starts a VPN.
 
 On a signed phone verify simultaneous connections to two real peers,
 same-port traffic and one unreachable server. Each active peer uses a separate
@@ -216,6 +249,15 @@ Only the separate XCTest runner is installed and removed.
 ```sh
 xcrun devicectl list devices
 ./ios/Tests/run-device.sh "$DEVICE_UDID" "$SERVER_IPV6"
+```
+
+For an optional **On Demand check**, start disconnected with VPN On Demand
+enabled. Use the copied hostname and corresponding IPv6 address. The script
+runs the hostname test first, verifies the resolved endpoint and checks the
+SSH banner before running the usual checks.
+
+```sh
+QCAT_TEST_HOSTNAME=mini.qcat.internal ./ios/Tests/run-device.sh "$DEVICE_UDID" "$SERVER_IPV6"
 ```
 
 For a **UDP echo check**, also set `QCAT_TEST_UDP_PORT` and

@@ -9,15 +9,7 @@
 /* Begin PBXBuildFile section */
 		B00000000000000000000001 /* PacketTunnel.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = F00000000000000000000002 /* PacketTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		B00000000000000000000004 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000009 /* PrivacyInfo.xcprivacy */; };
-		B10000000000000000000001 /* ConnectionReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000001 /* ConnectionReport.swift */; };
-		B20000000000000000000001 /* ConnectionReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000001 /* ConnectionReport.swift */; };
-		B10000000000000000000002 /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000002 /* DeviceIdentity.swift */; };
-		B20000000000000000000002 /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000002 /* DeviceIdentity.swift */; };
-		B10000000000000000000003 /* Pairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000003 /* Pairing.swift */; };
-		B20000000000000000000003 /* Pairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000003 /* Pairing.swift */; };
 		B10000000000000000000004 /* TunnelController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000004 /* TunnelController.swift */; };
-		B20000000000000000000005 /* PacketSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000005 /* PacketSession.swift */; };
-		B20000000000000000000006 /* PacketTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000006 /* PacketTunnelProvider.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -50,12 +42,7 @@
 		F00000000000000000000005 /* QuantumCat.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = QuantumCat.xcconfig; sourceTree = "<group>"; };
 		F00000000000000000000006 /* QuantumCat.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = QuantumCat.entitlements; sourceTree = "<group>"; };
 		F00000000000000000000007 /* App-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "App-Info.plist"; sourceTree = "<group>"; };
-		F10000000000000000000001 /* ConnectionReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ConnectionReport.swift"; path = "Shared/ConnectionReport.swift"; sourceTree = "<group>"; };
-		F10000000000000000000002 /* DeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeviceIdentity.swift"; path = "Shared/DeviceIdentity.swift"; sourceTree = "<group>"; };
-		F10000000000000000000003 /* Pairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Pairing.swift"; path = "Shared/Pairing.swift"; sourceTree = "<group>"; };
 		F10000000000000000000004 /* TunnelController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TunnelController.swift"; path = "App/TunnelController.swift"; sourceTree = "<group>"; };
-		F10000000000000000000005 /* PacketSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PacketSession.swift"; path = "Tunnel/PacketSession.swift"; sourceTree = "<group>"; };
-		F10000000000000000000006 /* PacketTunnelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PacketTunnelProvider.swift"; path = "Tunnel/PacketTunnelProvider.swift"; sourceTree = "<group>"; };
 		F10000000000000000000007 /* QCat.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = "QCat.h"; path = "Bridge/QCat.h"; sourceTree = "<group>"; };
 		F10000000000000000000008 /* PacketTunnel-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "PacketTunnel-Info.plist"; path = "Config/PacketTunnel-Info.plist"; sourceTree = "<group>"; };
 		F10000000000000000000009 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = "PrivacyInfo.xcprivacy"; path = "Config/PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
@@ -64,8 +51,8 @@
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		AB0000000000000000000001 /* App */ = {isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
-		AB0000000000000000000002 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; };
-		AB0000000000000000000003 /* Tunnel */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Tunnel; sourceTree = "<group>"; };
+		AB0000000000000000000002 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; path = ../ios/Shared; sourceTree = "<group>"; };
+		AB0000000000000000000003 /* Tunnel */ = {isa = PBXFileSystemSynchronizedRootGroup; path = ../ios/Tunnel; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -119,12 +106,7 @@
 		AA0000000000000000000003 /* Common sources */ = {
 			isa = PBXGroup;
 			children = (
-				F10000000000000000000001 /* ConnectionReport.swift */,
-				F10000000000000000000002 /* DeviceIdentity.swift */,
-				F10000000000000000000003 /* Pairing.swift */,
 				F10000000000000000000004 /* TunnelController.swift */,
-				F10000000000000000000005 /* PacketSession.swift */,
-				F10000000000000000000006 /* PacketTunnelProvider.swift */,
 				F10000000000000000000007 /* QCat.h */,
 				F10000000000000000000008 /* PacketTunnel-Info.plist */,
 				F10000000000000000000009 /* PrivacyInfo.xcprivacy */,
@@ -234,9 +216,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B10000000000000000000001 /* ConnectionReport.swift in Sources */,
-				B10000000000000000000002 /* DeviceIdentity.swift in Sources */,
-				B10000000000000000000003 /* Pairing.swift in Sources */,
 				B10000000000000000000004 /* TunnelController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -245,11 +224,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B20000000000000000000001 /* ConnectionReport.swift in Sources */,
-				B20000000000000000000002 /* DeviceIdentity.swift in Sources */,
-				B20000000000000000000003 /* Pairing.swift in Sources */,
-				B20000000000000000000005 /* PacketSession.swift in Sources */,
-				B20000000000000000000006 /* PacketTunnelProvider.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -31,14 +31,14 @@ final class ServerTests: XCTestCase {
         }
 
         // SwiftUI may expose both a switch row and its nested switch.
-        func tapSwitch(_ identifier: String) {
+        func switchControl(_ identifier: String) -> XCUIElement {
             let row = app.switches[identifier].firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 8), "Missing \(identifier)")
             let control = row.switches.firstMatch
-            (control.exists ? control : row).tap()
+            return control.exists ? control : row
         }
 
-        tapSwitch("identity.testFile")
+        switchControl("identity.testFile").tap()
         XCTAssertTrue(create.wait(for: \.label, toEqual: "Create test identity", timeout: 3))
         create.tap()
         XCTAssertTrue(app.buttons["identity.peerID"].waitForExistence(timeout: 10))
@@ -50,7 +50,7 @@ final class ServerTests: XCTestCase {
             let pair = app.buttons["server.pair"]
             XCTAssertTrue(pair.waitForExistence(timeout: 10))
             XCTAssertFalse(pair.isEnabled, "Pairing must require a fresh verification.")
-            tapSwitch("server.verified")
+            switchControl("server.verified").tap()
             XCTAssertTrue(pair.wait(for: \.isEnabled, toEqual: true, timeout: 3))
             pair.tap()
             let selected = app.buttons["server.select.\(id)"]
@@ -66,6 +66,14 @@ final class ServerTests: XCTestCase {
                 if towardTop { app.swipeDown() } else { app.swipeUp() }
             }
             XCTAssertTrue(element.isHittable, "Could not reveal \(element)")
+        }
+
+        func hostname() throws -> String {
+            let name = app.buttons["server.hostname"]
+            reveal(name)
+            let value = try XCTUnwrap(name.value as? String)
+            XCTAssertTrue(value.hasSuffix(".qcat.internal"))
+            return value
         }
 
         func checkAddressAndProxy() throws -> String {
@@ -93,6 +101,19 @@ final class ServerTests: XCTestCase {
         }
 
         pair(first, id: firstID)
+        let firstHost = try hostname()
+        reveal(app.switches["tunnel.onDemand"].firstMatch, towardTop: true)
+        let onDemand = switchControl("tunnel.onDemand")
+        XCTAssertEqual(onDemand.value as? String, "0")
+        onDemand.tap()
+        let consent = app.alerts["Enable VPN On Demand?"]
+        XCTAssertTrue(consent.waitForExistence(timeout: 5))
+        XCTAssertTrue(consent.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", firstHost)).firstMatch.exists)
+        consent.buttons["Cancel"].tap()
+        XCTAssertTrue(consent.waitForNonExistence(timeout: 3))
+        let off = NSPredicate(format: "value == '0'")
+        let restored = XCTNSPredicateExpectation(predicate: off, object: onDemand)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 3), .completed)
         let firstAddress = try checkAddressAndProxy()
         let address = app.buttons["server.address"]
         address.tap()
@@ -100,6 +121,8 @@ final class ServerTests: XCTestCase {
         pair(second, id: secondID)
         XCTAssertTrue(app.buttons["server.include.\(firstID)"].isSelected)
         XCTAssertFalse(app.buttons["server.select.\(firstID)"].isSelected)
+        let secondHost = try hostname()
+        XCTAssertNotEqual(secondHost, firstHost)
         let secondAddress = try checkAddressAndProxy()
         XCTAssertNotEqual(firstAddress, secondAddress)
         try select(firstID, expectedAddress: firstAddress)
@@ -120,7 +143,9 @@ final class ServerTests: XCTestCase {
         XCTAssertTrue(secondCheck.isSelected)
         secondCheck.tap()
         XCTAssertFalse(app.buttons["tunnel.connect"].isEnabled)
+        XCTAssertFalse(onDemand.isEnabled)
         firstCheck.tap()
+        XCTAssertTrue(onDemand.isEnabled)
         XCTAssertTrue(app.buttons["tunnel.connect"].isEnabled)
         app.terminate()
         app.launchEnvironment["QCAT_SIMULATOR_PEER"] = nil
@@ -129,6 +154,7 @@ final class ServerTests: XCTestCase {
         XCTAssertTrue(firstCheck.isSelected)
         XCTAssertFalse(secondCheck.isSelected)
         XCTAssertTrue(app.buttons["server.select.\(secondID)"].isSelected)
+        XCTAssertEqual(try hostname(), secondHost)
         XCTAssertEqual(try checkAddressAndProxy(), secondAddress)
         reveal(secondCheck, towardTop: true)
         secondCheck.tap()

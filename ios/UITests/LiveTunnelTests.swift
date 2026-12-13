@@ -1,20 +1,31 @@
 import Network
 import XCTest
 
-// This runner has no packet-tunnel entitlement. Like an independent app,
-// it can only reach the server through a route already installed by iOS.
+// This runner has no packet-tunnel entitlement. A hostname lookup can
+// trigger On Demand just as it would from another app.
 final class LiveTunnelTests: XCTestCase {
+    func testOnDemandSSH() throws {
+        guard let hostname = ProcessInfo.processInfo.environment["QCAT_TEST_HOSTNAME"], !hostname.isEmpty else {
+            throw XCTSkip("Set QCAT_TEST_HOSTNAME to the selected server’s QuantumCat hostname.")
+        }
+        guard hostname.wholeMatch(of: #/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.qcat\.internal/#) != nil else {
+            XCTFail("Expected a hostname copied from QuantumCat, such as mini.qcat.internal.")
+            return
+        }
+        try checkSSH(proxy: false, hostname: hostname)
+    }
+
     func testPublishedSSH() throws { try checkSSH(proxy: false) }
     func testSOCKS5SSH() throws { try checkSSH(proxy: true) }
 
     private func serverAddress() throws -> IPv6Address {
         guard let host = ProcessInfo.processInfo.environment["QCAT_TEST_SERVER"], !host.isEmpty else {
-            throw XCTSkip("Set QCAT_TEST_SERVER to a connected test server's IPv6 address.")
+            throw XCTSkip("Set QCAT_TEST_SERVER to the test server’s IPv6 address.")
         }
         let address = try XCTUnwrap(IPv6Address(host))
         let qcatPrefix = Data([0xfd, 0x7a, 0x71, 0x63, 0x61, 0x74])
-        return try XCTUnwrap(address.rawValue.starts(with: qcatPrefix) ? address : nil,
-                             "Expected a qcat tunnel address.")
+        return try XCTUnwrap(!host.contains("%") && address.rawValue.starts(with: qcatPrefix) ? address : nil,
+                             "Expected a qcat IPv6 tunnel address without brackets or a zone.")
     }
 
     func testPublishedUDP() throws {
@@ -55,9 +66,12 @@ final class LiveTunnelTests: XCTestCase {
         }
     }
 
-    private func checkSSH(proxy: Bool) throws {
+    private func checkSSH(proxy: Bool, hostname: String? = nil) throws {
         let address = try serverAddress()
-        let connection = NWConnection(host: .ipv6(address), port: proxy ? 1 : 22, using: .tcp)
+        // Resolve through iOS as part of the connection. Dialing the expected
+        // address first would bypass the very trigger this test exercises.
+        let host = hostname.map { NWEndpoint.Host.name($0, nil) } ?? .ipv6(address)
+        let connection = NWConnection(host: host, port: proxy ? 1 : 22, using: .tcp)
         let queue = DispatchQueue(label: "qcat.live-test")
         connection.start(queue: queue)
         defer { connection.cancel() }
@@ -75,7 +89,8 @@ final class LiveTunnelTests: XCTestCase {
                 if let error { XCTFail("Read failed: \(error)") }
                 XCTAssertEqual(data, Data(expected))
             }
-            guard XCTWaiter.wait(for: [done], timeout: 10) == .completed else {
+            // Leave time for the extension's 45-second startup window.
+            guard XCTWaiter.wait(for: [done], timeout: hostname == nil ? 10 : 60) == .completed else {
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(ETIMEDOUT))
             }
         }
@@ -89,5 +104,12 @@ final class LiveTunnelTests: XCTestCase {
         }
         // Stop before authentication. Do not record a banner or send credentials.
         try expectBytes(Array("SSH-".utf8))
+        if hostname != nil {
+            guard case .hostPort(.ipv6(let resolved), _)? = connection.currentPath?.remoteEndpoint else {
+                XCTFail("The hostname did not connect to an IPv6 endpoint.")
+                return
+            }
+            XCTAssertEqual(resolved.rawValue, address.rawValue, "Hostname connected to the wrong server address.")
+        }
     }
 }

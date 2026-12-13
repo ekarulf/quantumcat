@@ -6,6 +6,11 @@ struct Peer: Decodable, Identifiable {
     let peerID: String
     let address: String
     let descriptor: Data
+
+    // Local DNS naming is independent of the public descriptor.
+    var needsHostnameSuffix = false
+    private enum CodingKeys: String, CodingKey { case name, peerID, address, descriptor }
+
     var id: String { peerID }
     var displayName: String { "\(name) · \(peerID.suffix(8))" }
 }

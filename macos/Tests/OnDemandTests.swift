@@ -39,7 +39,20 @@ struct OnDemandTests {
         let configuration: [String: Any] = ["identityID": local, "peerIDs": servers.map(\.peerID),
                                              "peerHosts": policy.hosts]
         let selection = TunnelSelection(configuration: configuration)!
-        let decoded = try OnDemand(configuration: configuration, selection: selection)
+        // Legacy phone profiles launch from Settings without visiting the app.
+        for old in [["identityID": local, "peerID": mini.peerID] as [String: Any],
+                    ["identityID": local, "peerIDs": servers.map(\.peerID)]] {
+            let selected = TunnelSelection(configuration: old)!
+            let oldPolicy = try OnDemand.saved(configuration: old, selection: selected)
+            precondition(oldPolicy == nil)
+            var corrupted = old
+            corrupted["peerHosts"] = "broken"
+            do {
+                _ = try OnDemand.saved(configuration: corrupted, selection: selected)
+                preconditionFailure("Invalid host map accepted as a legacy profile")
+            } catch is QCatError {}
+        }
+        let decoded = try OnDemand.saved(configuration: configuration, selection: selection)!
         precondition(decoded.hosts == policy.hosts)
         for invalid in ["", "qcat.internal", ".qcat.internal", "a.b.qcat.internal", "*.qcat.internal",
                         "example.org", "xn_.qcat.internal", mini.hostname] {
@@ -72,6 +85,28 @@ struct OnDemandTests {
         let late: Set = [mini.peerID]
         let first: Set = [office.peerID]
         let both = first.union(late)
+        // iOS keeps same-name pairings. A suffix belongs to the peer, even
+        // when that peer is selected alone or the other pin is removed.
+        let named = OnDemand.distinguish([office, conflict], suffixed: [])
+        let alternate = named[1].hostname
+        precondition(named[0].hostname == office.hostname && alternate != office.hostname)
+        let remembered: Set = [conflict.peerID]
+        let reversed = OnDemand.distinguish([conflict, office], suffixed: remembered)
+        precondition(reversed.map(\.hostname) == [alternate, office.hostname])
+        precondition(OnDemand.distinguish([conflict], suffixed: remembered)[0].hostname == alternate)
+        let colliding = try OnDemand(servers: named)
+        let aliases = try TunnelDNS(policy: colliding, local: source, sessions: named.map { ($0.peerID, $0.name, $0.address) })
+        for peer in named {
+            let result = aliases.reply(to: query(peer.hostname), ready: both, installed: both, starting: [])
+            precondition(result?.suffix(16) == IPv6Address(peer.address)!.rawValue)
+        }
+        let forged = ["peerHosts": [office.peerID: office.hostname,
+                                    mini.peerID: OnDemand.hostname(for: conflict.name, suffixFor: office.peerID)]]
+        let wrongIdentity = try OnDemand(configuration: forged, selection: selection)
+        precondition((try? TunnelDNS(policy: wrongIdentity, local: source,
+                                     sessions: [(mini.peerID, conflict.name, mini.address)])) == nil)
+        print("Passed legacy iOS profiles, stable matching names and paired identity checks.")
+
         let request = query(mini.hostname)
         precondition(dns.reply(to: request, ready: first, installed: first, starting: late) == nil)
         precondition(dns.drain(ready: both, installed: first, starting: []).isEmpty)

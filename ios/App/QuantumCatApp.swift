@@ -53,11 +53,14 @@ private struct HomeView: View {
     @AppStorage("server.focus") private var focusID = ""
     @State private var adding = false
     private var server: Peer? { servers.first { $0.peerID == focusID } ?? servers.first }
-    private var selected: Set<String> { tunnel.idle ? included : Set(tunnel.configuredIDs) }
-    private var chosen: [Peer] { servers.filter { included.contains($0.peerID) } }
+    private var selectionLocked: Bool { !tunnel.idle || tunnel.onDemandEnabled }
+    private var selected: Set<String> { selectionLocked ? Set(tunnel.configuredIDs) : included }
+    private var chosen: [Peer] { servers.filter { selected.contains($0.peerID) } }
+    private var canStart: Bool { !chosen.isEmpty && chosen.count == selected.count }
     @State private var candidate: Candidate?
     @State private var picking = false
     @State private var approving = false
+    @State private var enablingOnDemand = false
     @State private var removing = false
     @State private var working = false
     @State private var loaded = false
@@ -78,6 +81,10 @@ private struct HomeView: View {
                             Button("Disconnect") { tunnel.disconnect() }
                                 .disabled(tunnel.busy || tunnel.status == .disconnecting)
                         }
+                        if let local, tunnel.onDemandEnabled {
+                            Button("Turn off VPN On Demand") { disableOnDemand(local) }
+                                .disabled(tunnel.busy)
+                        }
                         if rejectedPin != nil {
                             Button("Remove invalid server file", role: .destructive) { confirmingDiscard = true }
                                 .disabled(tunnel.busy || !tunnel.idle)
@@ -90,10 +97,19 @@ private struct HomeView: View {
                     serverDetails(server, local: local)
                         .id(server.peerID)
                 } else {
+                    if let local, selectionLocked {
+                        Section("Saved VPN") {
+                            if !tunnel.idle { Button("Disconnect") { tunnel.disconnect() } }
+                            if tunnel.onDemandEnabled {
+                                Button("Turn off VPN On Demand") { disableOnDemand(local) }
+                            }
+                        }
+                        .disabled(tunnel.busy)
+                    }
                     setup
                 }
                 Section("Privacy and testing") {
-                    Text("QuantumCat routes only the connected servers’ IPv6 addresses. Any app on this device can try their published services. Servers see destinations and a relay can see connection metadata.")
+                    Text("QuantumCat routes traffic to the connected servers and resolves their private hostnames. Other traffic uses your usual connection. Any app on this device can try their published services. Servers see destinations and a relay can see connection metadata.")
                     Text("This protocol is experimental. Use test services and keep sensitive traffic off this tunnel.")
                 }
                 .font(.footnote)
@@ -137,10 +153,9 @@ private struct HomeView: View {
                 VerificationView(server: pending.peer) {
                     do {
                         try Pairing.saveServer(pending.peer)
-                        servers.append(pending.peer)
-                        servers.sort { ($0.name, $0.peerID) < ($1.name, $1.peerID) }
+                        updateServers(servers + [pending.peer])
                         focusID = pending.peer.peerID
-                        included.insert(focusID)
+                        if !tunnel.onDemandEnabled { included.insert(focusID) }
                         adding = false
                     } catch {
                         tunnel.errorMessage = "Couldn’t save this server. \(error.localizedDescription)"
@@ -148,13 +163,25 @@ private struct HomeView: View {
                     candidate = nil
                 }
             }
-            .alert("Enable QuantumCat VPN?", isPresented: $approving) {
-                Button("Connect") {
-                    if let local { Task { await tunnel.connect(servers: servers, selected: included, local: local) } }
+            .alert(enablingOnDemand ? "Enable VPN On Demand?" : "Enable QuantumCat VPN?", isPresented: $approving) {
+                Button(enablingOnDemand ? "Enable" : "Connect") {
+                    guard let local, canStart else { return }
+                    let ids = selected
+                    let enable = enablingOnDemand
+                    Task {
+                        if enable {
+                            await tunnel.setOnDemand(true, servers: servers, selected: ids, local: local)
+                        } else {
+                            await tunnel.connect(servers: servers, selected: ids, local: local)
+                        }
+                    }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Connect to \(chosen.map(\.displayName).joined(separator: ", "))? Only the selected IPv6 addresses will use the tunnel. All apps can reach their published ports. Enabling this VPN may disconnect another VPN.")
+                let action = enablingOnDemand
+                    ? "A lookup for any of these names or their subdomains can connect all checked servers."
+                    : "Connect to the checked servers?"
+                Text("\(action)\n\n\(chosen.map(\.hostname).joined(separator: ", "))\n\nAll apps can reach their published ports. This may disconnect another VPN.")
             }
             .alert("Remove invalid server file?", isPresented: $confirmingDiscard, presenting: rejectedPin) { pin in
                 Button("Remove file", role: .destructive) {
@@ -298,7 +325,7 @@ private struct HomeView: View {
                     .accessibilityIdentifier("server.include.\(peer.peerID)")
                     .accessibilityLabel("Include \(peer.name) in VPN")
                     .accessibilityAddTraits(checked ? .isSelected : [])
-                    .disabled(!tunnel.idle || tunnel.busy)
+                    .disabled(selectionLocked || tunnel.busy)
                     Button {
                         focusID = peer.peerID
                     } label: {
@@ -323,13 +350,18 @@ private struct HomeView: View {
                     }
                     .accessibilityIdentifier("server.select.\(peer.peerID)")
                     .accessibilityAddTraits(focused ? .isSelected : [])
-                    .accessibilityHint("Show address, SOCKS5 settings and pairing details")
+                    .accessibilityHint("Show hostname, address, SOCKS5 settings and pairing details")
                 }
                 .buttonStyle(.plain)
                 .listRowBackground(focused ? Color.accentColor.opacity(0.09) : Color(uiColor: .secondarySystemGroupedBackground))
             }
             Button {
-                if tunnel.idle { approving = true } else { tunnel.disconnect() }
+                if tunnel.idle {
+                    enablingOnDemand = false
+                    approving = true
+                } else {
+                    tunnel.disconnect()
+                }
             } label: {
                 Label(tunnel.idle ? (chosen.count > 1 ? "Connect to \(chosen.count) servers" : "Connect")
                                   : "Disconnect", systemImage: "power")
@@ -341,7 +373,23 @@ private struct HomeView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .accessibilityIdentifier("tunnel.connect")
-            .disabled(tunnel.busy || tunnel.status == .disconnecting || (tunnel.idle && chosen.isEmpty))
+            .disabled(tunnel.busy || tunnel.status == .disconnecting || (tunnel.idle && !canStart))
+
+            Toggle(isOn: Binding(
+                get: { tunnel.onDemandEnabled },
+                set: { enabled in
+                    if enabled {
+                        enablingOnDemand = true
+                        approving = true
+                    } else {
+                        disableOnDemand(local)
+                    }
+                }
+            )) {
+                Label("VPN On Demand", systemImage: "bolt.horizontal.circle")
+            }
+            .accessibilityIdentifier("tunnel.onDemand")
+            .disabled(tunnel.busy || (!tunnel.onDemandEnabled && (!tunnel.idle || !canStart)))
 
             DisclosureGroup(isExpanded: $adding) {
                 Text("Authorize this device on the new server, then import its public .qpeer file.")
@@ -356,13 +404,36 @@ private struct HomeView: View {
         } header: {
             Text("Servers")
         } footer: {
-            Text(tunnel.idle ? "Tap a name for details. Connect saves the checked servers for use from iOS Settings." :
-                 "Tap a name for details. Disconnect to change which servers use the VPN.")
+            if tunnel.onDemandEnabled && !canStart {
+                Text("A saved server is missing. Turn off VPN On Demand to update the selection.")
+            } else if tunnel.onDemandEnabled {
+                Text("Looking up a checked hostname connects the selected servers. To change the selection, turn off VPN On Demand and disconnect.")
+            } else if tunnel.idle {
+                Text("Tap a server for its hostname. VPN On Demand connects when an app looks up a checked hostname.")
+            } else {
+                Text("Disconnect to change servers or enable VPN On Demand.")
+            }
+        }
+    }
+
+    private func disableOnDemand(_ local: Peer) {
+        let ids = selected
+        Task {
+            if await tunnel.setOnDemand(false, servers: servers, selected: ids, local: local), loaded {
+                included = ids.intersection(servers.map(\.peerID))
+            }
         }
     }
 
     private func serverDetails(_ server: Peer, local: Peer) -> some View {
         Section {
+            if tunnel.hasLegacyRoutes {
+                Text("This connection uses an older VPN profile. Reconnect from QuantumCat to use hostnames.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                CopyValue(title: "Server hostname", value: server.hostname)
+                    .accessibilityIdentifier("server.hostname")
+            }
             CopyValue(title: "Server IPv6 address", value: server.address)
                 .accessibilityIdentifier("server.address")
             DisclosureGroup("SOCKS5 proxy") {
@@ -395,11 +466,20 @@ private struct HomeView: View {
                 CopyValue(title: "Server ID", value: server.peerID)
                     .accessibilityIdentifier("server.peerID")
                 Button("Remove this server", role: .destructive) { removing = true }
-                    .disabled(!tunnel.idle || tunnel.busy)
+                    .disabled(selectionLocked || tunnel.busy)
             }
         } header: {
             Text(server.displayName)
         }
+    }
+
+    private func updateServers(_ pins: [Peer]) {
+        let key = "server.hostnameSuffixes"
+        let saved = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+        let named = OnDemand.distinguish(pins, suffixed: saved)
+        let assigned = Set(named.filter(\.needsHostnameSuffix).map(\.peerID))
+        if assigned != saved { UserDefaults.standard.set(assigned.sorted(), forKey: key) }
+        servers = named.sorted { ($0.name, $0.peerID) < ($1.name, $1.peerID) }
     }
 
     private func reload() async {
@@ -430,7 +510,7 @@ private struct HomeView: View {
                 local = nil
             }
             let pins = try await Task.detached { try Pairing.loadServers() }.value
-            servers = pins
+            updateServers(pins)
             let known = Set(pins.map(\.peerID))
             if let saved = UserDefaults.standard.stringArray(forKey: "server.included") {
                 included = known.intersection(saved)

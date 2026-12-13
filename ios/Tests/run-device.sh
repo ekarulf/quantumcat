@@ -1,5 +1,6 @@
 #!/bin/bash
-# Run independent client tests against a VPN that's already connected.
+# Set QCAT_TEST_HOSTNAME to exercise On Demand from a disconnected VPN.
+# Otherwise start with the VPN connected.
 # Only install the temporary XCTest runner. Replacing the app can stop its VPN.
 set -euo pipefail
 if [[ $# -ne 2 ]]; then
@@ -32,6 +33,7 @@ import ipaddress
 import os
 from pathlib import Path
 import plistlib
+import re
 import sys
 
 plan = Path(sys.argv[1])
@@ -50,6 +52,11 @@ tests["UITargetAppBundleIdentifier"] = sys.argv[3].removesuffix(".UITests.xctrun
 del tests["TestHostPath"], tests["UITargetAppPath"]
 env = tests["EnvironmentVariables"]
 env["QCAT_TEST_SERVER"] = str(host)
+hostname = os.getenv("QCAT_TEST_HOSTNAME")
+if hostname:
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.qcat\.internal", hostname):
+        sys.exit("Expected QCAT_TEST_HOSTNAME copied from QuantumCat, such as mini.qcat.internal")
+    env["QCAT_TEST_HOSTNAME"] = hostname
 port, token = os.getenv("QCAT_TEST_UDP_PORT"), os.getenv("QCAT_TEST_UDP_TOKEN")
 if bool(port) != bool(token):
     sys.exit("Set both QCAT_TEST_UDP_PORT and QCAT_TEST_UDP_TOKEN for UDP tests")
@@ -61,6 +68,13 @@ with plan.open("xb") as out:
 PY
 xcrun devicectl device install app --device "$device" "$runner"
 trap 'rm -f "$plan"; xcrun devicectl device uninstall app --device "$device" "$bundle"' EXIT
-xcodebuild test-without-building -xctestrun "$plan" -destination "$destination" \
-    -parallel-testing-enabled NO -only-testing:QuantumCatUITests/LiveTunnelTests \
-    -derivedDataPath "$derived"
+run_client_tests() {
+    xcodebuild test-without-building -xctestrun "$plan" -destination "$destination" \
+        -parallel-testing-enabled NO -derivedDataPath "$derived" "$@"
+}
+# Make the first network request by name, independent of XCTest ordering.
+suite=QuantumCatUITests/LiveTunnelTests
+if [[ -n "${QCAT_TEST_HOSTNAME:-}" ]]; then
+    run_client_tests "-only-testing:$suite/testOnDemandSSH"
+fi
+run_client_tests "-only-testing:$suite" "-skip-testing:$suite/testOnDemandSSH"

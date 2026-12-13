@@ -18,9 +18,10 @@ final class TunnelDNS {
         self.local = source
         self.policy = policy
         for session in sessions {
-            let name = OnDemand.hostname(for: session.name)
             guard let address = IPv6Address(session.address), address != Self.resolver,
-                  policy.hosts[session.id] == name else {
+                  let name = policy.hosts[session.id],
+                  name == OnDemand.hostname(for: session.name) ||
+                  name == OnDemand.hostname(for: session.name, suffixFor: session.id) else {
                 throw QCatError("A saved server name changed. Review the VPN selection in QuantumCat.")
             }
             bindings[name] = (session.id, address)
