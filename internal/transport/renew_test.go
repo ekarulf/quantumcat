@@ -62,6 +62,29 @@ func TestWatchRecoversAfterSleepAndFailedProbe(t *testing.T) {
 	}
 }
 
+func TestClosedMaintenanceInputsKeepScheduledRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		path, renew := make(chan struct{}), make(chan struct{})
+		close(path)
+		close(renew)
+		start := time.Now()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		watch(ctx, func(context.Context) error {
+			cancel()
+			return nil
+		}, nil, func() error {
+			t.Fatal("closed path input triggered a network refresh")
+			return nil
+		}, 5*time.Second, time.Second, ticker.C, time.Now, Maintenance{PathChanged: path, RenewNow: renew})
+		if elapsed := time.Since(start); elapsed != 5*time.Second {
+			t.Fatalf("scheduled renewal after %v, want 5s", elapsed)
+		}
+	})
+}
+
 func TestRenewalRetriesWithoutExiting(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -26,7 +26,8 @@ func Maintain(ctx context.Context, c maintenanceClient, report func(error)) {
 }
 
 // Maintenance serializes network changes, optional on-demand renewals and
-// scheduled lease refreshes on one worker. Callbacks must not block.
+// scheduled lease refreshes on one worker. Closing an event channel disables
+// that input. Cancel the context to stop the worker. Callbacks must not block.
 type Maintenance struct {
 	PathChanged <-chan struct{}
 	RenewNow    <-chan struct{}
@@ -129,9 +130,17 @@ func watch(ctx context.Context, renew, probe func(context.Context) error, refres
 		case <-retryDirect:
 			recheck()
 			continue
-		case <-events.PathChanged:
+		case _, ok := <-events.PathChanged:
+			if !ok {
+				events.PathChanged = nil
+				continue
+			}
 			pathChanged = true
-		case <-events.RenewNow:
+		case _, ok := <-events.RenewNow:
+			if !ok {
+				events.RenewNow = nil
+				continue
+			}
 			requested = true
 		case <-ticks:
 		}
