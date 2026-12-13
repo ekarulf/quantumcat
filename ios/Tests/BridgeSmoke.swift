@@ -173,12 +173,11 @@ struct BridgeSmoke {
             _ = try Pairing.loadServers()
             throw QCatError("Accepted another peer's descriptor under the wrong filename.")
         } catch let error as RejectedServerPin {
-            guard error.url == second, error.peerID == nil else {
-                throw QCatError("An untrusted peer ID could remove another server's preferences.")
+            guard error.url == second else {
+                throw QCatError("The rejection identified the wrong pairing file.")
             }
         }
-        // Keep a usable identity hint on a rejected descriptor, replace the
-        // exact file before confirmation, and then verify targeted recovery.
+        // Replace the damaged file before confirmation, then verify targeted recovery.
         b["Endpoint"] = "broken"
         let broken = try JSONSerialization.data(withJSONObject: b)
         try broken.write(to: second)
@@ -188,7 +187,7 @@ struct BridgeSmoke {
             throw QCatError("Loaded a damaged multi-server pairing.")
         } catch let error as RejectedServerPin { rejected = error }
         try collision.descriptor.write(to: second)
-        guard rejected.url == second, rejected.peerID == other.peerID,
+        guard rejected.url == second,
               (try? Pairing.discardRejectedServer(rejected)) == nil,
               (try? Pairing.removeServer(other)) == nil,
               try Data(contentsOf: second) == collision.descriptor else {

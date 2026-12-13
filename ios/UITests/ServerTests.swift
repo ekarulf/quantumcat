@@ -5,7 +5,7 @@ import XCTest
 // never starts a VPN or connects to a service.
 final class ServerTests: XCTestCase {
     @MainActor
-    func testTwoServerBookmarksAndKeyboard() throws {
+    func testTwoServerAddressesAndProxy() throws {
         #if DEBUG && targetEnvironment(simulator)
         let env = ProcessInfo.processInfo.environment
         guard let first = env["QCAT_TEST_PEER_1"], !first.isEmpty,
@@ -60,8 +60,6 @@ final class ServerTests: XCTestCase {
             XCTAssertTrue(app.buttons["tunnel.connect"].waitForExistence(timeout: 5))
         }
 
-        // The server list is above the service shortcut. Only scroll before
-        // opening the keyboard or after explicitly dismissing it.
         func reveal(_ element: XCUIElement, towardTop: Bool = false) {
             for _ in 0..<3 {
                 if element.waitForExistence(timeout: 1), element.isHittable { return }
@@ -70,54 +68,53 @@ final class ServerTests: XCTestCase {
             XCTAssertTrue(element.isHittable, "Could not reveal \(element)")
         }
 
-        let port = app.textFields["service.port"]
-        let picker = app.segmentedControls["service.kind"]
-        func expectPort(_ value: String) {
-            let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value),
-                                                  object: port)
-            XCTAssertEqual(XCTWaiter.wait(for: [match], timeout: 4), .completed,
-                           "Expected port \(value), found \(String(describing: port.value)).")
+        func checkAddressAndProxy() throws -> String {
+            let address = app.buttons["server.address"]
+            reveal(address)
+            let host = try XCTUnwrap(address.value as? String)
+            XCTAssertTrue(host.hasPrefix("fd7a:7163:6174:"))
+            XCTAssertFalse(app.textFields["service.port"].exists)
+            let disclosure = app.buttons["SOCKS5 proxy"]
+            reveal(disclosure)
+            let proxyHost = app.buttons["server.proxyHost"]
+            XCTAssertFalse(proxyHost.exists, "A new selection should start with SOCKS5 collapsed.")
+            disclosure.tap()
+            reveal(proxyHost)
+            XCTAssertEqual(proxyHost.value as? String, host)
+            return host
         }
 
-        func setCustomPort(_ value: String) {
-            reveal(port)
-            XCTAssertTrue(picker.buttons["SSH"].isSelected)
-            expectPort("22")
-            picker.buttons["TCP"].tap()
-            port.tap()
-            let done = app.buttons.matching(identifier: "service.done")
-            XCTAssertTrue(done.firstMatch.waitForExistence(timeout: 5),
-                          "Enable the simulator software keyboard to check its toolbar.")
-            XCTAssertEqual(done.count, 1)
-            port.typeText(value)
-            expectPort(value)
-            // A valid port adds a copy row. It must not add a toolbar button.
-            XCTAssertEqual(done.count, 1)
-            done.firstMatch.tap()
-            XCTAssertTrue(done.firstMatch.waitForNonExistence(timeout: 4))
-        }
-
-        func select(_ id: String, expectedPort: String) {
+        func select(_ id: String, expectedAddress: String) throws {
             let button = app.buttons["server.select.\(id)"]
             reveal(button, towardTop: true)
             button.tap()
             XCTAssertTrue(button.wait(for: \.isSelected, toEqual: true, timeout: 4))
-            reveal(port)
-            expectPort(expectedPort)
-            XCTAssertTrue(picker.buttons["TCP"].isSelected)
+            XCTAssertEqual(try checkAddressAndProxy(), expectedAddress)
         }
 
         pair(first, id: firstID)
-        setCustomPort("32101")
+        let firstAddress = try checkAddressAndProxy()
+        let address = app.buttons["server.address"]
+        address.tap()
+        XCTAssertTrue(address.wait(for: \.label, toEqual: "Copied", timeout: 3))
         pair(second, id: secondID)
         XCTAssertTrue(app.buttons["server.include.\(firstID)"].isSelected)
         XCTAssertFalse(app.buttons["server.select.\(firstID)"].isSelected)
-        setCustomPort("32102")
-        select(firstID, expectedPort: "32101")
-        select(secondID, expectedPort: "32102")
+        let secondAddress = try checkAddressAndProxy()
+        XCTAssertNotEqual(firstAddress, secondAddress)
+        try select(firstID, expectedAddress: firstAddress)
+        try select(secondID, expectedAddress: secondAddress)
+        let pairing = app.buttons["Pairing details"]
+        reveal(pairing)
+        pairing.tap()
+        let serverID = app.buttons["server.peerID"]
+        reveal(serverID)
+        XCTAssertEqual(serverID.value as? String, secondID)
         let firstCheck = app.buttons["server.include.\(firstID)"]
         let secondCheck = app.buttons["server.include.\(secondID)"]
         reveal(firstCheck, towardTop: true)
+        XCTAssertTrue(firstCheck.isSelected)
+        XCTAssertTrue(secondCheck.isSelected)
         firstCheck.tap()
         XCTAssertFalse(firstCheck.isSelected)
         XCTAssertTrue(secondCheck.isSelected)
@@ -132,7 +129,8 @@ final class ServerTests: XCTestCase {
         XCTAssertTrue(firstCheck.isSelected)
         XCTAssertFalse(secondCheck.isSelected)
         XCTAssertTrue(app.buttons["server.select.\(secondID)"].isSelected)
-        expectPort("32102")
+        XCTAssertEqual(try checkAddressAndProxy(), secondAddress)
+        reveal(secondCheck, towardTop: true)
         secondCheck.tap()
         XCTAssertTrue(app.buttons["tunnel.connect"].label.contains("2"))
         #else

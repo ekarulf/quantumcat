@@ -87,17 +87,8 @@ private struct HomeView: View {
                     ProgressView("Checking this device…")
                 } else if let local, let server {
                     serverList(local)
-                    connection(server)
-                    ServicesView(server: server, connected: tunnel.reports[server.peerID]?.available == true)
+                    serverDetails(server, local: local)
                         .id(server.peerID)
-                    Section("Pairing") {
-                        DisclosureGroup("Device and server IDs") {
-                            identityDetails(local)
-                            CopyValue(title: "Server ID", value: server.peerID)
-                        }
-                        Button("Remove this server", role: .destructive) { removing = true }
-                            .disabled(!tunnel.idle || tunnel.busy)
-                    }
                 } else {
                     setup
                 }
@@ -111,7 +102,6 @@ private struct HomeView: View {
             .onChange(of: included) { _, ids in
                 UserDefaults.standard.set(ids.sorted(), forKey: "server.included")
             }
-            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("QuantumCat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarVisibility(server == nil ? .hidden : .visible, for: .navigationBar)
@@ -173,7 +163,6 @@ private struct HomeView: View {
                         working = true
                         do {
                             try await Task.detached { try Pairing.discardRejectedServer(pin) }.value
-                            if let id = pin.peerID { ServicesView.clearBookmark(for: id) }
                             loaded = false
                         } catch {
                             tunnel.errorMessage = error.localizedDescription
@@ -192,14 +181,13 @@ private struct HomeView: View {
                         if let server, let local, await tunnel.remove(server: server, servers: servers, local: local) {
                             servers.removeAll { $0.peerID == server.peerID }
                             included.remove(server.peerID)
-                            ServicesView.clearBookmark(for: server.peerID)
                             focusID = servers.first?.peerID ?? ""
                         }
                     }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Remove \(server?.displayName ?? "this server") and its shortcut from this device? Your identity and other pairings stay in place. To revoke access, also remove this device on the server.")
+                Text("Remove \(server?.displayName ?? "this server") from this device? Your identity and other pairings stay in place. To revoke access, also remove this device on the server.")
             }
             .alert("QuantumCat", isPresented: Binding(
                 get: { candidate == nil && tunnel.errorMessage != nil },
@@ -289,7 +277,6 @@ private struct HomeView: View {
               systemImage: mode == .enclave ? "key.fill" : "exclamationmark.triangle")
         CopyValue(title: "This device’s ID", value: local.peerID)
             .accessibilityIdentifier("identity.peerID")
-            .accessibilityValue(local.peerID)
         ShareLink(item: PublicDescriptor(data: local.descriptor), preview: SharePreview("phone.qpeer")) {
             Label("Share public identity", systemImage: "square.and.arrow.up")
         }
@@ -336,7 +323,7 @@ private struct HomeView: View {
                     }
                     .accessibilityIdentifier("server.select.\(peer.peerID)")
                     .accessibilityAddTraits(focused ? .isSelected : [])
-                    .accessibilityHint("Show address, service shortcut and pairing")
+                    .accessibilityHint("Show address, SOCKS5 settings and pairing details")
                 }
                 .buttonStyle(.plain)
                 .listRowBackground(focused ? Color.accentColor.opacity(0.09) : Color(uiColor: .secondarySystemGroupedBackground))
@@ -369,15 +356,23 @@ private struct HomeView: View {
         } header: {
             Text("Servers")
         } footer: {
-            Text(tunnel.idle ? "Tap a name to see its ports. Connect here to apply your checks. iOS Settings uses the last saved selection." :
-                 "Tap a name to see its ports. Disconnect to change which servers use the VPN.")
+            Text(tunnel.idle ? "Tap a name for details. Connect saves the checked servers for use from iOS Settings." :
+                 "Tap a name for details. Disconnect to change which servers use the VPN.")
         }
     }
 
-    private func connection(_ server: Peer) -> some View {
+    private func serverDetails(_ server: Peer, local: Peer) -> some View {
         Section {
             CopyValue(title: "Server IPv6 address", value: server.address)
-                .id(server.peerID)
+                .accessibilityIdentifier("server.address")
+            DisclosureGroup("SOCKS5 proxy") {
+                CopyValue(title: "Proxy host", value: server.address)
+                    .accessibilityIdentifier("server.proxyHost")
+                LabeledContent("TCP port", value: "1")
+                LabeledContent("Authentication", value: "None")
+                Text("Choose SOCKS5 in your app and use proxy DNS for hostnames. The server accepts TCP CONNECT only for destinations it allows.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             if let report = tunnel.reports[server.peerID] {
                 if report.path == "Unavailable" {
                     Text("This server is unavailable. Check its pairing and reconnect to retry.")
@@ -394,6 +389,13 @@ private struct HomeView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+            }
+            DisclosureGroup("Pairing details") {
+                identityDetails(local)
+                CopyValue(title: "Server ID", value: server.peerID)
+                    .accessibilityIdentifier("server.peerID")
+                Button("Remove this server", role: .destructive) { removing = true }
+                    .disabled(!tunnel.idle || tunnel.busy)
             }
         } header: {
             Text(server.displayName)
@@ -425,10 +427,7 @@ private struct HomeView: View {
                 mode = identity.mode
                 local = try Pairing.descriptor(for: identity)
             }
-            let (pins, legacyID) = try await Task.detached {
-                (try Pairing.loadServers(), try Pairing.loadServer()?.peerID)
-            }.value
-            if let legacyID { ServicesView.migrateBookmark(to: legacyID) }
+            let pins = try await Task.detached { try Pairing.loadServers() }.value
             servers = pins
             let known = Set(pins.map(\.peerID))
             if let saved = UserDefaults.standard.stringArray(forKey: "server.included") {

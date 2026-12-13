@@ -25,7 +25,6 @@ private struct BridgeFailure: Decodable, LocalizedError {
 // File access, App Group and bridge communication errors stay retryable.
 struct RejectedServerPin: LocalizedError {
     let url: URL
-    let peerID: String?
     fileprivate let digest: SHA256.Digest
     fileprivate let reason: String
     var errorDescription: String? { reason }
@@ -123,11 +122,7 @@ enum Pairing {
             // Preserve the exact bytes shown for removal, including any legacy formatting.
             return Peer(name: peer.name, peerID: peer.peerID, address: peer.address, descriptor: data)
         } catch let failure as BridgeFailure {
-            // A damaged descriptor can still identify the affected preferences
-            // if its claimed ID matches this particular ID-derived filename.
-            let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let id = (fields?["PeerID"] as? String).flatMap { filename(for: $0) == url.lastPathComponent ? $0 : nil }
-            throw RejectedServerPin(url: url, peerID: id, digest: hash.finalize(), reason: failure.error)
+            throw RejectedServerPin(url: url, digest: hash.finalize(), reason: failure.error)
         }
     }
 

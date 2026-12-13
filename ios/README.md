@@ -71,13 +71,14 @@ for development installs, select the device in Xcode and run the scheme.
    the **entire** server ID with `qcat identity show` on the server over an
    independent channel. Confirm the pairing and tap **Connect**. iOS asks
    permission to add the VPN configuration. This can affect another active VPN.
-5. Copy the IPv6 address from the connection screen. Service shortcuts are
-   local bookmarks. The server controls which ports and targets actually work.
+5. Tap the server name, then tap its IPv6 address to copy it. Enter that
+   address and the published port in your client app. The server controls
+   which ports and targets are available.
 
 | Client | Settings for the example |
 | --- | --- |
 | SSH app | Use the copied IPv6 host and port 22. Verify the SSH host key separately. |
-| Safari | Use the HTTP shortcut on port 18080. IPv6 in a URL needs brackets, as in `http://[address]:18080/`. |
+| Safari | Open `http://[address]:18080/` with the copied IPv6 address between the brackets. |
 | UDP app | Publish a UDP service, for example with `--udp 1053=127.0.0.1:53` for a test DNS server. Use the copied host and UDP port 1053. |
 | SOCKS5 client | Use the copied IPv6 host, port 1, no proxy credentials, and proxy-side DNS. TCP CONNECT works for exact `--tcp` destinations and `--allow-target` entries. |
 
@@ -89,17 +90,18 @@ for development installs, select the device in Xcode and run the scheme.
 2. While disconnected, check the servers to use together and tap **Connect**.
    A server added while connected joins on the next connection. Starting the
    VPN from iOS Settings uses the selection last saved to the VPN profile.
-3. Tap a server name to view its status, IPv6 address and service shortcut.
-   Each shortcut remembers its own service and port. Two SSH servers can both
-   use port 22 because the destination addresses differ. The short IDs help
-   distinguish matching names. Always verify the full ID when pairing.
+3. Tap a name to see its details. This leaves the checkmarks unchanged.
+   Tap the address to copy it or expand **SOCKS5 proxy** or **Pairing details**.
+   Two SSH servers can both use port 22 because their addresses differ.
+   Short IDs distinguish matching names. Verify the full ID when pairing.
 
 **Disconnect** stops the whole VPN. To change the active set, disconnect,
 change the checkmarks and reconnect. A failed handshake shows **Unavailable**
 while other reachable servers keep working. Reconnect to retry failed servers.
-**Remove this server** removes only that pin and shortcut and updates or removes
-its saved VPN configuration. The phone identity remains. To revoke access,
-run `qcat peer remove phone` on that server, using the correct alias.
+While disconnected, open **Pairing details** and tap **Remove this server**
+to remove its pairing and update the saved VPN configuration. The phone
+identity and other pairings remain. To revoke access, run
+`qcat peer remove phone` on that server, using the correct alias.
 
 ## Keys and traffic
 
@@ -166,9 +168,8 @@ user's qcat identity, Keychain and VPN preferences alone.
 On a fresh Debug simulator run `IdentityTests` for enrollment. Separately,
 run `ServerTests` on another fresh installation with two distinct public
 descriptor JSON strings in the test environment variables `QCAT_TEST_PEER_1`
-and `QCAT_TEST_PEER_2`. Enable the software keyboard. This UI test exercises
-verification, saved selections, per-server ports and the single Done button.
-It never starts a VPN.
+and `QCAT_TEST_PEER_2`. This UI test checks verification, saved selections
+and each server’s IPv6 address and SOCKS5 host. It never starts a VPN.
 
 On a signed phone verify simultaneous connections to two real peers,
 same-port traffic and one unreachable server. Each active peer uses a separate
