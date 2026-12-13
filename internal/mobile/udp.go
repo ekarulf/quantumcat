@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/ekarulf/quantumcat/internal/proxy"
-	"github.com/tailscale/wireguard-go/tun"
 )
 
 const (
@@ -27,28 +26,26 @@ func (f *udpFlow) expired(now time.Time) bool {
 	return now.Before(f.last) || now.Sub(f.last) >= proxy.DefaultUDPIdleTimeout
 }
 
-func udpChecksum(p []byte) uint16 {
-	pseudo := tun.PseudoHeaderChecksum(udpProtocol, p[8:24], p[24:40], uint16(len(p)-40))
-	return tun.Checksum(p[40:], pseudo)
-}
-
 func validUDP(p []byte) bool {
 	return len(p) >= udpOffset &&
 		binary.BigEndian.Uint16(p[40:42]) != 0 && binary.BigEndian.Uint16(p[42:44]) != 0 &&
 		int(binary.BigEndian.Uint16(p[44:46])) == len(p)-40 &&
-		binary.BigEndian.Uint16(p[46:48]) != 0 && udpChecksum(p) == 0xffff
+		binary.BigEndian.Uint16(p[46:48]) != 0 && transportChecksum(p) == 0xffff
 }
 
-// Preserve the original addresses, ports, and IPv6 metadata. Rebuild both
-// lengths and the mandatory checksum because QUD1 changes the UDP payload.
-func withUDPPayload(p, payload []byte) []byte {
+// Preserve ports and IPv6 metadata. Rebuild the checksum once for both
+// the QUD1 payload change and any system-to-wire address translation.
+func withUDPPayload(p, payload []byte, src, dst [16]byte) []byte {
 	out := make([]byte, udpOffset+len(payload))
-	copy(out[:44], p[:44])
+	copy(out[:8], p[:8])
+	copy(out[8:24], src[:])
+	copy(out[24:40], dst[:])
+	copy(out[40:44], p[40:44])
 	copy(out[udpOffset:], payload)
 	size := uint16(len(out) - 40)
 	binary.BigEndian.PutUint16(out[4:6], size)
 	binary.BigEndian.PutUint16(out[44:46], size)
-	sum := ^udpChecksum(out)
+	sum := ^transportChecksum(out)
 	if sum == 0 {
 		sum = 0xffff
 	}
@@ -79,7 +76,7 @@ func (d *Device) sendUDP(p []byte, now time.Time) bool {
 	}
 	f.last = now
 	_, err := f.framer.Encode(payload, func(frame []byte) (int, error) {
-		d.toWG <- withUDPPayload(p, frame)
+		d.toWG <- withUDPPayload(p, frame, d.local, d.remote)
 		return len(frame), nil
 	})
 	return err == nil
@@ -102,5 +99,5 @@ func (d *Device) receiveUDP(p []byte, now time.Time) []byte {
 		return nil
 	}
 	f.last = now
-	return withUDPPayload(p, payload)
+	return withUDPPayload(p, payload, d.remote, d.system)
 }

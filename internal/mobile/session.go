@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -84,6 +85,25 @@ func New(identity provider.Identity, kem provider.NewKEM, path, peerID, identity
 		return psk, err
 	}
 	return s, nil
+}
+
+// SetSystemAddress lets several sessions share one local IPv6 address on
+// the system tunnel. LocalAddress remains this session's wire address.
+func (s *Session) SetSystemAddress(address string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started || s.ctx.Err() != nil {
+		return errors.New("cannot change the system address after start or close")
+	}
+	addr, err := netip.ParseAddr(address)
+	if err != nil || addr.Zone() != "" || !netip.MustParsePrefix("fd7a:7163:6174::/48").Contains(addr) ||
+		addr.As16() == s.Device.remote {
+		return errors.New("invalid or conflicting system tunnel address")
+	}
+	s.Device.mu.Lock()
+	defer s.Device.mu.Unlock()
+	s.Device.system = addr.As16()
+	return nil
 }
 
 func (s *Session) trusted() bool {

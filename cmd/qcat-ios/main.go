@@ -151,6 +151,18 @@ func qc_open(path, peer, local *C.char, p *C.uint8_t, n C.int32_t, token C.uintp
 	return encoded(map[string]any{"handle": uint64(id), "local": s.LocalAddress, "remote": s.RemoteAddress}, nil)
 }
 
+//export qc_set_system_address
+func qc_set_system_address(id C.uint64_t, address *C.char) *C.char {
+	s := lookup(id)
+	if s == nil || address == nil {
+		return C.CString("invalid packet session")
+	}
+	if err := s.SetSystemAddress(C.GoString(address)); err != nil {
+		return C.CString(err.Error())
+	}
+	return nil
+}
+
 //export qc_start
 func qc_start(id C.uint64_t) *C.char {
 	s := lookup(id)

@@ -1,9 +1,9 @@
 # QuantumCat for iPhone and iPad
 
-The SwiftUI app pairs one server and controls a split-tunnel VPN. After
-**Connect**, other apps can use the server’s private IPv6 address and a
-published TCP or UDP port. Apps that understand SOCKS5 can instead use port 1 on
-that address. QuantumCat can stay in the background.
+The SwiftUI app connects to several servers at once through one split-tunnel
+VPN. Each server has a distinct private IPv6 address. Other apps can use a
+published TCP or UDP port, or SOCKS5 on TCP port 1 of that address. QuantumCat
+can stay in the background.
 
 This prototype targets iOS 26+ on arm64. The protocol is experimental. Use
 test services and keep SSH host verification or application TLS enabled.
@@ -81,10 +81,25 @@ for development installs, select the device in Xcode and run the scheme.
 | UDP app | Publish a UDP service, for example with `--udp 1053=127.0.0.1:53` for a test DNS server. Use the copied host and UDP port 1053. |
 | SOCKS5 client | Use the copied IPv6 host, port 1, no proxy credentials, and proxy-side DNS. TCP CONNECT works for exact `--tcp` destinations and `--allow-target` entries. |
 
-**Disconnect** stops the VPN. **Remove pairing** also removes that pair’s
-profile and local server descriptor. It keeps the phone identity. To revoke
-the phone’s access, run `qcat peer remove phone` on the server, using the
-correct alias.
+## Connect to several servers
+
+1. Open **Add server**. Share the same public phone identity with the new
+   server and authorize it there. Import or paste that server's descriptor
+   and verify its full ID separately. Existing pairings remain available.
+2. While disconnected, check the servers to use together and tap **Connect**.
+   A server added while connected joins on the next connection. Starting the
+   VPN from iOS Settings uses the selection last saved to the VPN profile.
+3. Tap a server name to view its status, IPv6 address and service shortcut.
+   Each shortcut remembers its own service and port. Two SSH servers can both
+   use port 22 because the destination addresses differ. The short IDs help
+   distinguish matching names. Always verify the full ID when pairing.
+
+**Disconnect** stops the whole VPN. To change the active set, disconnect,
+change the checkmarks and reconnect. A failed handshake shows **Unavailable**
+while other reachable servers keep working. Reconnect to retry failed servers.
+**Remove this server** removes only that pin and shortcut and updates or removes
+its saved VPN configuration. The phone identity remains. To revoke access,
+run `qcat peer remove phone` on that server, using the correct alias.
 
 ## Keys and traffic
 
@@ -98,10 +113,14 @@ correct alias.
   protected until first unlock. Release omits file creation and loading.
   There is no automatic downgrade on a Keychain or hardware error. Use a
   separate bundle ID for file tests and pair the hardware identity separately.
-- The extension authenticates the pinned peer and checks an encrypted probe
-  before installing one IPv6 `/128` route. It leaves default routes and system
-  DNS alone. The bridge accepts plain IPv6 TCP and UDP between the two tunnel
-  addresses, with a 1280-byte MTU and bounded queues. The transport can use
+- The extension authenticates each pinned peer and checks an encrypted probe
+  before installing that server's IPv6 `/128` route. It leaves default routes
+  and system DNS alone. The phone has one local interface address. The bridge
+  looks up the exact destination, translates the local address to the chosen
+  session's wire address and adjusts checksums in both directions. Each session
+  has independent keys, renewal, discovery, queues and UDP flow state. Duplicate
+  identities and conflicting destination addresses are rejected. The bridge
+  accepts plain IPv6 TCP and UDP with a 1280-byte MTU. The transport can use
   direct UDP or a DERP relay. Relays can observe connection metadata.
 - Native UDP works with existing `qcat serve --udp` mappings. A datagram may
   carry **0–1,232 bytes**. The bridge wraps it in one or two QUD1 frames and
@@ -138,13 +157,23 @@ go vet ./...
 ./ios/Tests/run-bridge.sh --enclave  # supported Mac with macOS 26+
 ```
 
-The macOS tests exercise the Swift callbacks and Go archive using a local
-relay and fresh temporary identities. They check pin mismatch, TCP echoes
-over renewal, and disconnect on removal. They leave the user’s qcat identity,
-Keychain and VPN preferences alone. In Xcode, run **Test** in Debug on a fresh
-Simulator to check explicit file enrollment and persistence across relaunch.
+The macOS tests exercise two servers with local relays and fresh identities.
+They check legacy pins and VPN settings, TCP echoes over renewal, and isolation
+when a server is removed. The Go tests run two TCP streams and reuse one UDP
+socket across two servers on identical service ports. The tests leave the
+user's qcat identity, Keychain and VPN preferences alone.
 
-On a signed phone verify shared Keychain access from both processes, SSH
+On a fresh Debug simulator run `IdentityTests` for enrollment. Separately,
+run `ServerTests` on another fresh installation with two distinct public
+descriptor JSON strings in the test environment variables `QCAT_TEST_PEER_1`
+and `QCAT_TEST_PEER_2`. Enable the software keyboard. This UI test exercises
+verification, saved selections, per-server ports and the single Done button.
+It never starts a VPN.
+
+On a signed phone verify simultaneous connections to two real peers,
+same-port traffic and one unreachable server. Each active peer uses a separate
+Go transport, so measure extension memory as the peer count increases.
+Verify shared Keychain access from both processes, SSH
 from another app, an allowed and denied SOCKS target, normal internet access,
 and disconnect. Before relying on background operation, test Wi-Fi to cellular
 handoff, relay fallback, renewal while locked for longer than an hour, server

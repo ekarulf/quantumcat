@@ -17,6 +17,7 @@ char *qc_local(const uint8_t *publicKey, int32_t count);
 char *qc_server(const uint8_t *descriptor, int32_t count);
 char *qc_open(const char *path, const char *peerID, const char *identityID,
     const uint8_t *publicKey, int32_t count, uintptr_t context, QCKeyOperation keyOperation);
+char *qc_set_system_address(uint64_t handle, const char *address); // before start
 char *qc_start(uint64_t handle); // blocking, NULL on success
 char *qc_status(uint64_t handle);
 void qc_free(char *text);

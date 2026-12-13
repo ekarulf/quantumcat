@@ -7,6 +7,7 @@ struct Peer: Decodable, Identifiable {
     let address: String
     let descriptor: Data
     var id: String { peerID }
+    var displayName: String { "\(name) · \(peerID.suffix(8))" }
 }
 
 struct QCatError: LocalizedError {
@@ -23,6 +24,8 @@ private struct BridgeFailure: Decodable, LocalizedError {
 // Only an explicit descriptor rejection can authorize local recovery.
 // File access, App Group and bridge communication errors stay retryable.
 struct RejectedServerPin: LocalizedError {
+    let url: URL
+    let peerID: String?
     fileprivate let digest: SHA256.Digest
     fileprivate let reason: String
     var errorDescription: String? { reason }
@@ -42,6 +45,8 @@ func decodeQCat<T: Decodable>(_ response: UnsafeMutablePointer<CChar>?) throws -
 
 enum Pairing {
     private static let limit = 128 * 1024
+    // Only the app writes pins. Serialize the collision check with publication.
+    private static let writer = NSLock()
 
     static func directory() throws -> URL {
         #if os(macOS) && QCAT_BRIDGE_TEST && DEBUG
@@ -58,6 +63,22 @@ enum Pairing {
         try directory().appendingPathComponent("server.qpeer")
     }
 
+    private static func filename(for peerID: String) -> String {
+        // Profile metadata is untrusted. Never treat it as a path component.
+        let hash = SHA256.hash(data: Data(peerID.utf8))
+        return "server-" + hash.map { String(format: "%02x", $0) }.joined() + ".qpeer"
+    }
+
+    static func serverURL(for peerID: String) throws -> URL {
+        // Keep the legacy path stable for a running extension and old profiles.
+        do {
+            if try loadServer()?.peerID == peerID { return try serverURL() }
+        } catch is RejectedServerPin {
+            // A damaged legacy pin cannot claim another server's path.
+        }
+        return try directory().appendingPathComponent(filename(for: peerID))
+    }
+
     static func descriptor(for identity: DeviceIdentity) throws -> Peer {
         try identity.publicKey.withUnsafeBytes { bytes in
             try decodeQCat(qc_local(bytes.bindMemory(to: UInt8.self).baseAddress, Int32(bytes.count)))
@@ -72,7 +93,10 @@ enum Pairing {
     }
 
     static func loadServer() throws -> Peer? {
-        let url = try serverURL()
+        try loadPin(at: serverURL())
+    }
+
+    private static func loadPin(at url: URL) throws -> Peer? {
         let file: FileHandle
         do {
             let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -92,35 +116,84 @@ enum Pairing {
             if data.count <= limit { data.append(chunk.prefix(limit + 1 - data.count)) }
         }
         do {
-            return try parseServer(data)
+            let peer = try parseServer(data)
+            guard url.lastPathComponent == "server.qpeer" || url.lastPathComponent == filename(for: peer.peerID) else {
+                throw BridgeFailure(error: "The server identity does not match its saved pairing.")
+            }
+            // Preserve the exact bytes shown for removal, including any legacy formatting.
+            return Peer(name: peer.name, peerID: peer.peerID, address: peer.address, descriptor: data)
         } catch let failure as BridgeFailure {
-            throw RejectedServerPin(digest: hash.finalize(), reason: failure.error)
+            // A damaged descriptor can still identify the affected preferences
+            // if its claimed ID matches this particular ID-derived filename.
+            let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let id = (fields?["PeerID"] as? String).flatMap { filename(for: $0) == url.lastPathComponent ? $0 : nil }
+            throw RejectedServerPin(url: url, peerID: id, digest: hash.finalize(), reason: failure.error)
         }
+    }
+
+    private static func checkUnique(_ peers: [Peer]) throws {
+        var ids = Set<String>()
+        var addresses = Set<String>()
+        for peer in peers {
+            guard ids.insert(peer.peerID).inserted else {
+                throw QCatError("This server identity is already paired.")
+            }
+            guard addresses.insert(peer.address).inserted else {
+                throw QCatError("Another server already uses this tunnel address.")
+            }
+        }
+    }
+
+    static func loadServers() throws -> [Peer] {
+        let root = try directory()
+        var peers: [Peer] = []
+        if let legacy = try loadServer() { peers.append(legacy) }
+        for name in try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() {
+            guard name.wholeMatch(of: #/server-[0-9a-f]{64}\.qpeer/#) != nil else { continue }
+            if let peer = try loadPin(at: root.appendingPathComponent(name)) { peers.append(peer) }
+        }
+        try checkUnique(peers)
+        return peers.sorted { ($0.name, $0.peerID) < ($1.name, $1.peerID) }
     }
 
     static func discardRejectedServer(_ expected: RejectedServerPin) throws {
-        // The app is the only writer. Revalidate after the confirmation dialog.
-        do {
-            _ = try loadServer()
-        } catch let current as RejectedServerPin {
-            if current.digest == expected.digest {
-                try removeServer()
-                return
+        try writer.withLock {
+            do {
+                _ = try loadPin(at: expected.url)
+            } catch let current as RejectedServerPin {
+                if current.digest == expected.digest {
+                    try FileManager.default.removeItem(at: expected.url)
+                    return
+                }
             }
+            throw QCatError("The saved pairing changed. Try again to reload it.")
         }
-        throw QCatError("The saved pairing changed. Try again to reload it.")
     }
 
     static func saveServer(_ server: Peer) throws {
-        // The user must remove an earlier pairing before accepting a new one.
-        let dest = try serverURL()
-        let temp = dest.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: temp) }
-        try server.descriptor.write(to: temp, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
-        try FileManager.default.moveItem(at: temp, to: dest)
+        let peer = try parseServer(server.descriptor)
+        guard peer.peerID == server.peerID, peer.address == server.address, peer.name == server.name else {
+            throw QCatError("Server details do not match the descriptor.")
+        }
+        try writer.withLock {
+            try checkUnique(loadServers() + [peer])
+            let root = try directory()
+            let dest = root.appendingPathComponent(filename(for: peer.peerID))
+            let temp = root.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: temp) }
+            try peer.descriptor.write(to: temp, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
+            try FileManager.default.moveItem(at: temp, to: dest)
+        }
     }
 
-    static func removeServer() throws {
-        try FileManager.default.removeItem(at: serverURL())
+    static func removeServer(_ server: Peer) throws {
+        try writer.withLock {
+            let url = try serverURL(for: server.peerID)
+            guard let saved = try loadPin(at: url), saved.peerID == server.peerID,
+                  saved.descriptor == server.descriptor else {
+                throw QCatError("The saved pairing changed. Try again to reload it.")
+            }
+            try FileManager.default.removeItem(at: url)
+        }
     }
 }

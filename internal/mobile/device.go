@@ -19,7 +19,8 @@ const queueDepth = 64
 // Device is a bounded, descriptor-free IP device. Both Swift and WireGuard
 // reuse their input buffers as soon as the call returns, so queues own copies.
 type Device struct {
-	local, remote [16]byte
+	local, remote [16]byte // authenticated WireGuard addresses for this session
+	system        [16]byte // local address shared by the system packet tunnel
 	toWG, toOS    chan []byte
 	events        chan tun.Event
 	done          chan struct{}
@@ -34,7 +35,7 @@ var _ tun.Device = (*Device)(nil)
 
 func newDevice(local, remote netip.Addr) *Device {
 	d := &Device{
-		local: local.As16(), remote: remote.As16(),
+		local: local.As16(), remote: remote.As16(), system: local.As16(),
 		toWG: make(chan []byte, queueDepth), toOS: make(chan []byte, queueDepth),
 		events: make(chan tun.Event, 1), done: make(chan struct{}),
 		udp: make(map[udpPorts]*udpFlow),
@@ -79,6 +80,29 @@ func validPacket(p []byte, src, dst [16]byte) bool {
 	}
 }
 
+func transportChecksum(p []byte) uint16 {
+	pseudo := tun.PseudoHeaderChecksum(p[6], p[8:24], p[24:40], uint16(len(p)-40))
+	return tun.Checksum(p[40:], pseudo)
+}
+
+// The ordinary single-peer path leaves TCP checksum validation to the
+// receiving stack. When translating, verify the original segment before
+// computing a new checksum so corrupt packets cannot be repaired in transit.
+func (d *Device) copyTCP(p []byte, src, dst [16]byte) []byte {
+	if d.system == d.local {
+		return bytes.Clone(p)
+	}
+	if transportChecksum(p) != 0xffff {
+		return nil
+	}
+	out := bytes.Clone(p)
+	copy(out[8:24], src[:])
+	copy(out[24:40], dst[:])
+	clear(out[56:58])
+	binary.BigEndian.PutUint16(out[56:58], ^transportChecksum(out))
+	return out
+}
+
 // Send is called by the system packet reader. Drop on overload instead of
 // holding the Network Extension callback or growing queues without limit.
 func (d *Device) Send(p []byte) bool {
@@ -89,14 +113,18 @@ func (d *Device) Send(p []byte) bool {
 		return false
 	default:
 	}
-	if !validPacket(p, d.local, d.remote) {
+	if !validPacket(p, d.system, d.remote) {
 		return false
 	}
 	if p[6] == udpProtocol {
 		return d.sendUDP(p, time.Now().Round(0))
 	}
+	p = d.copyTCP(p, d.local, d.remote)
+	if p == nil {
+		return false
+	}
 	select {
-	case d.toWG <- bytes.Clone(p):
+	case d.toWG <- p:
 		return true
 	default:
 		return false
@@ -174,11 +202,11 @@ func (d *Device) Write(bufs [][]byte, offset int) (int, error) {
 		}
 		if p[6] == udpProtocol {
 			p = d.receiveUDP(p, time.Now().Round(0))
-			if p == nil {
-				continue
-			}
 		} else {
-			p = bytes.Clone(p)
+			p = d.copyTCP(p, d.remote, d.system)
+		}
+		if p == nil {
+			continue
 		}
 		select {
 		case d.toOS <- p:

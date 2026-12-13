@@ -42,6 +42,18 @@ struct BridgeSmoke {
         print("Ignored duplicate paths and detected interface and gateway changes.")
     }
 
+    static func startServer(for client: Peer) throws -> Peer {
+        let descriptor = client.descriptor.withUnsafeBytes { bytes in
+            qc_test_server(bytes.bindMemory(to: UInt8.self).baseAddress, Int32(bytes.count))
+        }
+        guard let descriptor else { throw QCatError("Missing server descriptor.") }
+        defer { qc_free(descriptor) }
+        let data = Data(bytes: descriptor, count: strlen(descriptor))
+        if let failure = try? JSONDecoder().decode([String: String].self, from: data),
+           let error = failure["error"] { throw QCatError(error) }
+        return try Pairing.parseServer(data)
+    }
+
     static func run() throws {
         try checkPathChanges()
         let files = FileManager.default
@@ -57,51 +69,144 @@ struct BridgeSmoke {
         let client = try Pairing.descriptor(for: keys)
 
         defer { qc_test_stop() }
-        let descriptor = client.descriptor.withUnsafeBytes { bytes in
-            qc_test_server(bytes.bindMemory(to: UInt8.self).baseAddress, Int32(bytes.count))
-        }
-        guard let descriptor else { throw QCatError("Missing server descriptor.") }
-        defer { qc_free(descriptor) }
-        let data = Data(bytes: descriptor, count: strlen(descriptor))
-        if let failure = try? JSONDecoder().decode([String: String].self, from: data),
-           let error = failure["error"] { throw QCatError(error) }
-        let server = try Pairing.parseServer(data)
+        let server = try startServer(for: client)
+        let other = try startServer(for: client)
         try checkPinRecovery(server)
-        try Pairing.saveServer(server)
-        guard try Pairing.loadServer()?.descriptor == server.descriptor else {
-            throw QCatError("Saving the server descriptor changed its contents.")
+        try checkPairings(server, other)
+        let ids = [server.peerID, other.peerID]
+        guard TunnelSelection(configuration: ["identityID": client.peerID, "peerID": server.peerID])?.peers == [server.peerID],
+              TunnelSelection(configuration: ["identityID": client.peerID, "peerIDs": ids])?.peers == ids else {
+            throw QCatError("Failed to load a saved VPN configuration.")
+        }
+        for invalid in [[], [server.peerID, server.peerID], [client.peerID], ["../file"]] {
+            guard TunnelSelection(configuration: ["identityID": client.peerID, "peerIDs": invalid]) == nil else {
+                throw QCatError("Accepted an invalid server list.")
+            }
         }
 
         if let unexpected = try? PacketSession(peerID: client.peerID, identityID: client.peerID) {
             unexpected.close()
             throw QCatError("The bridge accepted a mismatched server pin.")
         }
-        let session = try PacketSession(peerID: server.peerID, identityID: client.peerID)
-        defer { session.close() }
+        let group = try PacketGroup(peerIDs: [server.peerID, other.peerID], identityID: client.peerID)
+        defer { group.close() }
+        let session = group.sessions[0]
+        let second = group.sessions[1]
+        var packet = Data(repeating: 0, count: 40)
+        packet[0] = 0x60
+        guard group.destination(for: packet) == nil, group.destination(for: packet.prefix(19)) == nil else {
+            throw QCatError("Routed a malformed or unknown destination.")
+        }
+        for peer in group.sessions {
+            packet.replaceSubrange(24..<40, with: IPv6Address(peer.remote)!.rawValue)
+            guard group.destination(for: packet) === peer else { throw QCatError("Wrong destination.") }
+        }
         guard session.remote == server.address, session.remote != session.local else {
             throw QCatError("The tunnel addresses do not match the pairing.")
         }
         print("Exchanged .qpeer files and rejected a mismatched pin.")
 
         try session.start()
+        try second.start()
         print("Authenticated using CryptoKit ML-DSA-87 and ML-KEM-1024 over a local DERP relay.")
-        if let failure = qc_test_echo(session.handle) {
+        if let failure = qc_test_echo(session.handle, group.local) {
             defer { qc_free(failure) }
             throw QCatError(String(cString: failure))
         }
         print("Verified 16 KiB TCP echoes before and after renewal on one connection.")
 
-        try Pairing.removeServer()
+        try Pairing.removeServer(server)
+        guard try Pairing.loadServers().map(\.peerID) == [other.peerID] else {
+            throw QCatError("Unpairing one server affected another.")
+        }
         for _ in 0..<40 {
             guard let status = qc_status(session.handle) else { throw QCatError("Missing status.") }
             defer { qc_free(status) }
             if String(cString: status) == "Disconnected" {
-                print("Removing the paired server disconnected the tunnel.")
+                if let failure = qc_test_echo(second.handle, group.local) {
+                    defer { qc_free(failure) }
+                    throw QCatError(String(cString: failure))
+                }
+                print("Removing one pin stopped only its session. The second served TCP over renewal.")
                 return
             }
             Thread.sleep(forTimeInterval: 0.1)
         }
         throw QCatError("The tunnel stayed connected after unpairing.")
+    }
+
+    static func checkPairings(_ server: Peer, _ other: Peer) throws {
+        // Simulate an existing installation. An upgrade must leave this path
+        // usable for a running provider, even after a second server is added.
+        let legacy = try Pairing.serverURL()
+        try server.descriptor.write(to: legacy)
+        try Pairing.saveServer(other)
+        let second = try Pairing.serverURL(for: other.peerID)
+        let pins = try Pairing.loadServers()
+        guard server.name == other.name, pins.count == 2,
+              Set(pins.map(\.peerID)) == [server.peerID, other.peerID],
+              try Pairing.serverURL(for: server.peerID) == legacy, second != legacy,
+              try Data(contentsOf: second) == other.descriptor,
+              try Pairing.serverURL(for: "../../server").deletingLastPathComponent().path == directory.path,
+              (try? Pairing.saveServer(server)) == nil, (try? Pairing.saveServer(other)) == nil else {
+            throw QCatError("Multi-server storage did not isolate same-name peers.")
+        }
+
+        // Supply two different valid identity keys with one tunnel address.
+        try Pairing.removeServer(other)
+        guard let a = try JSONSerialization.jsonObject(with: server.descriptor) as? [String: Any],
+              var b = try JSONSerialization.jsonObject(with: other.descriptor) as? [String: Any] else {
+            throw QCatError("Missing descriptor fields.")
+        }
+        b["Endpoint"] = a["Endpoint"]
+        let collision = try Pairing.parseServer(JSONSerialization.data(withJSONObject: b))
+        guard collision.peerID != server.peerID, collision.address == server.address,
+              (try? Pairing.saveServer(collision)) == nil else {
+            throw QCatError("Accepted two peers with the same tunnel address.")
+        }
+        let forged = Peer(name: other.name, peerID: other.peerID, address: server.address, descriptor: other.descriptor)
+        guard (try? Pairing.saveServer(forged)) == nil else { throw QCatError("Accepted inconsistent metadata.") }
+
+        try Pairing.saveServer(other)
+        try server.descriptor.write(to: second)
+        do {
+            _ = try Pairing.loadServers()
+            throw QCatError("Accepted another peer's descriptor under the wrong filename.")
+        } catch let error as RejectedServerPin {
+            guard error.url == second, error.peerID == nil else {
+                throw QCatError("An untrusted peer ID could remove another server's preferences.")
+            }
+        }
+        // Keep a usable identity hint on a rejected descriptor, replace the
+        // exact file before confirmation, and then verify targeted recovery.
+        b["Endpoint"] = "broken"
+        let broken = try JSONSerialization.data(withJSONObject: b)
+        try broken.write(to: second)
+        let rejected: RejectedServerPin
+        do {
+            _ = try Pairing.loadServers()
+            throw QCatError("Loaded a damaged multi-server pairing.")
+        } catch let error as RejectedServerPin { rejected = error }
+        try collision.descriptor.write(to: second)
+        guard rejected.url == second, rejected.peerID == other.peerID,
+              (try? Pairing.discardRejectedServer(rejected)) == nil,
+              (try? Pairing.removeServer(other)) == nil,
+              try Data(contentsOf: second) == collision.descriptor else {
+            throw QCatError("A stale confirmation removed a replacement pin.")
+        }
+        try broken.write(to: second)
+        try Pairing.discardRejectedServer(rejected)
+        guard try Pairing.loadServers().map(\.descriptor) == [server.descriptor] else {
+            throw QCatError("Recovery removed the wrong server.")
+        }
+        try Pairing.saveServer(other)
+        try Pairing.removeServer(server)
+        try Pairing.saveServer(server)
+        guard try Pairing.loadServer() == nil, try Pairing.loadServers().count == 2,
+              try Pairing.serverURL(for: server.peerID) != legacy else {
+            throw QCatError("Re-pairing did not use independent server paths.")
+        }
+        print("Verified legacy and multi-server pins, duplicate checks and isolated removal.")
     }
 
     static func checkPinRecovery(_ server: Peer) throws {

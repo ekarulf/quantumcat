@@ -69,6 +69,7 @@ final class PacketSession: @unchecked Sendable {
     private let keys: DeviceIdentity
     var usingEnclave: Bool { keys.mode == .enclave }
     let handle: UInt64
+    let peerID: String
     let local: String
     let remote: String
 
@@ -76,7 +77,8 @@ final class PacketSession: @unchecked Sendable {
         guard let keys = try DeviceIdentity.load(in: Pairing.directory()) else {
             throw QCatError("Create the device identity in QuantumCat first.")
         }
-        let path = try Pairing.serverURL().path
+        self.peerID = peerID
+        let path = try Pairing.serverURL(for: peerID).path
         let token = UInt(bitPattern: Unmanaged.passUnretained(keys).toOpaque())
         let opened: OpenResult = try keys.publicKey.withUnsafeBytes { bytes in
             try decodeQCat(qc_open(path, peerID, identityID, bytes.bindMemory(to: UInt8.self).baseAddress,
@@ -100,4 +102,46 @@ final class PacketSession: @unchecked Sendable {
     }
 
     deinit { close() }
+}
+
+// iOS chooses a source address for the virtual interface, independent of the
+// selected peer. Use one such address and keep each peer's wire address and
+// keys private to its session. The Go device checks both addresses again.
+final class PacketGroup: @unchecked Sendable {
+    let sessions: [PacketSession]
+    let local: String
+    private let destinations: [Data: PacketSession]
+
+    init(peerIDs: [String], identityID: String) throws {
+        guard !peerIDs.isEmpty, Set(peerIDs).count == peerIDs.count else {
+            throw QCatError("Choose a nonempty set of distinct servers.")
+        }
+        let sessions = try peerIDs.map { try PacketSession(peerID: $0, identityID: identityID) }
+        let local = sessions[0].local
+        var destinations: [Data: PacketSession] = [:]
+        let locals = Set(sessions.map(\.local))
+        for session in sessions {
+            guard let address = IPv6Address(session.remote), !locals.contains(session.remote),
+                  destinations[address.rawValue] == nil else {
+                throw QCatError("Two tunnel addresses conflict. Check the paired servers.")
+            }
+            destinations[address.rawValue] = session
+            if let failure = qc_set_system_address(session.handle, local) {
+                defer { qc_free(failure) }
+                throw QCatError(String(cString: failure))
+            }
+        }
+        self.local = local
+        self.sessions = sessions
+        self.destinations = destinations
+    }
+
+    func destination(for packet: Data) -> PacketSession? {
+        guard (40...1280).contains(packet.count), packet.first! >> 4 == 6 else { return nil }
+        return destinations[packet.dropFirst(24).prefix(16)]
+    }
+
+    func close() {
+        for session in sessions { session.close() }
+    }
 }

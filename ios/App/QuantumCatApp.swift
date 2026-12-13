@@ -48,7 +48,13 @@ private struct HomeView: View {
     @StateObject private var tunnel = TunnelController()
     @State private var mode = KeyMode.enclave
     @State private var local: Peer?
-    @State private var server: Peer?
+    @State private var servers: [Peer] = []
+    @State private var included: Set<String> = []
+    @AppStorage("server.focus") private var focusID = ""
+    @State private var adding = false
+    private var server: Peer? { servers.first { $0.peerID == focusID } ?? servers.first }
+    private var selected: Set<String> { tunnel.idle ? included : Set(tunnel.configuredIDs) }
+    private var chosen: [Peer] { servers.filter { included.contains($0.peerID) } }
     @State private var candidate: Candidate?
     @State private var picking = false
     @State private var approving = false
@@ -68,32 +74,42 @@ private struct HomeView: View {
                     Section("Couldn’t read this device’s pairing") {
                         Text(loadError)
                         Button("Try again") { Task { await reload() } }
+                        if !tunnel.idle {
+                            Button("Disconnect") { tunnel.disconnect() }
+                                .disabled(tunnel.busy || tunnel.status == .disconnecting)
+                        }
                         if rejectedPin != nil {
                             Button("Remove invalid server file", role: .destructive) { confirmingDiscard = true }
+                                .disabled(tunnel.busy || !tunnel.idle)
                         }
                     }
                 } else if !loaded {
                     ProgressView("Checking this device…")
                 } else if let local, let server {
+                    serverList(local)
                     connection(server)
-                    ServicesView(server: server, connected: tunnel.available)
+                    ServicesView(server: server, connected: tunnel.reports[server.peerID]?.available == true)
+                        .id(server.peerID)
                     Section("Pairing") {
                         DisclosureGroup("Device and server IDs") {
                             identityDetails(local)
                             CopyValue(title: "Server ID", value: server.peerID)
                         }
-                        Button("Remove pairing", role: .destructive) { removing = true }
+                        Button("Remove this server", role: .destructive) { removing = true }
                             .disabled(!tunnel.idle || tunnel.busy)
                     }
                 } else {
                     setup
                 }
                 Section("Privacy and testing") {
-                    Text("QuantumCat routes only the paired IPv6 address. Any app on this device can try its published services. Your server sees destinations and a relay can see connection metadata.")
+                    Text("QuantumCat routes only the connected servers’ IPv6 addresses. Any app on this device can try their published services. Servers see destinations and a relay can see connection metadata.")
                     Text("This protocol is experimental. Use test services and keep sensitive traffic off this tunnel.")
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            }
+            .onChange(of: included) { _, ids in
+                UserDefaults.standard.set(ids.sorted(), forKey: "server.included")
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("QuantumCat")
@@ -127,14 +143,15 @@ private struct HomeView: View {
                     }
                 }
             }
-            .sheet(item: $candidate) { pending in
+            .sheet(item: $candidate, onDismiss: { Task { await reload() } }) { pending in
                 VerificationView(server: pending.peer) {
                     do {
                         try Pairing.saveServer(pending.peer)
-                        server = pending.peer
-                        if let local {
-                            Task { await tunnel.refresh(server: pending.peer, local: local) }
-                        }
+                        servers.append(pending.peer)
+                        servers.sort { ($0.name, $0.peerID) < ($1.name, $1.peerID) }
+                        focusID = pending.peer.peerID
+                        included.insert(focusID)
+                        adding = false
                     } catch {
                         tunnel.errorMessage = "Couldn’t save this server. \(error.localizedDescription)"
                     }
@@ -143,21 +160,21 @@ private struct HomeView: View {
             }
             .alert("Enable QuantumCat VPN?", isPresented: $approving) {
                 Button("Connect") {
-                    if let server, let local { Task { await tunnel.connect(server: server, local: local) } }
+                    if let local { Task { await tunnel.connect(servers: servers, selected: included, local: local) } }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Only this server’s IPv6 address will use the tunnel. All apps can reach its published ports. Enabling this VPN may disconnect another VPN.")
+                Text("Connect to \(chosen.map(\.displayName).joined(separator: ", "))? Only the selected IPv6 addresses will use the tunnel. All apps can reach their published ports. Enabling this VPN may disconnect another VPN.")
             }
             .alert("Remove invalid server file?", isPresented: $confirmingDiscard, presenting: rejectedPin) { pin in
                 Button("Remove file", role: .destructive) {
                     Task {
-                        guard !working else { return }
+                        guard !working, !tunnel.busy, tunnel.idle else { return }
                         working = true
                         do {
                             try await Task.detached { try Pairing.discardRejectedServer(pin) }.value
-                            server = nil
-                            ServicesView.clearBookmark()
+                            if let id = pin.peerID { ServicesView.clearBookmark(for: id) }
+                            loaded = false
                         } catch {
                             tunnel.errorMessage = error.localizedDescription
                         }
@@ -172,18 +189,20 @@ private struct HomeView: View {
             .alert("Remove this pairing?", isPresented: $removing) {
                 Button("Remove", role: .destructive) {
                     Task {
-                        if let server, let local, await tunnel.remove(server: server, local: local) {
-                            self.server = nil
-                            ServicesView.clearBookmark()
+                        if let server, let local, await tunnel.remove(server: server, servers: servers, local: local) {
+                            servers.removeAll { $0.peerID == server.peerID }
+                            included.remove(server.peerID)
+                            ServicesView.clearBookmark(for: server.peerID)
+                            focusID = servers.first?.peerID ?? ""
                         }
                     }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This removes the VPN profile and server from this device. Your identity remains. To revoke access, also remove this peer on the server.")
+                Text("Remove \(server?.displayName ?? "this server") and its shortcut from this device? Your identity and other pairings stay in place. To revoke access, also remove this device on the server.")
             }
             .alert("QuantumCat", isPresented: Binding(
-                get: { tunnel.errorMessage != nil },
+                get: { candidate == nil && tunnel.errorMessage != nil },
                 set: { if !$0 { tunnel.errorMessage = nil } }
             )) {
                 Button("OK") { tunnel.errorMessage = nil }
@@ -219,19 +238,7 @@ private struct HomeView: View {
             Section {
                 Text("Publish the services you want, then bring the exported file back to this device.")
                 CopyValue(title: "Example for SSH", value: "qcat serve --tcp 22=127.0.0.1:22 --export server.qpeer")
-                Button { picking = true } label: {
-                    Label("Import server.qpeer", systemImage: "folder")
-                }
-                PasteButton(payloadType: String.self) { strings in
-                    guard let text = strings.first else { return }
-                    do {
-                        guard text.utf8.count <= Candidate.limit else { throw CocoaError(.fileReadTooLarge) }
-                        try review(Data(text.utf8))
-                    } catch {
-                        tunnel.errorMessage = "Paste the public server descriptor. \(error.localizedDescription)"
-                    }
-                }
-                .accessibilityLabel("Paste server descriptor")
+                importActions
             } header: {
                 Label("Pair the server", systemImage: "2.circle.fill")
             }
@@ -261,6 +268,22 @@ private struct HomeView: View {
         }
     }
 
+    @ViewBuilder private var importActions: some View {
+        Button { picking = true } label: {
+            Label("Import server.qpeer", systemImage: "folder")
+        }
+        PasteButton(payloadType: String.self) { strings in
+            guard let text = strings.first else { return }
+            do {
+                guard text.utf8.count <= Candidate.limit else { throw CocoaError(.fileReadTooLarge) }
+                try review(Data(text.utf8))
+            } catch {
+                tunnel.errorMessage = "Paste the public server descriptor. \(error.localizedDescription)"
+            }
+        }
+        .accessibilityLabel("Paste server descriptor")
+    }
+
     @ViewBuilder private func identityDetails(_ local: Peer) -> some View {
         Label(mode == .enclave ? "Secure Enclave" : "Test key file",
               systemImage: mode == .enclave ? "key.fill" : "exclamationmark.triangle")
@@ -272,50 +295,116 @@ private struct HomeView: View {
         }
     }
 
-    private func connection(_ server: Peer) -> some View {
+    @ViewBuilder private func serverList(_ local: Peer) -> some View {
         Section {
-            HStack(spacing: 14) {
-                Image(systemName: "server.rack")
-                    .font(.title)
-                    .foregroundStyle(tunnel.available ? Color.green : Color.accentColor)
-                VStack(alignment: .leading) {
-                    Text(server.name).font(.headline)
-                    Text(tunnel.statusLabel).font(.subheadline).foregroundStyle(.secondary)
+            ForEach(servers) { peer in
+                let checked = selected.contains(peer.peerID)
+                let focused = server?.peerID == peer.peerID
+                HStack(spacing: 10) {
+                    Button {
+                        if checked { included.remove(peer.peerID) } else { included.insert(peer.peerID) }
+                    } label: {
+                        Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                            .font(.title2).frame(width: 36, height: 44)
+                            .foregroundStyle(checked ? Color.accentColor : Color.secondary)
+                    }
+                    .accessibilityIdentifier("server.include.\(peer.peerID)")
+                    .accessibilityLabel("Include \(peer.name) in VPN")
+                    .accessibilityAddTraits(checked ? .isSelected : [])
+                    .disabled(!tunnel.idle || tunnel.busy)
+                    Button {
+                        focusID = peer.peerID
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(peer.name).font(.headline)
+                                    Text(String(peer.peerID.suffix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                }
+                                HStack(spacing: 5) {
+                                    if tunnel.reports[peer.peerID]?.available == true {
+                                        Circle().fill(.green).frame(width: 7, height: 7)
+                                    }
+                                    Text(tunnel.label(for: peer.peerID)).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: focused ? "chevron.down" : "chevron.right")
+                                .font(.footnote.bold()).foregroundStyle(focused ? Color.accentColor : Color.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("server.select.\(peer.peerID)")
+                    .accessibilityAddTraits(focused ? .isSelected : [])
+                    .accessibilityHint("Show address, service shortcut and pairing")
                 }
-                Spacer()
-                if tunnel.busy || (!tunnel.idle && tunnel.status != .connected) { ProgressView() }
+                .buttonStyle(.plain)
+                .listRowBackground(focused ? Color.accentColor.opacity(0.09) : Color(uiColor: .secondarySystemGroupedBackground))
             }
-            .padding(.vertical, 4)
             Button {
                 if tunnel.idle { approving = true } else { tunnel.disconnect() }
             } label: {
-                Label(tunnel.idle ? "Connect" : "Disconnect", systemImage: "power")
+                Label(tunnel.idle ? (chosen.count > 1 ? "Connect to \(chosen.count) servers" : "Connect")
+                                  : "Disconnect", systemImage: "power")
                     .font(.headline).frame(maxWidth: .infinity)
+                    .overlay(alignment: .trailing) {
+                        if tunnel.busy || (!tunnel.idle && tunnel.status != .connected) { ProgressView() }
+                    }
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .accessibilityIdentifier("tunnel.connect")
-            .disabled(tunnel.busy || tunnel.status == .disconnecting)
+            .disabled(tunnel.busy || tunnel.status == .disconnecting || (tunnel.idle && chosen.isEmpty))
+
+            DisclosureGroup(isExpanded: $adding) {
+                Text("Authorize this device on the new server, then import its public .qpeer file.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                ShareLink(item: PublicDescriptor(data: local.descriptor), preview: SharePreview("phone.qpeer")) {
+                    Label("Share public identity", systemImage: "square.and.arrow.up")
+                }
+                importActions
+            } label: {
+                Label("Add server", systemImage: "plus")
+            }
+        } header: {
+            Text("Servers")
+        } footer: {
+            Text(tunnel.idle ? "Tap a name to see its ports. Connect here to apply your checks. iOS Settings uses the last saved selection." :
+                 "Tap a name to see its ports. Disconnect to change which servers use the VPN.")
+        }
+    }
+
+    private func connection(_ server: Peer) -> some View {
+        Section {
             CopyValue(title: "Server IPv6 address", value: server.address)
-            if let report = tunnel.report {
+                .id(server.peerID)
+            if let report = tunnel.reports[server.peerID] {
+                if report.path == "Unavailable" {
+                    Text("This server is unavailable. Check its pairing and reconnect to retry.")
+                        .font(.footnote).foregroundStyle(.orange)
+                }
                 DisclosureGroup("Tunnel details") {
                     LabeledContent("Signing key", value: report.usingEnclave ? "Secure Enclave" : "Test key file")
                     if let renewal = report.lastRenewal {
                         LabeledContent("Last verified renewal") {
                             Text(renewal, format: .dateTime.hour().minute().second())
                         }
-                    } else {
+                    } else if report.available {
                         Text("The session renews automatically every 45 minutes.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }
+        } header: {
+            Text(server.displayName)
         }
     }
 
     private func reload() async {
         if !loaded { await loadIdentity() }
-        if loaded, let server, let local { await tunnel.refresh(server: server, local: local) }
+        if candidate == nil, let local, loadError != nil || !servers.isEmpty {
+            await tunnel.refresh(servers: servers, local: local)
+        }
     }
 
     private func loadIdentity(create: KeyMode? = nil) async {
@@ -336,9 +425,25 @@ private struct HomeView: View {
                 mode = identity.mode
                 local = try Pairing.descriptor(for: identity)
             }
-            server = try await Task.detached { try Pairing.loadServer() }.value
+            let (pins, legacyID) = try await Task.detached {
+                (try Pairing.loadServers(), try Pairing.loadServer()?.peerID)
+            }.value
+            if let legacyID { ServicesView.migrateBookmark(to: legacyID) }
+            servers = pins
+            let known = Set(pins.map(\.peerID))
+            if let saved = UserDefaults.standard.stringArray(forKey: "server.included") {
+                included = known.intersection(saved)
+            } else {
+                included = known
+            }
             loaded = true
             #if DEBUG
+            #if targetEnvironment(simulator)
+            // Test fixtures go through the same manual verification sheet.
+            if local != nil, let fixture = ProcessInfo.processInfo.environment["QCAT_SIMULATOR_PEER"] {
+                try review(Data(fixture.utf8))
+            }
+            #endif
             // Optional USB handoff for a development phone. The public files
             // stay in the app sandbox, separate from the extension's pins.
             if let local, CommandLine.arguments.contains("--usb-pairing") {
@@ -347,8 +452,10 @@ private struct HomeView: View {
                     try local.descriptor.write(to: documents.appendingPathComponent("phone.qpeer"),
                                                options: [.atomic, .completeFileProtection])
                     let incoming = documents.appendingPathComponent("incoming.qpeer")
-                    if server == nil, FileManager.default.fileExists(atPath: incoming.path) {
-                        try review(Candidate.read(incoming))
+                    if FileManager.default.fileExists(atPath: incoming.path) {
+                        let bytes = try Candidate.read(incoming)
+                        let incomingPeer = try Pairing.parseServer(bytes)
+                        if !servers.contains(where: { $0.peerID == incomingPeer.peerID }) { try review(bytes) }
                     }
                 } catch {
                     tunnel.errorMessage = "USB pairing failed. \(error.localizedDescription)"
@@ -372,6 +479,10 @@ private struct HomeView: View {
             tunnel.errorMessage = "Choose the server’s identity instead of this device’s identity."
             return
         }
+        guard !servers.contains(where: { $0.peerID == peer.peerID || $0.address == peer.address }) else {
+            tunnel.errorMessage = "This server identity or IPv6 address is already paired."
+            return
+        }
         candidate = Candidate(peer: peer)
     }
 }
@@ -392,7 +503,9 @@ private struct VerificationView: View {
                 Section {
                     Text("On the server, run qcat identity show. Compare the full PeerID over a separate trusted channel. Cancel if any character differs.")
                     Toggle("I verified the entire server ID", isOn: $verified)
+                        .accessibilityIdentifier("server.verified")
                     Button("Pair server", action: confirm)
+                        .accessibilityIdentifier("server.pair")
                         .disabled(!verified)
                 }
             }

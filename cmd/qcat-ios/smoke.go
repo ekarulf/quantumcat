@@ -65,11 +65,13 @@ func startSmokeServer(descriptor []byte) (config.Peer, error) {
 		return config.Peer{}, err
 	}
 	// Register Go's test flags so the network test hook can be installed.
-	testing.Init()
-	restore := netcheck.HookStartCaptivePortalDetection.SetForTest(func(context.Context, *netcheck.Client, *tailcfg.DERPMap, tailcfg.DERPRegionID, func(bool)) (<-chan struct{}, func()) {
-		return syncs.ClosedChan(), func() {}
-	})
-	smokeCleanup = append(smokeCleanup, restore)
+	if len(smokeCleanup) == 0 {
+		testing.Init()
+		restore := netcheck.HookStartCaptivePortalDetection.SetForTest(func(context.Context, *netcheck.Client, *tailcfg.DERPMap, tailcfg.DERPRegionID, func(bool)) (<-chan struct{}, func()) {
+			return syncs.ClosedChan(), func() {}
+		})
+		smokeCleanup = append(smokeCleanup, restore)
+	}
 	quiet := func(string, ...any) {}
 	relay := derpserver.New(key.NewNode(), quiet)
 	https := httptest.NewTLSServer(derpserver.Handler(relay))
@@ -128,21 +130,21 @@ func serveLocalSTUN(pc *net.UDPConn) {
 }
 
 //export qc_test_echo
-func qc_test_echo(handle C.uint64_t) *C.char {
-	if err := smokeEcho(handle); err != nil {
+func qc_test_echo(handle C.uint64_t, local *C.char) *C.char {
+	if err := smokeEcho(handle, C.GoString(local)); err != nil {
 		return C.CString(err.Error())
 	}
 	return nil
 }
 
-func smokeEcho(handle C.uint64_t) error {
+func smokeEcho(handle C.uint64_t, local string) error {
 	s := lookup(handle)
 	if s == nil {
 		return errors.New("unknown tunnel handle")
 	}
 	// Model the phone's IP stack outside the tunnel. Its only path to the
 	// server is through the same qc_send/qc_receive functions used on iOS.
-	dev, phone, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr(s.LocalAddress)}, nil, mobile.MTU)
+	dev, phone, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr(local)}, nil, mobile.MTU)
 	if err != nil {
 		return err
 	}
