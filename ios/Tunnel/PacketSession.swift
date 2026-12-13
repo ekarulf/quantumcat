@@ -5,19 +5,46 @@ import Network
 // Ignore changes to other interfaces, cost, DNS and gateway ordering. A
 // transiently missing gateway list does not mean the network changed.
 struct PhysicalRoute {
+    enum Action { case start, handoff, unchanged }
     private var name: String?
     private var index: Int?
     private var gateways: Set<NWEndpoint> = []
+    private var offline = false
+    private(set) var generation = 0
+    var hasStarted: Bool { name != nil }
 
-    mutating func changed(name: String, index: Int, gateways: [NWEndpoint]) -> Bool {
+    mutating func lostPath() {
+        if hasStarted && !offline { generation += 1 }
+        offline = true
+    }
+
+    mutating func update(name: String, index: Int, gateways: [NWEndpoint]) -> Action {
         let next = Set(gateways)
         let newLink = self.name != name || self.index != index
         let newGateway = !next.isEmpty && !self.gateways.isEmpty && self.gateways != next
-        let changed = self.name != nil && (newLink || newGateway)
+        let action: Action = !hasStarted ? .start : (offline || newLink || newGateway ? .handoff : .unchanged)
+        if action != .unchanged { generation += 1 }
+        offline = false
         self.name = name
         self.index = index
         if newLink || !next.isEmpty { self.gateways = next }
-        return changed
+        return action
+    }
+}
+
+// A failed write concerns a single packet. Drop it without risking duplicate
+// delivery, and slow the reader if the system repeatedly refuses packets.
+struct PacketDelivery {
+    private var failures = 0
+
+    mutating func record(written: Bool) -> TimeInterval? {
+        if written {
+            failures = 0
+            return 0
+        }
+        failures += 1
+        guard failures < 8 else { return nil }
+        return min(0.01 * Double(1 << (failures - 1)), 0.25)
     }
 }
 
@@ -90,6 +117,13 @@ final class PacketSession: @unchecked Sendable {
         remote = opened.remote
     }
 
+    func setSystemAddress(_ address: String) throws {
+        if let failure = qc_set_system_address(handle, address) {
+            defer { qc_free(failure) }
+            throw QCatError(String(cString: failure))
+        }
+    }
+
     func start() throws {
         if let failure = qc_start(handle) {
             defer { qc_free(failure) }
@@ -108,37 +142,72 @@ final class PacketSession: @unchecked Sendable {
 // selected peer. Use one such address and keep each peer's wire address and
 // keys private to its session. The Go device checks both addresses again.
 final class PacketGroup: @unchecked Sendable {
-    let sessions: [PacketSession]
+    // Only the provider's serial control queue reads or updates the group.
+    // Background workers hold individual immutable session references.
+    private(set) var sessions: [PacketSession]
     let local: String
-    private let destinations: [Data: PacketSession]
+    let unavailable: Set<String>
+    let usingEnclave: Bool
+    private let identityID: String
+    private let destinations: [Data: Int]
 
     init(peerIDs: [String], identityID: String) throws {
         guard !peerIDs.isEmpty, Set(peerIDs).count == peerIDs.count else {
             throw QCatError("Choose a nonempty set of distinct servers.")
         }
-        let sessions = try peerIDs.map { try PacketSession(peerID: $0, identityID: identityID) }
-        let local = sessions[0].local
-        var destinations: [Data: PacketSession] = [:]
+        // A saved profile can outlive one pin. Only successfully opened
+        // sessions have both a verified peer and the requested local identity.
+        var sessions: [PacketSession] = []
+        var unavailable = Set<String>()
+        var openError: Error?
+        for id in peerIDs {
+            do {
+                sessions.append(try PacketSession(peerID: id, identityID: identityID))
+            } catch {
+                unavailable.insert(id)
+                openError = error
+            }
+        }
+        guard let first = sessions.first else {
+            throw openError ?? QCatError("No saved server is available.")
+        }
+        let local = first.local
+        self.usingEnclave = first.usingEnclave
+        var destinations: [Data: Int] = [:]
         let locals = Set(sessions.map(\.local))
-        for session in sessions {
+        for (index, session) in sessions.enumerated() {
             guard let address = IPv6Address(session.remote), !locals.contains(session.remote),
                   destinations[address.rawValue] == nil else {
                 throw QCatError("Two tunnel addresses conflict. Check the paired servers.")
             }
-            destinations[address.rawValue] = session
-            if let failure = qc_set_system_address(session.handle, local) {
-                defer { qc_free(failure) }
-                throw QCatError(String(cString: failure))
-            }
+            destinations[address.rawValue] = index
+            try session.setSystemAddress(local)
         }
+        self.unavailable = unavailable
+        self.identityID = identityID
         self.local = local
         self.sessions = sessions
         self.destinations = destinations
     }
 
+    // Only replace a cancelled bootstrap. The system address and destination
+    // table stay fixed so an already connected peer keeps its live streams.
+    func reopen(_ old: PacketSession) throws -> PacketSession {
+        guard let index = sessions.firstIndex(where: { $0 === old }) else {
+            throw QCatError("The starting session changed.")
+        }
+        let fresh = try PacketSession(peerID: old.peerID, identityID: identityID)
+        guard fresh.remote == old.remote, !sessions.contains(where: { $0.remote == fresh.local }) else {
+            throw QCatError("The server address changed during connection.")
+        }
+        try fresh.setSystemAddress(local)
+        sessions[index] = fresh
+        return fresh
+    }
+
     func destination(for packet: Data) -> PacketSession? {
         guard (40...1280).contains(packet.count), packet.first! >> 4 == 6 else { return nil }
-        return destinations[packet.dropFirst(24).prefix(16)]
+        return destinations[packet.dropFirst(24).prefix(16)].map { sessions[$0] }
     }
 
     func close() {

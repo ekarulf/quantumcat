@@ -162,7 +162,7 @@ private struct HomeView: View {
                         guard !working, !tunnel.busy, tunnel.idle else { return }
                         working = true
                         do {
-                            try await Task.detached { try Pairing.discardRejectedServer(pin) }.value
+                            try await tunnel.discard(pin, local: local)
                             loaded = false
                         } catch {
                             tunnel.errorMessage = error.localizedDescription
@@ -173,7 +173,7 @@ private struct HomeView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
-                Text("Your device identity will stay on this device. Import the server file again to pair. An old QuantumCat VPN profile may remain in Settings.")
+                Text("Your device identity stays on this device. QuantumCat will remove missing pairings from its saved VPN settings. To pair again, import and verify the server file.")
             }
             .alert("Remove this pairing?", isPresented: $removing) {
                 Button("Remove", role: .destructive) {
@@ -404,8 +404,8 @@ private struct HomeView: View {
 
     private func reload() async {
         if !loaded { await loadIdentity() }
-        if candidate == nil, let local, loadError != nil || !servers.isEmpty {
-            await tunnel.refresh(servers: servers, local: local)
+        if candidate == nil, let local {
+            await tunnel.refresh(servers: loaded ? servers : nil, local: local)
         }
     }
 
@@ -426,6 +426,8 @@ private struct HomeView: View {
             if let identity {
                 mode = identity.mode
                 local = try Pairing.descriptor(for: identity)
+            } else {
+                local = nil
             }
             let pins = try await Task.detached { try Pairing.loadServers() }.value
             servers = pins

@@ -2,6 +2,10 @@ import Combine
 import Foundation
 import NetworkExtension
 
+private extension NEVPNStatus {
+    var idle: Bool { self == .invalid || self == .disconnected }
+}
+
 @MainActor
 final class TunnelController: ObservableObject {
     @Published private(set) var status: NEVPNStatus = .disconnected
@@ -13,12 +17,13 @@ final class TunnelController: ObservableObject {
     private var manager: NETunnelProviderManager?
     private var pathRequest = 0
     private var stopping = false
+    private var pendingRepairIdentity: String?
     #if DEBUG
     private var requestedTest = false
     #endif
     private var providerID: String { Bundle.main.bundleIdentifier! + ".PacketTunnel" }
 
-    var idle: Bool { status == .invalid || status == .disconnected }
+    var idle: Bool { status.idle }
     var statusLabel: String {
         switch status {
         case .connecting: "Connecting"
@@ -43,22 +48,31 @@ final class TunnelController: ObservableObject {
         return TunnelSelection(configuration: config.providerConfiguration)
     }
 
-    // Keep a running tunnel stoppable even when a pin is damaged or removed.
-    // Only reuse inactive profiles with this device's identity and known pins.
-    private func profile(for servers: [Peer], local: Peer) async throws -> NETunnelProviderManager? {
+    // A stale selection still belongs to this device. Connect replaces it with
+    // the checked, paired servers instead of creating another VPN profile.
+    private func loadProfile(for local: Peer, pruningTo trusted: [Peer]? = nil) async throws -> NETunnelProviderManager? {
         #if targetEnvironment(simulator)
         // The simulator can exercise enrollment but has no usable packet VPN.
         return nil
         #else
-        let known = Set(servers.map(\.peerID))
         let profiles = try await NETunnelProviderManager.loadAllFromPreferences()
-        let matches = profiles.filter { profile in
-            guard let selection = selection(profile), selection.identity == local.peerID else { return false }
-            return Set(selection.peers).isSubset(of: known) ||
-                (profile.connection.status != .disconnected && profile.connection.status != .invalid)
+        let matches = profiles.filter { selection($0)?.identity == local.peerID }
+        // An active tunnel must stay stoppable even with missing pins.
+        if let active = matches.first(where: { !$0.connection.status.idle }) { return active }
+        var kept: [NETunnelProviderManager] = []
+        for profile in matches {
+            // Settings may have started a tunnel while saving a previous profile.
+            guard profile.connection.status.idle else { return profile }
+            if let trusted, let remaining = selection(profile)?.reconciledServers(local: local, trusted: trusted) {
+                if remaining.isEmpty {
+                    try await profile.removeFromPreferences()
+                    continue
+                }
+                try await save(profile, servers: remaining, local: local, enable: false)
+            }
+            kept.append(profile)
         }
-        return matches.first { $0.connection.status != .disconnected && $0.connection.status != .invalid }
-            ?? matches.first
+        return kept.first(where: \.isEnabled) ?? kept.first
         #endif
     }
 
@@ -68,14 +82,18 @@ final class TunnelController: ObservableObject {
         readStatus()
     }
 
-    func refresh(servers: [Peer], local: Peer) async {
+    func refresh(servers: [Peer]?, local: Peer) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
+        // nil means a failed load. Only a complete load can authorize pruning,
+        // including the empty list after discarding the last pin.
+        let trusted = pendingRepairIdentity == local.peerID ? servers : nil
         do {
-            adopt(try await profile(for: servers, local: local))
+            adopt(try await loadProfile(for: local, pruningTo: trusted))
+            if trusted != nil, idle { pendingRepairIdentity = nil }
         } catch {
-            errorMessage = "Couldn’t read VPN settings. \(error.localizedDescription)"
+            errorMessage = "Couldn’t \(trusted == nil ? "read" : "update") VPN settings. \(error.localizedDescription)"
         }
     }
 
@@ -101,7 +119,7 @@ final class TunnelController: ObservableObject {
         do {
             let chosen = servers.filter { selected.contains($0.peerID) }
             guard chosen.count == selected.count, !chosen.isEmpty else { throw QCatError("Check the selected servers.") }
-            let profile = try await profile(for: servers, local: local) ?? NETunnelProviderManager()
+            let profile = try await loadProfile(for: local) ?? NETunnelProviderManager()
             adopt(profile)
             guard idle else { return }
             if Set(configuredIDs) != selected || !profile.isEnabled {
@@ -127,9 +145,19 @@ final class TunnelController: ObservableObject {
         manager.connection.stopVPNTunnel()
         status = .disconnecting
         reports = [:]
-        if manager.connection.status == .disconnected || manager.connection.status == .invalid {
-            readStatus()
+        if manager.connection.status.idle { readStatus() }
+    }
+
+    func discard(_ pin: RejectedServerPin, local: Peer?) async throws {
+        guard idle, !busy else { throw QCatError("Disconnect the VPN before removing a pairing.") }
+        busy = true
+        defer { busy = false }
+        if let local {
+            adopt(try await loadProfile(for: local))
+            guard idle else { throw QCatError("Disconnect the VPN before removing a pairing.") }
         }
+        try await Task.detached { try Pairing.discardRejectedServer(pin) }.value
+        pendingRepairIdentity = local?.peerID
     }
 
     func remove(server: Peer, servers: [Peer], local: Peer) async -> Bool {
@@ -137,18 +165,9 @@ final class TunnelController: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            adopt(try await profile(for: servers, local: local))
+            let remaining = servers.filter { $0.peerID != server.peerID }
+            adopt(try await loadProfile(for: local, pruningTo: remaining))
             guard idle else { throw QCatError("Disconnect the VPN before removing a pairing.") }
-            if let manager, configuredIDs.contains(server.peerID) {
-                let remaining = servers.filter { configuredIDs.contains($0.peerID) && $0.peerID != server.peerID }
-                if remaining.isEmpty {
-                    try await manager.removeFromPreferences()
-                    adopt(nil)
-                } else {
-                    try await save(manager, servers: remaining, local: local, enable: false)
-                    adopt(manager)
-                }
-            }
             try Pairing.removeServer(server)
             return true
         } catch {
@@ -173,11 +192,11 @@ final class TunnelController: ObservableObject {
         guard !stopping else { stopping = false; return }
         let identifier = ObjectIdentifier(connection)
         connection.fetchLastDisconnectError { [weak self] error in
+            guard let error else { return }
             Task { @MainActor in
                 guard let self, self.idle, let current = self.manager?.connection,
                       ObjectIdentifier(current) == identifier else { return }
-                self.errorMessage = error?.localizedDescription
-                    ?? "The VPN disconnected. Check that qcat serve is running and this device is authorized."
+                self.errorMessage = error.localizedDescription
             }
         }
     }

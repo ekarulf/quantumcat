@@ -42,4 +42,12 @@ struct TunnelSelection {
         self.identity = identity
         self.peers = peers
     }
+
+    // Keep the saved order and selection. Only verified pins supply metadata.
+    // nil leaves the profile alone, while an empty list removes it.
+    func reconciledServers(local: Peer, trusted: [Peer]) -> [Peer]? {
+        guard identity == local.peerID else { return nil }
+        let remaining = peers.compactMap { id in trusted.first { $0.peerID == id } }
+        return remaining.count == peers.count ? nil : remaining
+    }
 }

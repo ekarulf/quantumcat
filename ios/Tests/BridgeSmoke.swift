@@ -23,23 +23,52 @@ struct BridgeSmoke {
         var route = PhysicalRoute()
         let a = NWEndpoint.hostPort(host: "192.0.2.1", port: 1)
         let b = NWEndpoint.hostPort(host: "2001:db8::1", port: 1)
-        guard !route.changed(name: "en0", index: 4, gateways: [a, b]) else {
-            throw QCatError("Initial interface forced a rebind.")
+        route.lostPath()
+        guard !route.hasStarted, route.generation == 0,
+              route.update(name: "en0", index: 4, gateways: [a, b]) == .start else {
+            throw QCatError("Startup did not wait for the first available interface.")
         }
+        let initial = route.generation
         for _ in 0..<100 {
-            guard !route.changed(name: "en0", index: 4, gateways: []),
-                  !route.changed(name: "en0", index: 4, gateways: [b, a]) else {
+            guard route.update(name: "en0", index: 4, gateways: []) == .unchanged,
+                  route.update(name: "en0", index: 4, gateways: [b, a]) == .unchanged,
+                  route.generation == initial else {
                 throw QCatError("A duplicate path update restarted direct discovery.")
             }
         }
-        guard route.changed(name: "pdp_ip0", index: 7, gateways: []),
-              !route.changed(name: "pdp_ip0", index: 7, gateways: []),
-              route.changed(name: "en0", index: 4, gateways: [a]),
-              route.changed(name: "en0", index: 4, gateways: [b]),
-              route.changed(name: "en0", index: 5, gateways: [b]) else {
+        guard route.update(name: "pdp_ip0", index: 7, gateways: []) == .handoff,
+              route.generation != initial,
+              route.update(name: "pdp_ip0", index: 7, gateways: []) == .unchanged,
+              route.update(name: "en0", index: 4, gateways: [a]) == .handoff,
+              route.update(name: "en0", index: 4, gateways: [b]) == .handoff,
+              route.update(name: "en0", index: 5, gateways: [b]) == .handoff else {
             throw QCatError("Missed a network transition.")
         }
-        print("Ignored duplicate paths and detected interface and gateway changes.")
+        let beforeLoss = route.generation
+        route.lostPath()
+        guard route.generation != beforeLoss,
+              route.update(name: "en0", index: 5, gateways: [b]) == .handoff else {
+            throw QCatError("Reused a stale bootstrap after the network returned.")
+        }
+        print("Verified initial route, duplicate events, handoffs and offline recovery.")
+    }
+
+    static func checkPacketDelivery() throws {
+        var delivery = PacketDelivery()
+        guard let first = delivery.record(written: false), first > 0,
+              delivery.record(written: true) == 0,
+              delivery.record(written: false) == first else {
+            throw QCatError("A single failed packet write disrupted the next packet.")
+        }
+        for _ in 2...7 {
+            guard let delay = delivery.record(written: false), delay > 0 && delay <= 0.25 else {
+                throw QCatError("Unbounded or premature packet delivery backoff.")
+            }
+        }
+        guard delivery.record(written: false) == nil else {
+            throw QCatError("Persistent packet write failures were ignored.")
+        }
+        print("Verified isolated and repeated packet write failures.")
     }
 
     static func startServer(for client: Peer) throws -> Peer {
@@ -56,6 +85,7 @@ struct BridgeSmoke {
 
     static func run() throws {
         try checkPathChanges()
+        try checkPacketDelivery()
         let files = FileManager.default
         try files.createDirectory(at: directory, withIntermediateDirectories: false,
                                   attributes: [.posixPermissions: 0o700])
@@ -88,10 +118,18 @@ struct BridgeSmoke {
             unexpected.close()
             throw QCatError("The bridge accepted a mismatched server pin.")
         }
+        try checkPartialStartup(client, server, other)
         let group = try PacketGroup(peerIDs: [server.peerID, other.peerID], identityID: client.peerID)
         defer { group.close() }
         let session = group.sessions[0]
-        let second = group.sessions[1]
+        // Simulate a handoff while the second bootstrap is still pending.
+        let old = group.sessions[1]
+        old.close()
+        let second = try group.reopen(old)
+        guard second !== old, group.sessions[0] === session, group.local == session.local,
+              (try? group.reopen(old)) == nil else {
+            throw QCatError("Reopening one bootstrap invalidated an unrelated session.")
+        }
         var packet = Data(repeating: 0, count: 40)
         packet[0] = 0x60
         guard group.destination(for: packet) == nil, group.destination(for: packet.prefix(19)) == nil else {
@@ -133,6 +171,38 @@ struct BridgeSmoke {
             Thread.sleep(forTimeInterval: 0.1)
         }
         throw QCatError("The tunnel stayed connected after unpairing.")
+    }
+
+    static func checkPartialStartup(_ client: Peer, _ a: Peer, _ b: Peer) throws {
+        let ids = [b.peerID, a.peerID]
+        guard let saved = TunnelSelection(configuration: ["peerIDs": ids, "identityID": client.peerID]),
+              saved.reconciledServers(local: client, trusted: [a, b]) == nil,
+              saved.reconciledServers(local: b, trusted: [a]) == nil,
+              saved.reconciledServers(local: client, trusted: [])?.isEmpty == true else {
+            throw QCatError("Invalid VPN profile reconciliation.")
+        }
+        let url = try Pairing.serverURL(for: b.peerID)
+        try Data("damaged test pin".utf8).write(to: url)
+        do {
+            _ = try Pairing.loadServers()
+            throw QCatError("Expected a rejected pin.")
+        } catch let pin as RejectedServerPin {
+            try Pairing.discardRejectedServer(pin)
+        }
+        let remaining = saved.reconciledServers(local: client, trusted: try Pairing.loadServers())
+        guard remaining?.map(\.peerID) == [a.peerID],
+              (try? PacketGroup(peerIDs: [b.peerID], identityID: client.peerID)) == nil,
+              (try? PacketGroup(peerIDs: ids, identityID: b.peerID)) == nil else {
+            throw QCatError("Failed to isolate a missing pin or reject a wrong local identity.")
+        }
+        let group = try PacketGroup(peerIDs: saved.peers, identityID: client.peerID)
+        defer { group.close() }
+        guard group.unavailable == [b.peerID], group.sessions.map(\.peerID) == [a.peerID] else {
+            throw QCatError("A stale VPN profile did not keep exactly the healthy peer.")
+        }
+        try group.sessions[0].start()
+        try Pairing.saveServer(b)
+        print("Connected the healthy peer after discarding the other saved pin.")
     }
 
     static func checkPairings(_ server: Peer, _ other: Peer) throws {

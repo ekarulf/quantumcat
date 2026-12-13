@@ -14,7 +14,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var updatingRoutes = false
     private var monitor: NWPathMonitor?
     private var interface: NWInterface?
-    private var observedPath = false
     private var route = PhysicalRoute()
     private var rebind: DispatchWorkItem?
     #if DEBUG
@@ -36,31 +35,63 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 let group = try PacketGroup(peerIDs: selection.peers, identityID: selection.identity)
                 self.active = group
                 self.pending = completionHandler
-                self.starting = Set(selection.peers)
+                self.starting = Set(group.sessions.map(\.peerID))
                 self.watchPath(group)
-                for session in group.sessions {
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        let result = Result { try session.start() }
-                        self.control.async {
-                            guard self.active === group else { return }
-                            self.starting.remove(session.peerID)
-                            switch result {
-                            case .success:
-                                self.ready.insert(session.peerID)
-                                self.updateRoutes(group)
-                            case .failure(let error):
-                                if self.starting.isEmpty && self.ready.isEmpty {
-                                    self.fail(error)
-                                } else {
-                                    self.readers.async { session.close() }
-                                }
-                            }
-                        }
-                    }
-                }
+                self.scheduleStartupTimeouts(group)
             } catch {
                 completionHandler(error)
             }
+        }
+    }
+
+    private func scheduleStartupTimeouts(_ group: PacketGroup) {
+        control.asyncAfter(deadline: .now() + 10) { [weak self, weak group] in
+            guard let self, let group, self.active === group, !self.route.hasStarted else { return }
+            self.fail(QCatError("No usable network. Check your connection and try again."))
+        }
+        // A flapping network must not restart initial handshakes forever.
+        control.asyncAfter(deadline: .now() + 45) { [weak self, weak group] in
+            guard let self, let group, self.active === group, !self.starting.isEmpty else { return }
+            if self.ready.isEmpty {
+                self.fail(QCatError("Timed out connecting to the selected servers."))
+            } else {
+                self.cancelStarting(group)
+                self.starting.removeAll()
+            }
+        }
+    }
+
+    private func start(_ session: PacketSession, in group: PacketGroup) {
+        let generation = route.generation
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try session.start() }
+            self.control.async {
+                guard self.active === group, self.route.generation == generation,
+                      self.starting.contains(session.peerID) else { return }
+                switch result {
+                case .success:
+                    self.starting.remove(session.peerID)
+                    self.ready.insert(session.peerID)
+                    self.updateRoutes(group)
+                case .failure(let error):
+                    self.startFailed(session, error: error)
+                }
+            }
+        }
+    }
+
+    private func startFailed(_ session: PacketSession, error: Error) {
+        starting.remove(session.peerID)
+        if starting.isEmpty && ready.isEmpty {
+            fail(error)
+        } else {
+            readers.async { session.close() }
+        }
+    }
+
+    private func cancelStarting(_ group: PacketGroup) {
+        for session in group.sessions where starting.contains(session.peerID) {
+            readers.async { session.close() }
         }
     }
 
@@ -120,17 +151,21 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // keeps backpressure and bounds queued memory to one packet per peer.
         readers.async { [weak self] in
             var buffer = [UInt8](repeating: 0, count: 1280)
+            var delivery = PacketDelivery()
             while true {
                 let n = qc_receive(session.handle, &buffer, 1280)
                 guard n > 0, let self else { break }
-                let written = autoreleasepool {
+                let written: Bool? = autoreleasepool {
                     let packet = NEPacket(data: Data(buffer.prefix(Int(n))), protocolFamily: sa_family_t(AF_INET6))
                     return self.control.sync {
-                        guard self.active === group, self.ready.contains(session.peerID) else { return false }
+                        guard self.active === group, self.ready.contains(session.peerID) else { return nil }
                         return self.packetFlow.writePacketObjects([packet])
                     }
                 }
-                if !written { break }
+                guard let written else { return }
+                guard let pause = delivery.record(written: written) else { break }
+                // Back off only this peer's worker, never the provider control queue.
+                if pause > 0 { Thread.sleep(forTimeInterval: pause) }
             }
             guard let self else { return }
             self.control.async {
@@ -150,21 +185,30 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let monitor = NWPathMonitor(prohibitedInterfaceTypes: [.loopback, .other])
         monitor.pathUpdateHandler = { [weak self, weak group] path in
             guard let self, let group, self.active === group else { return }
-            let initial = !self.observedPath
-            self.observedPath = true
             guard path.status == .satisfied,
                   let link = path.availableInterfaces.first(where: { path.usesInterfaceType($0.type) }) else {
                 self.rebind?.cancel()
+                if self.interface != nil {
+                    self.route.lostPath()
+                    self.cancelStarting(group)
+                }
                 self.interface = nil
                 return
             }
-            let wasOffline = !initial && self.interface == nil
             self.interface = link
-            // Give netmon the new interface immediately. Debounce only the
-            // disruptive socket rebind while iOS finishes changing routes.
+            let action = self.route.update(name: link.name, index: link.index, gateways: path.gateways)
+            // Install the physical interface hint before any worker opens sockets.
             for session in group.sessions { qc_network(session.handle, link.name, 0) }
-            if self.route.changed(name: link.name, index: link.index, gateways: path.gateways) || wasOffline {
+            switch action {
+            case .start:
+                for session in group.sessions { self.start(session, in: group) }
+            case .handoff:
+                // The Go maintenance loop starts only after authentication.
+                // Replace unfinished starts while keeping live sessions intact.
+                self.cancelStarting(group)
                 self.scheduleRebind(group)
+            case .unchanged:
+                break
             }
         }
         self.monitor = monitor
@@ -179,7 +223,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         rebind?.cancel()
         let item = DispatchWorkItem { [weak self, weak group] in
             guard let self, let group, self.active === group, let link = self.interface else { return }
-            for session in group.sessions { qc_network(session.handle, link.name, 1) }
+            for session in group.sessions {
+                if self.ready.contains(session.peerID) {
+                    qc_network(session.handle, link.name, 1)
+                } else if self.starting.contains(session.peerID) {
+                    do {
+                        let fresh = try group.reopen(session)
+                        qc_network(fresh.handle, link.name, 0)
+                        self.start(fresh, in: group)
+                    } catch {
+                        self.startFailed(session, error: error)
+                    }
+                }
+            }
         }
         rebind = item
         control.asyncAfter(deadline: .now() + .milliseconds(350), execute: item)
@@ -215,6 +271,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             #endif
             guard messageData == Data("status".utf8) else { completionHandler?(nil); return }
             var reports: [String: ConnectionReport] = [:]
+            for id in group.unavailable {
+                reports[id] = ConnectionReport(path: "Unavailable", network: self.networkName,
+                                               lastRenewal: nil, usingEnclave: group.usingEnclave)
+            }
             for session in group.sessions {
                 let timestamp = qc_last_renewal(session.handle)
                 let path: String
@@ -224,7 +284,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     path = "Connecting"
                 } else if !self.ready.contains(session.peerID) {
                     path = "Unavailable"
-                } else if self.observedPath && self.interface == nil {
+                } else if self.interface == nil {
                     path = "Waiting for network"
                 } else if !self.installed.contains(session.peerID) {
                     path = "Connecting"
@@ -254,7 +314,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         #endif
         rebind?.cancel()
         rebind = nil
-        observedPath = false
         route = PhysicalRoute()
         monitor?.cancel()
         monitor = nil

@@ -96,8 +96,15 @@ for development installs, select the device in Xcode and run the scheme.
    Short IDs distinguish matching names. Verify the full ID when pairing.
 
 **Disconnect** stops the whole VPN. To change the active set, disconnect,
-change the checkmarks and reconnect. A failed handshake shows **Unavailable**
-while other reachable servers keep working. Reconnect to retry failed servers.
+change the checkmarks and reconnect. A missing pairing or failed handshake
+leaves that server unavailable while other verified servers can connect. If
+no selected pairing works, the tunnel does not start. Reconnect to retry
+failed servers. A normal disconnect in Settings does not trigger an alert.
+
+If a saved pairing is damaged, disconnect and confirm **Remove invalid
+server file**. Once the remaining pairings load, QuantumCat updates its
+inactive profiles for this device. Verify the server again to restore access.
+
 While disconnected, open **Pairing details** and tap **Remove this server**
 to remove its pairing and update the saved VPN configuration. The phone
 identity and other pairings remain. To revoke access, run
@@ -122,8 +129,11 @@ identity and other pairings remain. To revoke access, run
   session's wire address and adjusts checksums in both directions. Each session
   has independent keys, renewal, discovery, queues and UDP flow state. Duplicate
   identities and conflicting destination addresses are rejected. The bridge
-  accepts plain IPv6 TCP and UDP with a 1280-byte MTU. The transport can use
-  direct UDP or a DERP relay. Relays can observe connection metadata.
+  accepts plain IPv6 TCP and UDP with a 1280-byte MTU. It hands one packet
+  at a time to WireGuard so outbound packets fit its small buffer pool. The
+  receive buffer still fits large DERP handshakes. An isolated write failure
+  drops one packet. Eight consecutive failures stop that peer. Relays can
+  observe connection metadata.
 - Native UDP works with existing `qcat serve --udp` mappings. A datagram may
   carry **0–1,232 bytes**. The bridge wraps it in one or two QUD1 frames and
   validates checksums and reply ports before delivering it. Only flows opened
@@ -131,18 +141,21 @@ identity and other pairings remain. To revoke access, run
   a two-minute idle timeout. Delivery is best effort. IP fragments, extension
   headers and SOCKS5 UDP ASSOCIATE are unsupported. UDP port 1 is independent
   of the reserved TCP proxy port.
-- On network changes the provider binds new outer sockets to the current
-  physical interface reported by the iOS path monitor and checks
-  encrypted reachability. A successful handoff keeps the existing lease.
+- The provider waits up to 10 seconds for the initial physical interface
+  before starting handshakes. A handoff restarts unfinished handshakes on
+  the new interface. The initial connection window is bounded at 45 seconds.
+  Connected sessions rebind their outer sockets and check encrypted
+  reachability. A successful handoff keeps the existing lease.
   Failure prompts reauthentication and retry. If a connection starts or
   recovers on a relay, the phone advertises its direct endpoints immediately
   and probes the peer’s known addresses.
-  The delay between attempts doubles from 1 second to 2, 4, 8, 16, 32, 64,
-  128, 256 and finally 512 seconds.
-  It keeps retrying every 512 seconds until direct connectivity returns or
-  the tunnel stops. A new interface, a gateway change or a return from
-  offline restarts the sequence. Duplicate path notifications do not.
-  The 30-second health check also detects a fallback to relay without a network change.
+  The delay between attempts doubles from 1 second to 2, 4, 8, 16, 32,
+  64 and 128 seconds. It then stays at 128 seconds while relayed. A new
+  interface, gateway change or return from offline restarts the sequence.
+  Duplicate path notifications leave the timer alone. Each successful
+  30-second health check inspects the current path, even during backoff.
+  Seeing Direct clears the timer. A later check that detects a silent return
+  to a relay starts a fresh discovery attempt and retries one second later.
   The relay stays available when direct UDP is blocked. The app displays the network,
   transport path and, under **Tunnel details**, the signing key type and most
   recent renewal that passed the encrypted probe. The provider runs while
@@ -160,10 +173,11 @@ go vet ./...
 ```
 
 The macOS tests exercise two servers with local relays and fresh identities.
-They check legacy pins and VPN settings, TCP echoes over renewal, and isolation
-when a server is removed. The Go tests run two TCP streams and reuse one UDP
-socket across two servers on identical service ports. The tests leave the
-user's qcat identity, Keychain and VPN preferences alone.
+They check path changes, packet write failures, recovery from a missing pin,
+saved selections, TCP echoes over renewal and isolation after unpairing.
+The Go tests run two TCP streams and reuse one UDP socket across two servers
+on identical service ports. The tests leave the user's qcat identity,
+Keychain and VPN preferences alone.
 
 On a fresh Debug simulator run `IdentityTests` for enrollment. Separately,
 run `ServerTests` on another fresh installation with two distinct public
