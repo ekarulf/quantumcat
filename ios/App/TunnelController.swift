@@ -25,6 +25,15 @@ final class TunnelController: ObservableObject {
     private var providerID: String { Bundle.main.bundleIdentifier! + ".PacketTunnel" }
 
     var idle: Bool { status.idle }
+    var needsRuleRepair: Bool {
+        guard onDemandEnabled else { return false }
+        guard let manager, let saved = selection(manager),
+              let config = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              let policy = try? OnDemand(configuration: config.providerConfiguration, selection: saved)
+        else { return true }
+        return !policy.matches(manager)
+    }
+
     var hasLegacyRoutes: Bool {
         guard !idle, let config = manager?.protocolConfiguration as? NETunnelProviderProtocol else { return false }
         return config.providerConfiguration?["peerHosts"] == nil
@@ -41,7 +50,9 @@ final class TunnelController: ObservableObject {
     }
 
     func label(for id: String) -> String {
-        if idle && onDemandEnabled && configuredIDs.contains(id) { return "On Demand" }
+        if idle && onDemandEnabled && configuredIDs.contains(id) {
+            return needsRuleRepair ? "Check On Demand settings" : "On Demand"
+        }
         guard !idle, configuredIDs.contains(id) else { return "Disconnected" }
         guard status == .connected else { return statusLabel }
         guard let report = reports[id] else { return "Checking tunnel…" }
@@ -126,12 +137,12 @@ final class TunnelController: ObservableObject {
         try await profile.loadFromPreferences()
     }
 
-    // Save rules without dialing. A later DNS lookup starts the extension
+    // Save rules without dialing. A later connection by name can start the extension
     // through the system even if the app has quit. Turning the feature off must
     // work even if a selected peer can no longer be loaded.
     @discardableResult
     func setOnDemand(_ enabled: Bool, servers: [Peer], selected: Set<String>, local: Peer) async -> Bool {
-        // Allow opt-out before disconnecting. A background lookup could
+        // Allow opt-out before disconnecting. A background connection could
         // otherwise start the tunnel again before the user can disable it.
         guard !busy, !enabled || idle else { return false }
         busy = true
@@ -148,8 +159,9 @@ final class TunnelController: ObservableObject {
                 let profile = existing ?? NETunnelProviderManager()
                 try await save(profile, servers: chosen, local: local, enable: true, onDemand: true)
                 adopt(profile)
-                guard onDemandEnabled, Set(configuredIDs) == selected else {
-                    throw QCatError("The saved VPN profile changed. Review the selected servers.")
+                let policy = try OnDemand(servers: chosen)
+                guard Set(configuredIDs) == selected, policy.matches(profile) else {
+                    throw QCatError("The saved VPN rules don’t match the selected servers. Turn VPN On Demand off and enable it again.")
                 }
             } else if let profile = existing {
                 profile.isOnDemandEnabled = false

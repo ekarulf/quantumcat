@@ -123,7 +123,7 @@ private struct HomeView: View {
             } message: {
                 let names = chosen.map(\.hostname).joined(separator: ", ")
                 let action = enabling
-                    ? "A lookup for any of these names or their subdomains can connect all checked servers."
+                    ? "An app that connects by name to one of these hosts or its subdomains can start the VPN for all checked servers."
                     : "QuantumCat will connect to the checked servers."
                 Text("\(action)\n\n\(names)\n\nThis may disconnect another VPN. All apps on this Mac can reach the connected servers’ published ports.")
             }
@@ -219,7 +219,7 @@ private struct HomeView: View {
                         .labelsHidden().toggleStyle(.checkbox).disabled(locked)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(peer.name).fontWeight(.medium).lineLimit(1)
-                            Text(serverStatus(peer)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(tunnel.label(for: peer.peerID)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
                     .padding(.vertical, 3)
@@ -232,11 +232,6 @@ private struct HomeView: View {
             Button("Add Server…", systemImage: "plus") { importing = true }
                 .keyboardShortcut("o").frame(maxWidth: .infinity, alignment: .leading).padding()
         }
-    }
-
-    private func serverStatus(_ peer: Peer) -> String {
-        if tunnel.idle && tunnel.onDemandEnabled && selected.contains(peer.peerID) { return "On Demand" }
-        return tunnel.label(for: peer.peerID)
     }
 
     private func connection(_ local: Peer) -> some View {
@@ -268,12 +263,14 @@ private struct HomeView: View {
         } footer: {
             if tunnel.onDemandEnabled && chosen.count != selected.count {
                 Text("Some configured servers are missing. Turn off VPN On Demand to update the selection.")
+            } else if tunnel.needsRuleRepair {
+                Text("The saved VPN rules don’t match the selected hostnames. Turn off VPN On Demand, disconnect and enable it again.")
             } else if tunnel.onDemandEnabled {
-                Text("Looking up a checked server connects the selected group. To change the selection, turn off VPN On Demand and disconnect.")
+                Text("Apps that connect by name can start the VPN. Apps that resolve names separately may need you to connect first. To change servers, turn off VPN On Demand and disconnect.")
             } else if !tunnel.idle {
                 Text("Disconnect to change the selection or enable VPN On Demand.")
             } else {
-                Text("Check servers in the sidebar. Enable VPN On Demand to connect when an app looks up a checked hostname.")
+                Text("Check servers in the sidebar. VPN On Demand lets compatible apps start the VPN by connecting to a checked hostname.")
             }
         }
     }
@@ -308,7 +305,7 @@ private struct HomeView: View {
         Section {
             CopyField("Hostname", peer.hostname)
             CopyField("IPv6 address", peer.address)
-            LabeledContent("Connection", value: serverStatus(peer))
+            LabeledContent("Connection", value: tunnel.label(for: peer.peerID))
             if let renewal = tunnel.reports[peer.peerID]?.lastRenewal {
                 LabeledContent("Last verified renewal") { Text(renewal, format: .dateTime.hour().minute().second()) }
             }

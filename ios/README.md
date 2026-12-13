@@ -90,11 +90,21 @@ and turn on **VPN On Demand**. Review the names and tap **Enable**. If iOS
 asks to add the VPN configuration, approve it to continue. This can affect
 another VPN. Saving the rules does not initiate a manual connection.
 
-For example, select the server `mini` and copy **Server hostname**. Enter
-`mini.qcat.internal` and port 22 in an SSH client that uses system DNS.
-A matching lookup can start the tunnel for **all checked servers**. Using
-an IP address, a cached answer or an app's own resolver can bypass the
-trigger. Changing networks alone does not start the tunnel.
+Select a server such as `mini` and copy **Server hostname**. A compatible
+app connecting to `mini.qcat.internal` can start the tunnel for **all checked
+servers**. Changing networks alone does not start the tunnel.
+
+The app must [connect by name](https://developer.apple.com/documentation/technotes/tn3151-choosing-the-right-networking-api).
+For example, `NWConnection` can pass the hostname to iOS. An SSH client that
+first resolves the name, even with system DNS, and then opens a socket to
+an IP address can miss the trigger. The same name can work in that client
+once the tunnel is active.
+
+If an app fails to wake the VPN, confirm the server says **On Demand**.
+Try a connection from another app, such as opening a known web service
+on that hostname in Safari. Check the server status in QuantumCat. If
+Safari starts the VPN, retry the first app while connected. There is no
+need to change your pairing or device identity.
 
 - iOS [matches whole domain labels by suffix](https://developer.apple.com/documentation/networkextension/neevaluateconnectionrule).
   A subdomain can also wake the VPN. The tunnel responds with an IPv6 address
@@ -103,12 +113,24 @@ trigger. Changing networks alone does not start the tunnel.
   names would match, the app adds an identity suffix to distinguish them.
   Copy the displayed name. The suffix stays with that pairing when you
   uncheck or remove the other server.
-- **Disconnect** stops the current tunnel. A background lookup can start
+- **Disconnect** stops the current tunnel. A background connection can start
   it again. To prevent this, turn off **VPN On Demand** before disconnecting.
   Do both before changing the selection or removing a pairing.
 - Existing pairings remain valid. A profile saved by an older build can
   still connect by IPv6 from Settings. Connect once from QuantumCat or enable
   On Demand to save hostnames. Manual connections can use these names too.
+
+### Opening WebSSH from Shortcuts
+
+For a client that only resolves the private name after connection, make a
+shortcut for that server. In Apple Shortcuts, use [Set VPN](https://support.apple.com/en-us/101583)
+to connect the QuantumCat profile, then **Open URLs** with a
+[WebSSH link](https://webssh.net/documentation/guides/ssh-apple-shortcuts-iphone/)
+such as `webssh://user@mini.qcat.internal:22`. Substitute your username and
+the copied hostname. Keep credentials in the SSH client and verify the SSH host key.
+This explicitly connects the profile's entire saved set when you run the
+shortcut. If the SSH client opens too early, add a short **Wait** between
+the actions.
 
 ## Connect to several servers
 

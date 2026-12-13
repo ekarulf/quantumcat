@@ -179,7 +179,7 @@ private struct HomeView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 let action = enablingOnDemand
-                    ? "A lookup for any of these names or their subdomains can connect all checked servers."
+                    ? "An app that connects by name to one of these hosts or its subdomains can start the VPN for all checked servers."
                     : "Connect to the checked servers?"
                 Text("\(action)\n\n\(chosen.map(\.hostname).joined(separator: ", "))\n\nAll apps can reach their published ports. This may disconnect another VPN.")
             }
@@ -406,10 +406,12 @@ private struct HomeView: View {
         } footer: {
             if tunnel.onDemandEnabled && !canStart {
                 Text("A saved server is missing. Turn off VPN On Demand to update the selection.")
+            } else if tunnel.needsRuleRepair {
+                Text("The saved VPN rules don’t match the selected hostnames. Turn off VPN On Demand, disconnect and enable it again.")
             } else if tunnel.onDemandEnabled {
-                Text("Looking up a checked hostname connects the selected servers. To change the selection, turn off VPN On Demand and disconnect.")
+                Text("Apps that connect by name can start the VPN. Apps that resolve names separately may need you to connect first. To change servers, turn off VPN On Demand and disconnect.")
             } else if tunnel.idle {
-                Text("Tap a server for its hostname. VPN On Demand connects when an app looks up a checked hostname.")
+                Text("Tap a server for its hostname. VPN On Demand lets compatible apps start the VPN by connecting to a checked hostname.")
             } else {
                 Text("Disconnect to change servers or enable VPN On Demand.")
             }

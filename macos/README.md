@@ -1,9 +1,9 @@
 # QuantumCat for macOS
 
 Use a paired server by name from other apps. With **VPN On Demand** enabled,
-opening `ssh user@mini.qcat.internal` can start the VPN and connect to the
-SSH service published by `mini`. The Mac app uses the same protocol as the
-CLI and iOS app, with its own Secure Enclave identity and pairing store.
+a compatible app connecting to `mini.qcat.internal` can start the VPN.
+The Mac app uses the same protocol as the CLI and iOS app. It keeps its
+own Secure Enclave identity and pairings.
 
 This is an experimental Apple Silicon preview for macOS 26 or later.
 Use test services and keep SSH host verification or application TLS enabled.
@@ -62,8 +62,11 @@ macOS VPN configuration prompt. Enabling another VPN can interrupt an
 existing VPN. Saving the rules does not manually start a connection. You
 can also use **Connect** whenever you want to start the tunnel yourself.
 
-- Use the copied name with an app that uses macOS name resolution. Plain IP
-  addresses, custom DNS clients and cached results can bypass the trigger.
+- Use the copied hostname with an app that
+  [connects by name](https://developer.apple.com/documentation/technotes/tn3151-choosing-the-right-networking-api).
+  An app that resolves a name separately and then connects to an IP address
+  can miss the trigger even if it uses macOS DNS. If necessary, connect
+  manually before using a command like `ssh user@mini.qcat.internal`.
   Network changes alone do not request a connection.
 - One matching request starts the saved set of servers. macOS evaluates
   [whole-label suffixes](https://developer.apple.com/documentation/networkextension/neevaluateconnectionrule),
@@ -78,7 +81,7 @@ can also use **Connect** whenever you want to start the tunnel yourself.
   TTL. Published TCP and UDP ports and the SOCKS5 proxy on TCP port 1 work
   as in the [iOS app](../ios/README.md).
 - Turn off **VPN On Demand** before **Disconnect** to prevent a background
-  lookup from reconnecting. To change the selection, do both first. To revoke
+  connection from restarting it. To change the selection, do both first. To revoke
   the Mac, remove its alias on the server with `qcat peer remove mac`.
 
 ## Verify
@@ -89,9 +92,9 @@ settings. Run `./ios/Tests/run-bridge.sh --enclave` for the shared hardware
 identity, authenticated sessions, and renewal against temporary local servers.
 
 For an end-to-end check on a signed Mac, start disconnected with On Demand
-enabled. Look up an unrelated name and confirm the VPN stays idle. Then run
-`dscacheutil -q host -a name mini.qcat.internal` with the actual copied name.
-Confirm the VPN connects and the returned IPv6 address matches the server
-pane. Try a published port from a second app. Check `scutil --dns` for only
-the expected supplemental domains. Turn off On Demand, disconnect, and
-confirm another lookup does not reconnect.
+enabled. Open an unrelated website and confirm the VPN stays idle. Then open
+a known web service on the copied hostname in Safari. Confirm the VPN connects.
+Once connected, use `dscacheutil -q host -a name mini.qcat.internal` with
+the actual hostname to compare the returned IPv6 address with the server pane.
+Check `scutil --dns` for only the expected supplemental domains. Turn off
+On Demand, disconnect, and confirm a new connection by name leaves the VPN idle.

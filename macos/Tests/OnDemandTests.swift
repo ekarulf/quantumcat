@@ -23,17 +23,46 @@ struct OnDemandTests {
         precondition((try? OnDemand(servers: [])) == nil)
 
         let manager = NETunnelProviderManager()
+        let proto = NETunnelProviderProtocol()
+        proto.providerConfiguration = ["peerHosts": policy.hosts]
+        manager.protocolConfiguration = proto
+        manager.isEnabled = true
         policy.apply(to: manager, enabled: true)
-        let rule = manager.onDemandRules?.first as? NEOnDemandRuleEvaluateConnection
-        let action = rule?.connectionRules?.first
+        let rule = manager.onDemandRules?.first as! NEOnDemandRuleEvaluateConnection
+        let action = rule.connectionRules?.first
         precondition(manager.isOnDemandEnabled && manager.onDemandRules?.count == 1)
-        precondition(rule?.connectionRules?.count == 1 && action?.action == .connectIfNeeded)
+        precondition(rule.connectionRules?.count == 1 && action?.action == .connectIfNeeded)
         precondition(action?.matchDomains == policy.domains && action?.useDNSServers == ["::1"])
+        precondition(policy.matches(manager))
+        let archived = try NSKeyedArchiver.archivedData(withRootObject: rule, requiringSecureCoding: true)
+        let restored = try NSKeyedUnarchiver.unarchivedObject(ofClass: NEOnDemandRuleEvaluateConnection.self,
+                                                              from: archived)!
+        manager.onDemandRules = [restored]
+        precondition(policy.matches(manager))
+        manager.onDemandRules = []
+        precondition(!policy.matches(manager))
+        let restricted = NEOnDemandRuleEvaluateConnection()
+        restricted.connectionRules = [NEEvaluateConnectionRule(matchDomains: policy.domains, andAction: .connectIfNeeded)]
+        manager.onDemandRules = [restricted]
+        precondition(!policy.matches(manager)) // Missing private evaluation resolver.
+        restricted.connectionRules = rule.connectionRules
+        restricted.interfaceTypeMatch = .wiFi
+        manager.onDemandRules = [restricted]
+        precondition(!policy.matches(manager))
+        manager.onDemandRules = [NEOnDemandRuleConnect()]
+        precondition(!policy.matches(manager))
+        manager.onDemandRules = [rule, NEOnDemandRuleConnect()]
+        precondition(!policy.matches(manager))
         let single = try OnDemand(servers: [mini])
         single.apply(to: manager, enabled: true)
+        precondition(!policy.matches(manager) && !single.matches(manager))
+        proto.providerConfiguration = ["peerHosts": single.hosts]
+        manager.protocolConfiguration = proto
+        precondition(single.matches(manager))
         let updated = manager.onDemandRules?.first as? NEOnDemandRuleEvaluateConnection
         precondition(updated?.connectionRules?.first?.matchDomains == [mini.hostname])
         single.apply(to: manager, enabled: false)
+        precondition(!single.matches(manager))
         precondition(!manager.isOnDemandEnabled && (manager.onDemandRules ?? []).isEmpty)
 
         let configuration: [String: Any] = ["identityID": local, "peerIDs": servers.map(\.peerID),

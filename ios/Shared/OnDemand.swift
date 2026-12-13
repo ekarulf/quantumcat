@@ -66,6 +66,23 @@ struct OnDemand {
         return try OnDemand(configuration: configuration, selection: selection)
     }
 
+    // The enabled flag alone doesn't tell us which names the system saved.
+    // Check the profile read back from preferences, including its DNS bindings.
+    func matches(_ profile: NETunnelProviderManager) -> Bool {
+        guard profile.isEnabled, profile.isOnDemandEnabled,
+              let config = profile.protocolConfiguration as? NETunnelProviderProtocol,
+              config.providerConfiguration?["peerHosts"] as? [String: String] == hosts,
+              let rules = profile.onDemandRules, rules.count == 1,
+              let evaluate = rules.first as? NEOnDemandRuleEvaluateConnection,
+              evaluate.interfaceTypeMatch == .any, evaluate.probeURL == nil,
+              (evaluate.ssidMatch ?? []).isEmpty, (evaluate.dnsSearchDomainMatch ?? []).isEmpty,
+              (evaluate.dnsServerAddressMatch ?? []).isEmpty,
+              let actions = evaluate.connectionRules, actions.count == 1,
+              let action = actions.first else { return false }
+        return action.action == .connectIfNeeded && action.matchDomains.sorted() == domains
+            && action.useDNSServers == ["::1"] && action.probeURL == nil
+    }
+
     func apply(to profile: NETunnelProviderManager, enabled: Bool) {
         if enabled {
             let connection = NEEvaluateConnectionRule(matchDomains: domains, andAction: .connectIfNeeded)
