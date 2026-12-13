@@ -274,6 +274,13 @@ each entry in a session's `Peer` map reports its send path.
 records the last successful WireGuard handshake. A session with no running
 backend reports `null`. An empty result (`{}`) means there are no managed sessions.
 
+When a client starts or recovers on a relay, it immediately tries to find a
+direct UDP path. Further attempts wait 1, 2, 4, 8, 16, 32, 64 and then 128
+seconds. The delay stays at 128 seconds while continuously relayed. Every
+successful 30-second health check inspects the path. Seeing a direct path
+clears the delay, so a later fallback can restart discovery at the next
+check. Existing connections keep using the relay during discovery.
+
 For transport logs on stderr, add `--verbose` before positional arguments,
 for example `qcat connect --verbose my-server 22`. Clients need DERP to renew
 even on direct paths. If renewal fails for the full one-hour lease, the server

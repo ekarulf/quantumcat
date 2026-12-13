@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -473,6 +474,52 @@ func TestHandoffDoesNotReportUnverifiedRecovery(t *testing.T) {
 	if !verified || probes != 3 || attempts != 2 || failures != 1 || fmt.Sprint(statuses) != "[true false]" {
 		t.Fatalf("verified=%t probes=%d attempts=%d failures=%d states=%v", verified, probes, attempts, failures, statuses)
 	}
+}
+
+type desktopTestClient struct {
+	start    time.Time
+	attempts []time.Duration
+}
+
+func (*desktopTestClient) Renew(context.Context) error { return errors.New("unexpected renewal") }
+func (*desktopTestClient) RefreshNetwork() error       { return errors.New("unexpected rebind") }
+func (*desktopTestClient) Probe(context.Context) error { return nil }
+
+func (c *desktopTestClient) IsDirect() bool {
+	// Direct for two health checks during a pending 128-second retry.
+	elapsed := time.Since(c.start)
+	return elapsed >= 384*time.Second && elapsed < 444*time.Second
+}
+
+func (c *desktopTestClient) RecheckDirect() bool {
+	if c.IsDirect() {
+		return false
+	}
+	c.attempts = append(c.attempts, time.Since(c.start))
+	return true
+}
+
+// Exercise the CLI entry point. Desktop clients don't supply the mobile
+// path notifications, so a successful probe must detect silent fallback.
+func TestMaintainDesktopDirectDiscovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		client := &desktopTestClient{start: time.Now()}
+		go Maintain(ctx, client, func(err error) { t.Error(err) })
+		time.Sleep(454 * time.Second)
+		cancel()
+		synctest.Wait()
+
+		// The relay retries reach the cap at 127s. A healthy direct path
+		// clears the next timer, so fallback restarts at 450s, not 511s.
+		var want []time.Duration
+		for _, seconds := range []int{0, 1, 3, 7, 15, 31, 63, 127, 255, 383, 450, 451, 453} {
+			want = append(want, time.Duration(seconds)*time.Second)
+		}
+		if !slices.Equal(client.attempts, want) {
+			t.Fatalf("desktop discovery attempts %v, want %v", client.attempts, want)
+		}
+	})
 }
 
 func TestDirectRediscoveryAfterHealthyRelayProbe(t *testing.T) {

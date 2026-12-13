@@ -3,16 +3,26 @@ package transport
 import (
 	"context"
 	"time"
-
-	"github.com/tailscale/tailcat"
 )
 
 const maxDirectRetryDelay = 128 * time.Second
 
-// Maintain refreshes the authenticated lease without closing application flows.
-// Failed attempts leave traffic state intact and retry while the caller lives.
-func Maintain(ctx context.Context, c *tailcat.Client, report func(error)) {
-	MaintainWithEvents(ctx, c, Maintenance{Failed: report})
+type maintenanceClient interface {
+	Renew(context.Context) error
+	Probe(context.Context) error
+	RefreshNetwork() error
+	IsDirect() bool
+	RecheckDirect() bool
+}
+
+// Maintain keeps an authenticated CLI session alive and looks for a direct
+// path while relayed. Recovery preserves existing application sockets.
+func Maintain(ctx context.Context, c maintenanceClient, report func(error)) {
+	MaintainWithEvents(ctx, c, Maintenance{
+		IsDirect:      c.IsDirect,
+		RecheckDirect: c.RecheckDirect,
+		Failed:        report,
+	})
 }
 
 // Maintenance serializes network changes, optional on-demand renewals and
@@ -30,7 +40,7 @@ type Maintenance struct {
 	Failed        func(error)
 }
 
-func MaintainWithEvents(ctx context.Context, c *tailcat.Client, events Maintenance) {
+func MaintainWithEvents(ctx context.Context, c maintenanceClient, events Maintenance) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	watch(ctx, c.Renew, c.Probe, c.RefreshNetwork, RenewInterval, 5*time.Second, ticker.C, time.Now, events)
