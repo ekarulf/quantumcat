@@ -26,6 +26,7 @@ struct OnDemandTests {
         let proto = NETunnelProviderProtocol()
         let configuration: [String: Any] = ["identityID": local, "peerIDs": servers.map(\.peerID),
                                              "peerHosts": policy.hosts]
+        let selection = TunnelSelection(configuration: configuration)!
         proto.providerConfiguration = configuration
         manager.protocolConfiguration = proto
         manager.isEnabled = true
@@ -36,6 +37,8 @@ struct OnDemandTests {
         precondition(rule.connectionRules?.count == 1 && action?.action == .connectIfNeeded)
         precondition(action?.matchDomains == policy.domains && action?.useDNSServers == ["::1"])
         precondition(policy.matches(manager))
+        precondition(policy.verifyOrDisable(manager, selection: selection, identity: local))
+        precondition(manager.isOnDemandEnabled)
         let choices = try ServerReadiness.selected(in: manager, pins: servers, identity: local)
         precondition(choices.map(\.peerID) == servers.map(\.peerID))
         precondition((try? ServerReadiness.selected(in: manager, pins: servers, identity: mini.peerID)) == nil)
@@ -54,6 +57,18 @@ struct OnDemandTests {
         restricted.connectionRules = [NEEvaluateConnectionRule(matchDomains: policy.domains, andAction: .connectIfNeeded)]
         manager.onDemandRules = [restricted]
         precondition(!policy.matches(manager)) // Missing private evaluation resolver.
+        precondition(!policy.verifyOrDisable(manager, selection: selection, identity: local))
+        precondition(!manager.isOnDemandEnabled && (manager.onDemandRules ?? []).isEmpty)
+        precondition(manager.isEnabled) // Manual connections stay available.
+        policy.apply(to: manager, enabled: true)
+        precondition(!policy.verifyOrDisable(manager, selection: selection, identity: mini.peerID))
+        precondition(!manager.isOnDemandEnabled && (manager.onDemandRules ?? []).isEmpty)
+        policy.apply(to: manager, enabled: true)
+        let stale = TunnelSelection(configuration: ["identityID": local, "peerIDs": [office.peerID]])!
+        precondition(!policy.verifyOrDisable(manager, selection: stale, identity: local))
+        precondition(!manager.isOnDemandEnabled && (manager.onDemandRules ?? []).isEmpty)
+        policy.apply(to: manager, enabled: true)
+        print("Passed rollback of unverifiable On Demand rules and preservation of manual VPN access.")
         restricted.connectionRules = rule.connectionRules
         restricted.interfaceTypeMatch = .wiFi
         manager.onDemandRules = [restricted]
@@ -78,7 +93,6 @@ struct OnDemandTests {
         precondition(!manager.isOnDemandEnabled && (manager.onDemandRules ?? []).isEmpty)
         print("Passed shortcut selection, missing pins, mismatched identity, renamed hosts and disabled rules.")
 
-        let selection = TunnelSelection(configuration: configuration)!
         // Legacy phone profiles launch from Settings without visiting the app.
         for old in [["identityID": local, "peerID": mini.peerID] as [String: Any],
                     ["identityID": local, "peerIDs": servers.map(\.peerID)]] {

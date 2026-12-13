@@ -179,15 +179,35 @@ final class TunnelController: ObservableObject {
         config.providerConfiguration = [
             "peerIDs": servers.map(\.peerID), "identityID": local.peerID, "peerHosts": policy.hosts
         ]
-        let previouslyEnabled = profile.isEnabled && profile.isOnDemandEnabled
+        let enableRules = onDemand ?? (profile.isEnabled && profile.isOnDemandEnabled)
         profile.protocolConfiguration = config
-        policy.apply(to: profile, enabled: onDemand ?? previouslyEnabled)
+        policy.apply(to: profile, enabled: enableRules)
         profile.localizedDescription = servers.count == 1
             ? "QuantumCat · \(first.name)" : "QuantumCat · \(servers.count) servers"
         // Editing a disabled profile must not displace another VPN.
         if enable { profile.isEnabled = true }
         try await profile.saveToPreferences()
+        do {
+            try await profile.loadFromPreferences()
+            if !enableRules || policy.verifyOrDisable(profile, selection: selection(profile), identity: local.peerID) {
+                return
+            }
+        } catch {
+            guard enableRules else { throw error }
+            policy.apply(to: profile, enabled: false)
+        }
+        do {
+            try await saveDisabledRules(profile)
+        } catch {
+            throw QCatError("Couldn’t verify or turn off VPN On Demand. Check the VPN settings on this device. \(error.localizedDescription)")
+        }
+        throw QCatError("The saved VPN rules couldn’t be verified. VPN On Demand was turned off.")
+    }
+
+    private func saveDisabledRules(_ profile: NETunnelProviderManager) async throws {
+        try await profile.saveToPreferences()
         try await profile.loadFromPreferences()
+        guard !profile.isOnDemandEnabled else { throw QCatError("On Demand is still enabled.") }
     }
 
     // Save rules without dialing. A later connection by name can start the extension
@@ -212,17 +232,11 @@ final class TunnelController: ObservableObject {
                 let profile = existing ?? NETunnelProviderManager()
                 try await save(profile, servers: chosen, local: local, enable: true, onDemand: true)
                 adopt(profile)
-                let policy = try OnDemand(servers: chosen)
-                guard Set(configuredIDs) == selected, policy.matches(profile) else {
-                    throw QCatError("The saved VPN rules don’t match the selected servers. Turn VPN On Demand off and enable it again.")
-                }
             } else if let profile = existing {
                 profile.isOnDemandEnabled = false
                 profile.onDemandRules = nil
-                try await profile.saveToPreferences()
-                try await profile.loadFromPreferences()
+                try await saveDisabledRules(profile)
                 adopt(profile)
-                guard !onDemandEnabled else { throw QCatError("On Demand is still enabled.") }
             }
             return true
         } catch {

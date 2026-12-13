@@ -83,6 +83,18 @@ struct OnDemand {
             && action.useDNSServers == ["::1"] && action.probeURL == nil
     }
 
+    // Only call immediately after saving an enabled rule. If the OS changes
+    // the selection or evaluation policy, clear the rule before reporting
+    // failure. The caller persists the change on that same profile.
+    func verifyOrDisable(_ profile: NETunnelProviderManager, selection: TunnelSelection?, identity: String) -> Bool {
+        guard let selection, selection.identity == identity, Set(selection.peers) == Set(hosts.keys),
+              matches(profile) else {
+            apply(to: profile, enabled: false)
+            return false
+        }
+        return true
+    }
+
     func apply(to profile: NETunnelProviderManager, enabled: Bool) {
         if enabled {
             let connection = NEEvaluateConnectionRule(matchDomains: domains, andAction: .connectIfNeeded)
