@@ -4,4 +4,6 @@
 dist/
 /ios/Build/
 /ios/Config/Local.xcconfig
+/macos/Build/
+/macos/Config/Local.xcconfig
 xcuserdata/

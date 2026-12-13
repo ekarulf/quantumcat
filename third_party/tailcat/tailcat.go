@@ -2299,10 +2299,9 @@ func createEngine(logf logger.Logf, lb *locoBackend) (err error) {
 	// call-me-maybe messages that advertise our UDP endpoints (see
 	// locoBackend.advertiseEndpoints).
 	conf.ForceDiscoKey = discoPrivateForNode(lb.priv)
-	// Only the iOS packet tunnel runs in a dedicated network extension.
-	// Bind its outer sockets to the interface supplied by NWPathMonitor,
-	// including when a handoff reopens them. This setting is process-wide.
-	netns.SetEnabled(runtime.GOOS == "ios" && lb.clientTUN != nil)
+	// Bind the extension's outer sockets to the interface supplied by
+	// NWPathMonitor, including when a handoff reopens them.
+	netns.SetEnabled(packetExtension && lb.clientTUN != nil)
 	e, err := wgengine.NewUserspaceEngine(logf, conf)
 	if err != nil {
 		logf("wgengine.NewUserspaceEngine(tun %q) error: %v", "userspace-networking", err)

@@ -11,6 +11,9 @@ final class TunnelController: ObservableObject {
     @Published private(set) var status: NEVPNStatus = .disconnected
     @Published private(set) var reports: [String: ConnectionReport] = [:]
     @Published private(set) var configuredIDs: [String] = []
+    #if os(macOS)
+    @Published private(set) var onDemandEnabled = false
+    #endif
     @Published private(set) var busy = false
     @Published var errorMessage: String?
 
@@ -78,6 +81,9 @@ final class TunnelController: ObservableObject {
 
     private func adopt(_ profile: NETunnelProviderManager?) {
         manager = profile
+        #if os(macOS)
+        onDemandEnabled = profile?.isEnabled == true && profile?.isOnDemandEnabled == true
+        #endif
         configuredIDs = profile.flatMap { selection($0)?.peers } ?? []
         readStatus()
     }
@@ -97,12 +103,20 @@ final class TunnelController: ObservableObject {
         }
     }
 
-    private func save(_ profile: NETunnelProviderManager, servers: [Peer], local: Peer, enable: Bool) async throws {
+    private func save(_ profile: NETunnelProviderManager, servers: [Peer], local: Peer, enable: Bool,
+                      onDemand: Bool? = nil) async throws {
         guard let first = servers.first else { throw QCatError("Choose at least one server.") }
         let config = NETunnelProviderProtocol()
         config.providerBundleIdentifier = providerID
         config.serverAddress = first.address
-        config.providerConfiguration = ["peerIDs": servers.map(\.peerID), "identityID": local.peerID]
+        var metadata: [String: Any] = ["peerIDs": servers.map(\.peerID), "identityID": local.peerID]
+        #if os(macOS)
+        let policy = try OnDemand(servers: servers)
+        metadata["peerHosts"] = policy.hosts
+        let previouslyEnabled = profile.isEnabled && profile.isOnDemandEnabled
+        policy.apply(to: profile, enabled: onDemand ?? previouslyEnabled)
+        #endif
+        config.providerConfiguration = metadata
         profile.protocolConfiguration = config
         profile.localizedDescription = servers.count == 1
             ? "QuantumCat · \(first.name)" : "QuantumCat · \(servers.count) servers"
@@ -111,6 +125,49 @@ final class TunnelController: ObservableObject {
         try await profile.saveToPreferences()
         try await profile.loadFromPreferences()
     }
+
+    #if os(macOS)
+    // Save rules without dialing. A later DNS lookup starts the extension
+    // through macOS even if the app has quit. Turning the feature off must
+    // work even if a selected peer can no longer be loaded.
+    @discardableResult
+    func setOnDemand(_ enabled: Bool, servers: [Peer], selected: Set<String>, local: Peer) async -> Bool {
+        // Allow opt-out before disconnecting. A background lookup could
+        // otherwise start the tunnel again before the user can disable it.
+        guard !busy, !enabled || idle else { return false }
+        busy = true
+        defer { busy = false }
+        do {
+            let existing = try await loadProfile(for: local)
+            adopt(existing)
+            if enabled {
+                guard idle else { throw QCatError("Disconnect the VPN before enabling On Demand.") }
+                let chosen = servers.filter { selected.contains($0.peerID) }
+                guard chosen.count == selected.count, !chosen.isEmpty else {
+                    throw QCatError("Check the selected servers.")
+                }
+                let profile = existing ?? NETunnelProviderManager()
+                try await save(profile, servers: chosen, local: local, enable: true, onDemand: true)
+                adopt(profile)
+                guard onDemandEnabled, Set(configuredIDs) == selected else {
+                    throw QCatError("The saved VPN profile changed. Review the selected servers.")
+                }
+            } else if let profile = existing {
+                profile.isOnDemandEnabled = false
+                profile.onDemandRules = nil
+                try await profile.saveToPreferences()
+                try await profile.loadFromPreferences()
+                adopt(profile)
+                guard !onDemandEnabled else { throw QCatError("On Demand is still enabled.") }
+            }
+            return true
+        } catch {
+            if let current = try? await loadProfile(for: local) { adopt(current) }
+            errorMessage = "Couldn’t update VPN On Demand. \(error.localizedDescription)"
+            return false
+        }
+    }
+    #endif
 
     func connect(servers: [Peer], selected: Set<String>, local: Peer) async {
         guard idle, !busy else { return }
@@ -122,7 +179,16 @@ final class TunnelController: ObservableObject {
             let profile = try await loadProfile(for: local) ?? NETunnelProviderManager()
             adopt(profile)
             guard idle else { return }
-            if Set(configuredIDs) != selected || !profile.isEnabled {
+            var needsUpdate = Set(configuredIDs) != selected || !profile.isEnabled
+            #if os(macOS)
+            let saved = (profile.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+            let policy = try OnDemand(servers: chosen)
+            if saved?["peerHosts"] as? [String: String] != policy.hosts { needsUpdate = true }
+            if needsUpdate && onDemandEnabled {
+                throw QCatError("Turn off On Demand before changing the selected servers.")
+            }
+            #endif
+            if needsUpdate {
                 try await save(profile, servers: chosen, local: local, enable: true)
                 adopt(profile)
             }
@@ -216,7 +282,7 @@ final class TunnelController: ObservableObject {
                         return
                     }
                     self.reports = reports.filter { self.configuredIDs.contains($0.key) }
-                    #if DEBUG
+                    #if DEBUG && os(iOS)
                     if self.reports.values.contains(where: { $0.available }) && !self.requestedTest && CommandLine.arguments.contains("--test-locked-renewal") {
                         self.requestedTest = true
                         try? session.sendProviderMessage(Data("test-renewal".utf8)) { _ in }

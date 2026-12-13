@@ -49,6 +49,9 @@ final class DeviceIdentity: @unchecked Sendable {
             kSecAttrService as String: "dev.quantumcat.identity",
             kSecAttrAccount as String: "ml-dsa-87",
             kSecAttrAccessGroup as String: group,
+            // macOS must use the data protection Keychain to share access
+            // by entitlement between the app and its packet extension.
+            kSecUseDataProtectionKeychain as String: true,
             kSecAttrSynchronizable as String: false
         ]
     }
@@ -69,7 +72,7 @@ final class DeviceIdentity: @unchecked Sendable {
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound {
-            #if DEBUG
+            #if DEBUG && !os(macOS)
             return try loadTestKey(in: directory)
             #else
             return nil
@@ -109,7 +112,7 @@ final class DeviceIdentity: @unchecked Sendable {
             return DeviceIdentity(enclave: key)
             #endif
         case .testFile:
-            #if DEBUG
+            #if DEBUG && (!os(macOS) || QCAT_BRIDGE_TEST)
             return try createTestKey(in: directory)
             #else
             throw IdentityError.testDisabled
@@ -130,7 +133,7 @@ final class DeviceIdentity: @unchecked Sendable {
                 unwrap = { try key.decapsulate($0) }
                 return key.publicKey.rawRepresentation
             case .testFile:
-                #if DEBUG
+                #if DEBUG && (!os(macOS) || QCAT_BRIDGE_TEST)
                 let key = try MLKEM1024.PrivateKey.generate()
                 unwrap = { try key.decapsulate($0) }
                 return key.publicKey.rawRepresentation
@@ -155,7 +158,7 @@ final class DeviceIdentity: @unchecked Sendable {
         lock.withLock { unwrap = nil }
     }
 
-    #if DEBUG
+    #if DEBUG && (!os(macOS) || QCAT_BRIDGE_TEST)
     private init(testKey key: MLDSA87.PrivateKey) {
         mode = .testFile
         publicKey = key.publicKey.rawRepresentation

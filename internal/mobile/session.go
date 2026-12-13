@@ -22,6 +22,7 @@ var errTrust = errors.New("pairing removed, changed or unreadable")
 type Session struct {
 	*Device
 	LocalAddress, RemoteAddress string
+	PeerName                    string // From the same pinned descriptor as RemoteAddress.
 	client                      *tailcat.Client
 	ctx                         context.Context
 	cancel                      context.CancelFunc
@@ -62,7 +63,7 @@ func New(identity provider.Identity, kem provider.NewKEM, path, peerID, identity
 		return nil, errors.New("conflicting tunnel addresses")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Session{Device: newDevice(local, remote), LocalAddress: local.String(), RemoteAddress: remote.String(),
+	s := &Session{Device: newDevice(local, remote), LocalAddress: local.String(), RemoteAddress: remote.String(), PeerName: peer.Name,
 		client: c, pinPath: path, pinned: data, ctx: ctx, cancel: cancel, refresh: make(chan struct{}, 1), renew: make(chan struct{}, 1)}
 	c.PacketDevice = s.Device
 	c.Logf = func(string, ...any) {}

@@ -7,6 +7,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let control = DispatchQueue(label: "qcat.control")
     private let readers = DispatchQueue(label: "qcat.receive", attributes: .concurrent)
     private var active: PacketGroup?
+    #if os(macOS)
+    private var dns: TunnelDNS?
+    #endif
     private var pending: ((Error?) -> Void)?
     private var starting = Set<String>()
     private var ready = Set<String>()
@@ -33,6 +36,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             do {
                 let group = try PacketGroup(peerIDs: selection.peers, identityID: selection.identity)
+                #if os(macOS)
+                let policy = try OnDemand(configuration: proto.providerConfiguration, selection: selection)
+                self.dns = try TunnelDNS(policy: policy, local: group.local, sessions: group.sessions.map {
+                    ($0.peerID, $0.name, $0.remote)
+                })
+                #endif
                 self.active = group
                 self.pending = completionHandler
                 self.starting = Set(group.sessions.map(\.peerID))
@@ -57,6 +66,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             } else {
                 self.cancelStarting(group)
                 self.starting.removeAll()
+                self.flushDNS()
             }
         }
     }
@@ -82,6 +92,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func startFailed(_ session: PacketSession, error: Error) {
         starting.remove(session.peerID)
+        flushDNS()
         if starting.isEmpty && ready.isEmpty {
             fail(error)
         } else {
@@ -106,6 +117,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         ip.includedRoutes = group.sessions.filter { target.contains($0.peerID) }.map {
             NEIPv6Route(destinationAddress: $0.remote, networkPrefixLength: 128)
         }
+        #if os(macOS)
+        dns?.configure(settings, ip: ip)
+        #endif
         settings.ipv6Settings = ip
         settings.mtu = 1280
         setTunnelNetworkSettings(settings) { error in
@@ -115,6 +129,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 if let error { self.fail(error); return }
                 let added = target.subtracting(self.installed).intersection(self.ready)
                 self.installed = target
+                self.flushDNS()
                 for session in group.sessions where added.contains(session.peerID) {
                     self.receiveFromPeer(session, group: group)
                 }
@@ -128,6 +143,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
+    private func flushDNS() {
+        #if os(macOS)
+        guard let replies = dns?.drain(ready: ready, installed: installed, starting: starting),
+              !replies.isEmpty else { return }
+        packetFlow.writePacketObjects(replies.map { NEPacket(data: $0, protocolFamily: sa_family_t(AF_INET6)) })
+        #endif
+    }
+
     private func readFromSystem(_ group: PacketGroup) {
         packetFlow.readPacketObjects { [weak self, weak group] packets in
             guard let self, let group else { return }
@@ -135,8 +158,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 guard self.active === group else { return }
                 for packet in packets where packet.protocolFamily == sa_family_t(AF_INET6) {
                     let data = packet.data
-                    guard let session = group.destination(for: data),
-                          self.ready.contains(session.peerID), self.installed.contains(session.peerID) else { continue }
+                    guard let session = group.destination(for: data) else {
+                        #if os(macOS)
+                        if let reply = self.dns?.reply(to: data, ready: self.ready, installed: self.installed,
+                                                       starting: self.starting) {
+                            self.packetFlow.writePacketObjects([NEPacket(data: reply, protocolFamily: sa_family_t(AF_INET6))])
+                        }
+                        #endif
+                        continue
+                    }
+                    guard self.ready.contains(session.peerID), self.installed.contains(session.peerID) else { continue }
                     data.withUnsafeBytes { bytes in
                         qc_send(session.handle, bytes.bindMemory(to: UInt8.self).baseAddress, Int32(bytes.count))
                     }
@@ -320,6 +351,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         interface = nil
         let old = active
         active = nil
+        #if os(macOS)
+        dns = nil
+        #endif
         ready.removeAll()
         installed.removeAll()
         updatingRoutes = false

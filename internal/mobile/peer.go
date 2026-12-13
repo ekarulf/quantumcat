@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"runtime"
 
 	"github.com/ekarulf/quantumcat/internal/config"
 	"github.com/ekarulf/quantumcat/internal/protocol"
@@ -22,8 +23,8 @@ type Peer struct {
 	Descriptor []byte `json:"descriptor"`
 }
 
-// Only the Go tests and the macOS integration harness opt in. Neither
-// device nor simulator builds accept descriptors that turn off relay TLS.
+// Only Go tests and the bridge test harness opt in. The apps and packet
+// extensions reject descriptors that turn off relay TLS.
 var allowLoopbackTestRelay bool
 
 func describe(p config.Peer, address string) (Peer, error) {
@@ -35,7 +36,11 @@ func describe(p config.Peer, address string) (Peer, error) {
 }
 
 func Local(public []byte) (Peer, error) {
-	p := config.Peer{Version: config.PeerVersion, Name: "iphone", PeerID: protocol.ID(public).String(), PublicKey: public}
+	name := "iphone"
+	if runtime.GOOS == "darwin" {
+		name = "mac"
+	}
+	p := config.Peer{Version: config.PeerVersion, Name: name, PeerID: protocol.ID(public).String(), PublicKey: public}
 	if err := p.Validate(); err != nil {
 		return Peer{}, err
 	}

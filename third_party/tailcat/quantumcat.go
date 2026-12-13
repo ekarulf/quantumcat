@@ -21,7 +21,7 @@ func (c *Client) RefreshNetwork() error {
 		return errors.New("authenticated client is not running")
 	}
 	if c.PacketDevice != nil {
-		// On iOS the Network Extension supplies a default-interface hint.
+		// Apple packet providers supply a default-interface hint.
 		// Have netmon refresh its snapshot even if no OS event arrived.
 		c.lb.sys.NetMon.Get().Poll()
 	}

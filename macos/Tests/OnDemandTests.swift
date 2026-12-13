@@ -1,0 +1,95 @@
+import Foundation
+import Network
+import NetworkExtension
+
+// Only build settings objects in memory. Never save a profile, open the
+// Keychain or change the Mac's DNS and network configuration in these tests.
+@main
+struct OnDemandTests {
+    static func main() throws {
+        PeerDNSTests.run()
+        let mini = Peer(name: "MiNi", peerID: "qpeer:" + String(repeating: "A", count: 52),
+                        address: "fd7a:7163:6174::2", descriptor: Data())
+        let office = Peer(name: "My_Office-", peerID: "qpeer:" + String(repeating: "B", count: 52),
+                          address: "fd7a:7163:6174::3", descriptor: Data())
+        let local = "qpeer:" + String(repeating: "C", count: 52)
+        let servers = [office, mini]
+        let policy = try OnDemand(servers: servers)
+        precondition(policy.domains == ["mini.qcat.internal", "my-office.qcat.internal"])
+        let longName = String(repeating: "A", count: 62) + "-0"
+        precondition(OnDemand.hostname(for: longName) == String(repeating: "a", count: 62) + ".qcat.internal")
+        let conflict = Peer(name: "MY-office", peerID: mini.peerID, address: mini.address, descriptor: Data())
+        precondition((try? OnDemand(servers: [conflict, office])) == nil)
+        precondition((try? OnDemand(servers: [])) == nil)
+
+        let manager = NETunnelProviderManager()
+        policy.apply(to: manager, enabled: true)
+        let rule = manager.onDemandRules?.first as? NEOnDemandRuleEvaluateConnection
+        let action = rule?.connectionRules?.first
+        precondition(manager.isOnDemandEnabled && manager.onDemandRules?.count == 1)
+        precondition(rule?.connectionRules?.count == 1 && action?.action == .connectIfNeeded)
+        precondition(action?.matchDomains == policy.domains && action?.useDNSServers == ["::1"])
+        let single = try OnDemand(servers: [mini])
+        single.apply(to: manager, enabled: true)
+        let updated = manager.onDemandRules?.first as? NEOnDemandRuleEvaluateConnection
+        precondition(updated?.connectionRules?.first?.matchDomains == [mini.hostname])
+        single.apply(to: manager, enabled: false)
+        precondition(!manager.isOnDemandEnabled && (manager.onDemandRules ?? []).isEmpty)
+
+        let configuration: [String: Any] = ["identityID": local, "peerIDs": servers.map(\.peerID),
+                                             "peerHosts": policy.hosts]
+        let selection = TunnelSelection(configuration: configuration)!
+        let decoded = try OnDemand(configuration: configuration, selection: selection)
+        precondition(decoded.hosts == policy.hosts)
+        for invalid in ["", "qcat.internal", ".qcat.internal", "a.b.qcat.internal", "*.qcat.internal",
+                        "example.org", "xn_.qcat.internal", mini.hostname] {
+            let bad = ["peerHosts": [mini.peerID: mini.hostname, office.peerID: invalid]]
+            precondition((try? OnDemand(configuration: bad, selection: selection)) == nil)
+        }
+        precondition((try? OnDemand(configuration: ["peerHosts": single.hosts], selection: selection)) == nil)
+        print("Passed opt-in policy, rule replacement, removal, collision and profile checks.")
+
+        let source = "fd7a:7163:6174::1"
+        let dns = try TunnelDNS(policy: decoded, local: source,
+                                sessions: servers.map { ($0.peerID, $0.name, $0.address) })
+        precondition((try? TunnelDNS(policy: decoded, local: source,
+                                     sessions: [(mini.peerID, office.name, mini.address)])) == nil)
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
+        let ip = NEIPv6Settings(addresses: [source], networkPrefixLengths: [128])
+        ip.includedRoutes = [NEIPv6Route(destinationAddress: office.address, networkPrefixLength: 128)]
+        dns.configure(settings, ip: ip)
+        precondition(settings.dnsSettings?.matchDomainsNoSearch == true)
+        precondition(settings.dnsSettings?.matchDomains == policy.domains)
+        precondition(settings.dnsSettings?.servers == ["fd7a:7163:6175::53"])
+        precondition(ip.includedRoutes?.map(\.destinationAddress) == [office.address, "fd7a:7163:6175::53"])
+        precondition(ip.includedRoutes?.allSatisfy { $0.destinationNetworkPrefixLength == 128 } == true)
+        func query(_ name: String) -> Data {
+            var packet = PeerDNSTests.query(name)
+            packet.replaceSubrange(8..<24, with: IPv6Address(source)!.rawValue)
+            packet.replaceSubrange(24..<40, with: TunnelDNS.resolver.rawValue)
+            return Data(PeerDNSTests.seal(packet))
+        }
+        let late: Set = [mini.peerID]
+        let first: Set = [office.peerID]
+        let both = first.union(late)
+        let request = query(mini.hostname)
+        precondition(dns.reply(to: request, ready: first, installed: first, starting: late) == nil)
+        precondition(dns.drain(ready: both, installed: first, starting: []).isEmpty)
+        let initial = dns.drain(ready: both, installed: both, starting: [])
+        precondition(initial.count == 1 && initial[0].suffix(16) == IPv6Address(mini.address)!.rawValue)
+        precondition(dns.drain(ready: both, installed: both, starting: []).isEmpty)
+        let samePort = dns.reply(to: query(office.hostname), ready: both, installed: both, starting: [])
+        precondition(samePort?.suffix(16) == IPv6Address(office.address)!.rawValue)
+        for name in ["sub." + mini.hostname, "unknown.qcat.internal", "example.com"] {
+            let result = dns.reply(to: query(name), ready: both, installed: both, starting: [])
+            precondition(result?[51] == 3)
+        }
+        precondition(dns.reply(to: request, ready: first, installed: both, starting: [])?[51] == 3)
+        for _ in 0..<100 {
+            precondition(dns.reply(to: request, ready: first, installed: first, starting: late) == nil)
+        }
+        let failed = dns.drain(ready: first, installed: first, starting: [])
+        precondition(failed.count == 64 && failed.allSatisfy { $0[51] == 3 })
+        print("Passed split DNS, exact names, pending and failed peers, route installation and queue bounds.")
+    }
+}

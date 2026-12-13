@@ -1,6 +1,6 @@
-//go:build (ios || (darwin && qcat_bridge_test)) && cgo
+//go:build (ios || (darwin && (qcat_macos || qcat_bridge_test))) && cgo
 
-// The iOS app and packet extension link this archive in separate processes.
+// The Apple apps and their packet extensions link this archive in separate processes.
 package main
 
 /*
@@ -148,7 +148,7 @@ func qc_open(path, peer, local *C.char, p *C.uint8_t, n C.int32_t, token C.uintp
 	}
 	id := C.uint64_t(next.Add(1))
 	sessions.Store(id, s)
-	return encoded(map[string]any{"handle": uint64(id), "local": s.LocalAddress, "remote": s.RemoteAddress}, nil)
+	return encoded(map[string]any{"handle": uint64(id), "local": s.LocalAddress, "remote": s.RemoteAddress, "name": s.PeerName}, nil)
 }
 
 //export qc_set_system_address

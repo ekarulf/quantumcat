@@ -88,6 +88,7 @@ private struct OpenResult: Decodable {
     let handle: UInt64
     let local: String
     let remote: String
+    let name: String
 }
 
 // The provider owns this object until stop completes. Go's handle table
@@ -97,6 +98,7 @@ final class PacketSession: @unchecked Sendable {
     var usingEnclave: Bool { keys.mode == .enclave }
     let handle: UInt64
     let peerID: String
+    let name: String
     let local: String
     let remote: String
 
@@ -115,6 +117,7 @@ final class PacketSession: @unchecked Sendable {
         handle = opened.handle
         local = opened.local
         remote = opened.remote
+        name = opened.name
     }
 
     func setSystemAddress(_ address: String) throws {
@@ -197,7 +200,7 @@ final class PacketGroup: @unchecked Sendable {
             throw QCatError("The starting session changed.")
         }
         let fresh = try PacketSession(peerID: old.peerID, identityID: identityID)
-        guard fresh.remote == old.remote, !sessions.contains(where: { $0.remote == fresh.local }) else {
+        guard fresh.name == old.name, fresh.remote == old.remote, !sessions.contains(where: { $0.remote == fresh.local }) else {
             throw QCatError("The server address changed during connection.")
         }
         try fresh.setSystemAddress(local)

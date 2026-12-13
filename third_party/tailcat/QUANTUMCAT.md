@@ -42,7 +42,7 @@ the WireGuard device.
 An optional Client.PacketDevice connects an external IPv6 stack to the
 authenticated client. In this mode the engine passes local replies to that
 device and permits only the paired server's /128. NodeAddress exposes the
-same derivation to the iOS route installer. Preserve the default netstack
+same derivation to the iOS and macOS route installers. Preserve the default netstack
 path for CLI clients. Exercise both internal/mobile and internal/transport
 when updating the engine, including the DERP bootstrap with a batch size of two.
 The local module manifest is tidied for the retained networking subset.
@@ -57,8 +57,8 @@ again after the cancelled hook has finished.
 
 Client.RecheckDirect reuses the sealed endpoint advertisement after network
 changes even when STUN returns an unchanged candidate list. It sends TSMP
-and explicit disco probes without another rebind. Only the dedicated iOS
-packet extension enables netns interface binding, using the physical route
+and explicit disco probes without another rebind. Only the dedicated iOS and macOS
+packet providers enable netns interface binding, using the physical route
 supplied by NWPathMonitor. CLI and mobile clients back off from one second
 to 128 seconds between retries while relayed. Client.IsDirect lets health
 checks cancel a pending retry without sending extra discovery packets.

@@ -171,7 +171,12 @@ enum Pairing {
             throw QCatError("Server details do not match the descriptor.")
         }
         try writer.withLock {
-            try checkUnique(loadServers() + [peer])
+            let updated = try loadServers() + [peer]
+            try checkUnique(updated)
+            #if os(macOS) && !QCAT_BRIDGE_TEST
+            // Reject collisions before writing a pin, including case-only differences.
+            _ = try OnDemand(servers: updated)
+            #endif
             let root = try directory()
             let dest = root.appendingPathComponent(filename(for: peer.peerID))
             let temp = root.appendingPathComponent(UUID().uuidString)
