@@ -120,17 +120,28 @@ need to change your pairing or device identity.
   still connect by IPv6 from Settings. Connect once from QuantumCat or enable
   On Demand to save hostnames. Manual connections can use these names too.
 
-### Opening WebSSH from Shortcuts
+### Opening an SSH client from Shortcuts
 
-For a client that only resolves the private name after connection, make a
-shortcut for that server. In Apple Shortcuts, use [Set VPN](https://support.apple.com/en-us/101583)
-to connect the QuantumCat profile, then **Open URLs** with a
-[WebSSH link](https://webssh.net/documentation/guides/ssh-apple-shortcuts-iphone/)
-such as `webssh://user@mini.qcat.internal:22`. Substitute your username and
-the copied hostname. Keep credentials in the SSH client and verify the SSH host key.
-This explicitly connects the profile's entire saved set when you run the
-shortcut. If the SSH client opens too early, add a short **Wait** between
-the actions.
+Sometimes the VPN starts but the original connection keeps waiting. To
+open a fresh connection as soon as a particular server is reachable,
+enable **VPN On Demand** in QuantumCat and create a two-action shortcut.
+
+1. Add **Wait for QuantumCat Server** and choose the checked server's hostname.
+2. In Prompt 3, use [**Connect to Server**](https://help.panic.com/prompt/prompt-shortcuts/)
+   and choose the saved server with that hostname. Leave Prompt's separate
+   [VPN On Demand option](https://help.panic.com/prompt/prompt-vpn-on-demand/)
+   off. For WebSSH, use **Open URLs** with a
+   [WebSSH link](https://webssh.net/documentation/guides/ssh-apple-shortcuts-iphone/)
+   such as `webssh://user@mini.qcat.internal:22` instead.
+
+The first action requires device authentication. It starts the saved VPN
+for all selected servers if needed and waits up to 24 seconds for the
+requested server. An offline second server doesn't block it. After the
+tunnel reports the route ready, the action connects to the hostname on
+QuantumCat's SOCKS5 port (TCP 1) and checks the paired IPv6 address. It
+sends no proxy request and leaves the VPN connected. If the check fails,
+the shortcut stops before opening the SSH client. Keep credentials and
+SSH host verification in the client.
 
 ## Connect to several servers
 

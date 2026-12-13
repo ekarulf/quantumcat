@@ -17,6 +17,7 @@ final class TunnelController: ObservableObject {
 
     private var manager: NETunnelProviderManager?
     private var pathRequest = 0
+    private var pathRequestStarted: ContinuousClock.Instant?
     private var stopping = false
     private var pendingRepairIdentity: String?
     #if DEBUG
@@ -100,6 +101,58 @@ final class TunnelController: ObservableObject {
         configuredIDs = profile.flatMap { selection($0)?.peers } ?? []
         readStatus()
     }
+
+    #if os(iOS)
+    // A shortcut owns its own controller. Never edit preferences or enroll
+    // a new key while resolving a Shortcuts parameter.
+    func shortcutServers() async throws -> [Peer] {
+        let (local, pins) = try await Task.detached { () throws -> (Peer, [Peer]) in
+            guard let key = try DeviceIdentity.load(in: Pairing.directory()) else {
+                throw QCatError("Open QuantumCat and pair a server first.")
+            }
+            let suffixes = Set(UserDefaults.standard.stringArray(forKey: "server.hostnameSuffixes") ?? [])
+            return try (Pairing.descriptor(for: key), OnDemand.distinguish(Pairing.loadServers(), suffixed: suffixes))
+        }.value
+        guard let profile = try await loadProfile(for: local), profile.isEnabled, profile.isOnDemandEnabled
+        else { throw QCatError("Enable VPN On Demand in QuantumCat first.") }
+        let servers = try ServerReadiness.selected(in: profile, pins: pins, identity: local.peerID)
+        adopt(profile)
+        return servers
+    }
+
+    func waitForServer(_ peer: Peer) async throws {
+        guard let manager, configuredIDs.contains(peer.peerID), onDemandEnabled, !needsRuleRepair
+        else { throw QCatError("Review the selected servers in QuantumCat.") }
+        try Task.checkCancellation()
+        let began = ContinuousClock.now
+        let deadline = began + .seconds(24)
+        let connection = manager.connection
+        var awaitingStart = connection.status == .disconnected
+        if awaitingStart { try connection.startVPNTunnel() }
+
+        // Shortcuts can run without a foreground view to observe VPN status.
+        // Connecting a different peer is insufficient to declare success.
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(250))
+            if connection.status != status { readStatus() }
+            // The status change may arrive after startVPNTunnel returns.
+            if awaitingStart && status == .disconnected && ContinuousClock.now < began + .seconds(3) { continue }
+            awaitingStart = false
+            switch status {
+            case .connected:
+                if let report = reports[peer.peerID] {
+                    if report.path == "Unavailable" { throw QCatError("This server is unavailable.") }
+                    if report.available, try await ServerReadiness.check(peer, until: deadline),
+                       connection.status == .connected { return }
+                }
+                pollPath()
+            case .connecting, .reasserting: continue
+            default: throw QCatError("The VPN stopped. Check the connection in QuantumCat.")
+            }
+        }
+        throw QCatError("Timed out waiting for the server. Check its status in QuantumCat.")
+    }
+    #endif
 
     func refresh(servers: [Peer]?, local: Peer) async {
         guard !busy else { return }
@@ -260,6 +313,7 @@ final class TunnelController: ObservableObject {
         let wasActive = !idle
         status = manager?.connection.status ?? .disconnected
         pathRequest += 1
+        pathRequestStarted = nil
         reports = [:]
         if status == .connected { pollPath() }
         guard idle, wasActive, let connection = manager?.connection else { return }
@@ -279,12 +333,16 @@ final class TunnelController: ObservableObject {
     // Never show a stale provider reply after a disconnect or profile change.
     func pollPath() {
         guard status == .connected, let session = manager?.connection as? NETunnelProviderSession else { return }
+        // Fast polling from Shortcuts must not invalidate every slow reply.
+        if let started = pathRequestStarted, ContinuousClock.now < started + .seconds(3) { return }
+        pathRequestStarted = .now
         pathRequest += 1
         let request = pathRequest
         do {
             try session.sendProviderMessage(Data("status".utf8)) { [weak self] data in
                 Task { @MainActor in
                     guard let self, self.pathRequest == request, self.status == .connected else { return }
+                    self.pathRequestStarted = nil
                     guard let data, let reports = try? JSONDecoder().decode([String: ConnectionReport].self, from: data) else {
                         self.reports = [:]
                         return
@@ -307,6 +365,7 @@ final class TunnelController: ObservableObject {
                 }
             }
         } catch {
+            pathRequestStarted = nil
             reports = [:]
         }
     }

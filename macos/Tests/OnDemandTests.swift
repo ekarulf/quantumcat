@@ -24,7 +24,9 @@ struct OnDemandTests {
 
         let manager = NETunnelProviderManager()
         let proto = NETunnelProviderProtocol()
-        proto.providerConfiguration = ["peerHosts": policy.hosts]
+        let configuration: [String: Any] = ["identityID": local, "peerIDs": servers.map(\.peerID),
+                                             "peerHosts": policy.hosts]
+        proto.providerConfiguration = configuration
         manager.protocolConfiguration = proto
         manager.isEnabled = true
         policy.apply(to: manager, enabled: true)
@@ -34,6 +36,12 @@ struct OnDemandTests {
         precondition(rule.connectionRules?.count == 1 && action?.action == .connectIfNeeded)
         precondition(action?.matchDomains == policy.domains && action?.useDNSServers == ["::1"])
         precondition(policy.matches(manager))
+        let choices = try ServerReadiness.selected(in: manager, pins: servers, identity: local)
+        precondition(choices.map(\.peerID) == servers.map(\.peerID))
+        precondition((try? ServerReadiness.selected(in: manager, pins: servers, identity: mini.peerID)) == nil)
+        precondition((try? ServerReadiness.selected(in: manager, pins: [mini], identity: local)) == nil)
+        let renamed = Peer(name: "new", peerID: mini.peerID, address: mini.address, descriptor: Data())
+        precondition((try? ServerReadiness.selected(in: manager, pins: [office, renamed], identity: local)) == nil)
         let archived = try NSKeyedArchiver.archivedData(withRootObject: rule, requiringSecureCoding: true)
         let restored = try NSKeyedUnarchiver.unarchivedObject(ofClass: NEOnDemandRuleEvaluateConnection.self,
                                                               from: archived)!
@@ -41,6 +49,7 @@ struct OnDemandTests {
         precondition(policy.matches(manager))
         manager.onDemandRules = []
         precondition(!policy.matches(manager))
+        precondition((try? ServerReadiness.selected(in: manager, pins: servers, identity: local)) == nil)
         let restricted = NEOnDemandRuleEvaluateConnection()
         restricted.connectionRules = [NEEvaluateConnectionRule(matchDomains: policy.domains, andAction: .connectIfNeeded)]
         manager.onDemandRules = [restricted]
@@ -56,17 +65,19 @@ struct OnDemandTests {
         let single = try OnDemand(servers: [mini])
         single.apply(to: manager, enabled: true)
         precondition(!policy.matches(manager) && !single.matches(manager))
-        proto.providerConfiguration = ["peerHosts": single.hosts]
+        proto.providerConfiguration = ["identityID": local, "peerIDs": [mini.peerID], "peerHosts": single.hosts]
         manager.protocolConfiguration = proto
         precondition(single.matches(manager))
+        let selectedOnly = try ServerReadiness.selected(in: manager, pins: servers, identity: local)
+        precondition(selectedOnly.map(\.peerID) == [mini.peerID])
         let updated = manager.onDemandRules?.first as? NEOnDemandRuleEvaluateConnection
         precondition(updated?.connectionRules?.first?.matchDomains == [mini.hostname])
         single.apply(to: manager, enabled: false)
         precondition(!single.matches(manager))
+        precondition((try? ServerReadiness.selected(in: manager, pins: servers, identity: local)) == nil)
         precondition(!manager.isOnDemandEnabled && (manager.onDemandRules ?? []).isEmpty)
+        print("Passed shortcut selection, missing pins, mismatched identity, renamed hosts and disabled rules.")
 
-        let configuration: [String: Any] = ["identityID": local, "peerIDs": servers.map(\.peerID),
-                                             "peerHosts": policy.hosts]
         let selection = TunnelSelection(configuration: configuration)!
         // Legacy phone profiles launch from Settings without visiting the app.
         for old in [["identityID": local, "peerID": mini.peerID] as [String: Any],
