@@ -62,16 +62,18 @@ func TestDeviceRejectsUnrelatedTraffic(t *testing.T) {
 	}
 }
 
-func TestDevicePacketOwnershipAndBatching(t *testing.T) {
+func TestDevicePacketOwnershipAndReadSize(t *testing.T) {
 	d := testDevice(t)
-	if d.BatchSize() < 2 {
-		t.Fatal("single-packet WireGuard receive slab truncates the iOS bootstrap")
+	if got := d.BatchSize(); got != 2 {
+		t.Fatalf("BatchSize = %d, want 2 for the iOS DERP bootstrap", got)
 	}
 	const gap = tun.ReadPacketSpacing
 	out := tcpPacket(d.local, d.remote, MTU)
-	want := bytes.Clone(out)
-	if !d.Send(out) || !d.Send(out) {
-		t.Fatal("dropped a valid packet")
+	for i := range 2 {
+		out[MTU-1] = byte(i + 1)
+		if !d.Send(out) {
+			t.Fatal("dropped a valid packet")
+		}
 	}
 	clear(out) // Swift can reuse its buffer as soon as Send returns.
 	slab := make([]byte, 2*MTU+3*gap)
@@ -79,13 +81,26 @@ func TestDevicePacketOwnershipAndBatching(t *testing.T) {
 	if _, err := d.Read(slab[:MTU], packets); !errors.Is(err, tun.ErrTooManySegments) {
 		t.Fatalf("short slab: %v", err)
 	}
-	n, err := d.Read(slab, packets)
-	check(t, err)
-	if n != 2 {
-		t.Fatalf("read %d packets, want 2", n)
+	if _, err := d.Read(slab, nil); !errors.Is(err, tun.ErrTooManySegments) {
+		t.Fatalf("no packet descriptors: %v", err)
 	}
-	for i, p := range packets[:n] {
-		if p.Offset != gap+i*(MTU+gap) || !bytes.Equal(slab[p.Offset:p.Offset+p.Size], want) {
+	want := tcpPacket(d.local, d.remote, MTU)
+	for i := range 2 {
+		if got := len(d.toWG); got != 2-i {
+			t.Fatalf("queued packets before read %d = %d, want %d", i, got, 2-i)
+		}
+		n, err := d.Read(slab, packets)
+		check(t, err)
+		if n != 1 {
+			t.Fatalf("read %d packets, want 1", n)
+		}
+		p := packets[0]
+		// wireguard-go's small pool must fit the entire read, including spacing.
+		if end := p.Offset + p.Size + gap; end > 2048 {
+			t.Fatalf("read needs %d bytes, exceeds WireGuard's 2048-byte pool", end)
+		}
+		want[MTU-1] = byte(i + 1)
+		if p.Offset != gap || !bytes.Equal(slab[p.Offset:p.Offset+p.Size], want) {
 			t.Fatalf("bad packet or TUN spacing at %d", i)
 		}
 	}
@@ -94,7 +109,7 @@ func TestDevicePacketOwnershipAndBatching(t *testing.T) {
 	if _, err := d.Write([][]byte{fromWG}, len(fromWG)+1); !errors.Is(err, io.ErrShortBuffer) {
 		t.Fatalf("bad write offset: %v", err)
 	}
-	n, err = d.Write([][]byte{fromWG}, gap)
+	n, err := d.Write([][]byte{fromWG}, gap)
 	check(t, err)
 	clear(fromWG)
 	buf := make([]byte, MTU)

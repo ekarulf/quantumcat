@@ -44,7 +44,7 @@ func newDevice(local, remote netip.Addr) *Device {
 	return d
 }
 
-// Two also selects wireguard-go's batched receive slab. On iOS the single
+// Two selects wireguard-go's batched receive slab. On iOS the single
 // packet slab is too small for qcat's 6379-byte ServerHello over DERP.
 func (d *Device) BatchSize() int           { return 2 }
 func (d *Device) File() *os.File           { return nil }
@@ -150,38 +150,26 @@ func (d *Device) Receive(buf []byte) int {
 	}
 }
 
+// Read returns one packet so wireguard-go can move it into its 2 KiB pool
+// before staging it for encryption. Two MTU-sized packets would keep the
+// entire 128 KiB receive slab alive while waiting for keys.
 func (d *Device) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 	const gap = tun.ReadPacketSpacing
 	if len(packets) == 0 || len(slab) < MTU+2*gap {
 		return 0, tun.ErrTooManySegments
 	}
-	offset := gap
-	n := 0
-	for n < min(len(packets), d.BatchSize()) && len(slab)-offset >= MTU+gap {
-		var p []byte
-		if n == 0 {
-			select {
-			case <-d.done:
-				return 0, io.EOF
-			case p = <-d.toWG:
-			}
-		} else {
-			select {
-			case p = <-d.toWG:
-			default:
-				return n, nil
-			}
-		}
+	select {
+	case <-d.done:
+		return 0, io.EOF
+	case p := <-d.toWG:
 		select {
 		case <-d.done:
 			return 0, io.EOF
 		default:
+			packets[0] = tun.ReadPacket{Offset: gap, Size: copy(slab[gap:], p)}
+			return 1, nil
 		}
-		packets[n] = tun.ReadPacket{Offset: offset, Size: copy(slab[offset:], p)}
-		offset += len(p) + gap
-		n++
 	}
-	return n, nil
 }
 
 func (d *Device) Write(bufs [][]byte, offset int) (int, error) {
