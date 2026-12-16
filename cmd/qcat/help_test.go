@@ -16,6 +16,7 @@ func TestCommandHelp(t *testing.T) {
 		{"--help", "QuantumCat ", "Usage of qcat"},
 		{"connect --help", "PEER PORT", "-listen"},
 		{"help connect", "-verbose", "-udp"},
+		{"help serve", "-max-sessions-per-identity int", "unexpected arguments"},
 		{"status -h", "status", "takes no arguments"},
 		{"identity init --help", "-provider", "peer add"},
 		{"help peer", "peer remove NAME", "identity init"},

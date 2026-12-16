@@ -360,6 +360,8 @@ type locoBackend struct {
 	presharedKey     PresharedKey
 	isServer         bool
 
+	maxSessionsPerIdentity int
+
 	// discoPublic returns the node's disco public key, memoized to
 	// avoid redoing the curve25519 derivation for every client that
 	// joins.
@@ -375,6 +377,7 @@ type locoBackend struct {
 
 	mu           sync.Mutex
 	clients      map[key.NodePublic]*tailcfg.Node    // for the server
+	clientByIP   map[netip.Addr]key.NodePublic       // reverse index of clients for outbound packets
 	nextClientID tailcfg.NodeID                      // for the server; never reused after a removal
 	pendingAllow map[key.NodePublic]*legacyAdmission // client keys with an allowClient call in flight
 	nm           *netmap.NetworkMap
@@ -387,7 +390,14 @@ type locoBackend struct {
 	meowInstance   meowInstanceID
 }
 
-const maxSessionsPerIdentity = 16
+const (
+	// MaxSessions is the server-wide limit on installed authenticated sessions.
+	MaxSessions = 4096
+	// MinSessionsPerIdentity is the smallest configurable per-identity limit.
+	MinSessionsPerIdentity = 16
+	// DefaultMaxSessionsPerIdentity limits sessions belonging to one paired identity.
+	DefaultMaxSessionsPerIdentity = 256
+)
 
 func oldestSessionForIdentity(owners map[key.NodePublic][32]byte, installed map[key.NodePublic]time.Time, identity [32]byte) (key.NodePublic, int) {
 	var oldest key.NodePublic
@@ -475,6 +485,12 @@ type Server struct {
 	// Bootstrap replaces legacy Meow authorization when non-nil.
 	// The callback runs on a bounded, serialized worker.
 	Bootstrap func(key.NodePublic, []byte) ([]byte, *AuthenticatedPeer)
+	// MaxSessionsPerIdentity limits installed sessions per authenticated
+	// identity when Bootstrap is set. Set it between MinSessionsPerIdentity
+	// and MaxSessions, or leave it at zero for DefaultMaxSessionsPerIdentity.
+	// At the limit, a new session replaces that identity's least recently
+	// installed or renewed session.
+	MaxSessionsPerIdentity int
 	// ValidBootstrapFrame cheaply rejects malformed packets before they enter
 	// the bounded bootstrap queue. Nil accepts any QCAT-prefixed packet.
 	ValidBootstrapFrame func([]byte) bool
@@ -677,6 +693,10 @@ func (s *Server) startLocked(ctx context.Context) error {
 	if s.UDPIdleTimeout < 0 {
 		return errors.New("tailcat: Server.UDPIdleTimeout must not be negative")
 	}
+	maxSessions := cmp.Or(s.MaxSessionsPerIdentity, DefaultMaxSessionsPerIdentity)
+	if maxSessions < MinSessionsPerIdentity || maxSessions > MaxSessions {
+		return fmt.Errorf("tailcat: Server.MaxSessionsPerIdentity must be zero or between %d and %d", MinSessionsPerIdentity, MaxSessions)
+	}
 	logf := s.Logf
 	if logf == nil {
 		logf = log.Printf
@@ -733,6 +753,7 @@ func (s *Server) startLocked(ctx context.Context) error {
 	lb.bootstrapClose = s.BootstrapClose
 	if s.Bootstrap != nil {
 		lb.authenticated = true
+		lb.maxSessionsPerIdentity = maxSessions
 		lb.peerPSKs = make(map[key.NodePublic]PresharedKey)
 		lb.peerValid = make(map[key.NodePublic]func() bool)
 		lb.peerOwners = make(map[key.NodePublic][32]byte)
@@ -780,23 +801,12 @@ func (s *Server) startLocked(ctx context.Context) error {
 					var removed []key.NodePublic
 					for k, valid := range lb.peerValid {
 						if valid == nil || !valid() {
-							delete(lb.peerPSKs, k)
-							delete(lb.peerValid, k)
-							delete(lb.peerOwners, k)
-							delete(lb.peerInstalled, k)
-							delete(lb.clients, k)
+							lb.deleteClientLocked(k)
 							removed = append(removed, k)
 						}
 					}
 					if len(removed) > 0 && lb.nm != nil {
-						nm := *lb.nm
-						nm.Peers = nil
-						for _, n := range lb.clients {
-							nm.Peers = append(nm.Peers, n.View())
-						}
-						lb.nm = &nm
-						lb.sys.MagicSock.Get().SetNetworkMap(nm.SelfNode, nm.Peers)
-						lb.sys.Netstack.Get().UpdateNetstackIPs(&nm)
+						lb.setNetworkMapLocked()
 					}
 					lb.mu.Unlock()
 					for _, k := range removed {
@@ -1776,12 +1786,8 @@ func (b *locoBackend) peerByIP(dst netip.Addr) (_ key.NodePublic, ok bool) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for k := range b.clients {
-		if tcAddrForKey(k) == dst {
-			return k, true
-		}
-	}
-	return key.NodePublic{}, false
+	k, ok := b.clientByIP[dst]
+	return k, ok
 }
 
 // peerForIP is the [wgengine.Engine.SetPeerForIPFunc] callback,
@@ -1837,9 +1843,28 @@ func (b *locoBackend) onEngineStatus(st *wgengine.Status, err error) {
 // control plane flow uses in regular Tailscale. The peer's magicsock
 // reacts by disco-pinging those endpoints, which both teaches it a
 // direct path to us and teaches us its address from the pings we
-// receive back. It's called whenever our endpoints change and when a
-// peer first completes the meow handshake, and is idempotent.
+// receive back. It's called whenever our endpoints change.
 func (b *locoBackend) advertiseEndpoints() {
+	b.advertiseEndpointsTo(key.NodePublic{})
+}
+
+// endpointPeersLocked returns all peers for an endpoint change (zero target),
+// or just the newly connected client. Look it up when the goroutine runs,
+// since the client may already have disconnected. The caller holds b.mu.
+func (b *locoBackend) endpointPeersLocked(target key.NodePublic) []tailcfg.NodeView {
+	if b.closed || b.nm == nil {
+		return nil
+	}
+	if target.IsZero() {
+		return b.nm.Peers
+	}
+	if n := b.clients[target]; n != nil {
+		return []tailcfg.NodeView{n.View()}
+	}
+	return nil
+}
+
+func (b *locoBackend) advertiseEndpointsTo(target key.NodePublic) {
 	if runtime.GOOS == "js" {
 		// In browsers this does nothing: js/wasm has no UDP, so
 		// peers disco-pinging whatever endpoints magicsock reports
@@ -1850,10 +1875,7 @@ func (b *locoBackend) advertiseEndpoints() {
 	}
 	b.mu.Lock()
 	eps := slices.Clone(b.eps)
-	var peers []tailcfg.NodeView
-	if b.nm != nil {
-		peers = b.nm.Peers
-	}
+	peers := b.endpointPeersLocked(target)
 	b.mu.Unlock()
 	if len(eps) == 0 || len(peers) == 0 {
 		return
@@ -2012,7 +2034,7 @@ func (b *locoBackend) onMeow(src key.NodePublic, discoPub key.DiscoPublic, inst 
 			b.logf("client %v restarted; resetting its path", src.ShortString())
 			b.clientInstance[src] = inst
 			b.resetClientPathLocked(src)
-			go b.advertiseEndpoints()
+			go b.advertiseEndpointsTo(src)
 		}
 		return true
 	}
@@ -2037,16 +2059,25 @@ func (b *locoBackend) onMeow(src key.NodePublic, discoPub key.DiscoPublic, inst 
 		}
 	}
 
+	if !b.clientAddressAvailableLocked(src) {
+		return false
+	}
 	mak.Set(&b.clientInstance, src, inst)
-	return b.addClientLocked(src, discoPub)
+	b.addClientLocked(src, discoPub)
+	return true
 }
 
-// addClientLocked installs an admitted peer. b.mu must be held.
-func (b *locoBackend) addClientLocked(src key.NodePublic, discoPub key.DiscoPublic) bool {
-	if _, ok := b.clients[src]; ok {
-		return true
-	}
+// Only 80 bits of a key contribute to its tunnel address. Never let a new
+// client take the server's address or replace another client's route.
+func (b *locoBackend) clientAddressAvailableLocked(src key.NodePublic) bool {
+	addr := tcAddrForKey(src)
+	_, used := b.clientByIP[addr]
+	return !src.IsZero() && addr != b.addr && !used
+}
 
+// addClientLocked installs a new peer after clientAddressAvailableLocked.
+// The caller holds b.mu.
+func (b *locoBackend) addClientLocked(src key.NodePublic, discoPub key.DiscoPublic) {
 	// The server is ID 1 and clients are IDs 2, 3, and so on. IDs
 	// are never reused: after a removal, len(b.clients)+2 could
 	// collide with a live peer.
@@ -2055,6 +2086,8 @@ func (b *locoBackend) addClientLocked(src key.NodePublic, discoPub key.DiscoPubl
 	}
 	id := b.nextClientID
 	b.nextClientID++
+	addr := tcAddrForKey(src)
+	mak.Set(&b.clientByIP, addr, src)
 	mak.Set(&b.clients, src, &tailcfg.Node{
 		ID:         id,
 		StableID:   tailcfg.StableNodeID(fmt.Sprint(id)),
@@ -2062,8 +2095,8 @@ func (b *locoBackend) addClientLocked(src key.NodePublic, discoPub key.DiscoPubl
 		User:       100,
 		Key:        src,
 		DiscoKey:   discoPub,
-		Addresses:  []netip.Prefix{pfxOf(tcAddrForKey(src))},
-		AllowedIPs: []netip.Prefix{pfxOf(tcAddrForKey(src))},
+		Addresses:  []netip.Prefix{pfxOf(addr)},
+		AllowedIPs: []netip.Prefix{pfxOf(addr)},
 		HomeDERP:   b.derpRegionID(),
 	})
 	b.setNetworkMapLocked()
@@ -2073,9 +2106,8 @@ func (b *locoBackend) addClientLocked(src key.NodePublic, discoPub key.DiscoPubl
 	// SetPeerConfigFunc when the client's handshake arrives.
 
 	// Tell the new client our UDP endpoints so both sides can attempt
-	// a direct path. Async because advertiseEndpoints takes b.mu.
-	go b.advertiseEndpoints()
-	return true
+	// a direct path. Async because advertiseEndpointsTo takes b.mu.
+	go b.advertiseEndpointsTo(src)
 }
 
 // setNetworkMapLocked rebuilds the server's network map from
@@ -2109,29 +2141,32 @@ func (b *locoBackend) setNetworkMapLocked() {
 	b.sys.Netstack.Get().UpdateNetstackIPs(nm)
 }
 
-// removeAuthenticatedPeer removes the peer from the network map and WireGuard.
-// The caller must hold peerLifecycleMu.
-func (b *locoBackend) removeAuthenticatedPeer(k key.NodePublic) bool {
-	b.mu.Lock()
-	_, removed := b.clients[k]
-	if job := b.pendingAllow[k]; job != nil {
-		job.cancelled = true
+// deleteClientLocked forgets a client's route and session state. The caller
+// holds b.mu and updates the network map and WireGuard after any removals.
+func (b *locoBackend) deleteClientLocked(k key.NodePublic) bool {
+	if b.clients[k] == nil {
+		return false
 	}
+	delete(b.clientByIP, tcAddrForKey(k))
 	delete(b.clients, k)
 	delete(b.clientInstance, k)
 	delete(b.peerPSKs, k)
 	delete(b.peerValid, k)
 	delete(b.peerOwners, k)
 	delete(b.peerInstalled, k)
-	if b.nm != nil {
-		nm := *b.nm
-		nm.Peers = nil
-		for _, peer := range b.clients {
-			nm.Peers = append(nm.Peers, peer.View())
-		}
-		b.nm = &nm
-		b.sys.MagicSock.Get().SetNetworkMap(nm.SelfNode, nm.Peers)
-		b.sys.Netstack.Get().UpdateNetstackIPs(&nm)
+	return true
+}
+
+// removeAuthenticatedPeer removes the peer from the network map and WireGuard.
+// The caller must hold peerLifecycleMu.
+func (b *locoBackend) removeAuthenticatedPeer(k key.NodePublic) bool {
+	b.mu.Lock()
+	if job := b.pendingAllow[k]; job != nil {
+		job.cancelled = true
+	}
+	removed := b.deleteClientLocked(k)
+	if removed && b.nm != nil {
+		b.setNetworkMapLocked()
 	}
 	b.mu.Unlock()
 	b.sys.Engine.Get().SyncDevicePeer(k)

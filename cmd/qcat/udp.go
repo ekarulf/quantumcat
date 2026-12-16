@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -74,17 +73,15 @@ func udpServiceSpecs(entries []string) (map[uint16]string, error) {
 	return targets, nil
 }
 
-func forwardUDP(ctx context.Context, c *tailcat.Client, listen string, port uint16, idle time.Duration) error {
+func listenUDP(listen string) (*net.UDPConn, error) {
 	addr, err := net.ResolveUDPAddr("udp4", listen)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	local, err := net.ListenUDP("udp4", addr)
-	if err != nil {
-		return err
-	}
-	defer local.Close()
-	fmt.Fprintf(os.Stderr, "Listening on UDP %s -> tunnel port %d\n", local.LocalAddr(), port)
+	return net.ListenUDP("udp4", addr)
+}
+
+func forwardUDP(ctx context.Context, c *tailcat.Client, local *net.UDPConn, port uint16, idle time.Duration) error {
 	return proxy.ForwardUDP(ctx, local, func(ctx context.Context) (net.Conn, error) {
 		conn, err := c.DialUDPPort(ctx, port)
 		if err != nil {

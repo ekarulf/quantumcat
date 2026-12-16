@@ -18,7 +18,7 @@ func TestSummarizeStatusLegacyResponse(t *testing.T) {
 			"LastSeen": "0001-01-01T00:00:00Z"
 		}}
 	}`
-	summary, err := summarizeStatus(map[string]json.RawMessage{"mosh-lab": json.RawMessage(input)})
+	summary, err := summarizeStatus(map[string]json.RawMessage{"forward-udp-60001-lab": json.RawMessage(input)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestSummarizeStatusLegacyResponse(t *testing.T) {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	session := decoded["mosh-lab"]
+	session := decoded["forward-udp-60001-lab"]
 	if got := string(session.Self["Addrs"]); got != `["192.0.2.1:1000"]` {
 		t.Errorf("Self.Addrs = %s", got)
 	}

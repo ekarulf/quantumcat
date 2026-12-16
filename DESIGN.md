@@ -1534,9 +1534,11 @@ Reject trailing unexpected bytes.
 
 # 40. Userspace transport
 
-Quantumcat uses Tailcat’s userspace network stack for TCP and UDP services,
-SSH, Mosh, and SOCKS5. Applications reach a published service through a
-local forward, proxy, or SSH ProxyCommand.
+Quantumcat uses Tailcat’s userspace network stack for TCP and UDP services
+and SOCKS5. Applications reach a published service through a local forward,
+proxy, or SSH ProxyCommand. The standalone `mosh-qcat` helper in
+`contrib/mosh-qcat` uses the public CLI for peer lookup and UDP forwarding.
+It handles the SSH bootstrap and passes the session key only to `mosh-client`.
 
 ---
 

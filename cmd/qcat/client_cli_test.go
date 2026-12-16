@@ -16,6 +16,8 @@ func TestClientValidatesArgumentsBeforePeerLookup(t *testing.T) {
 		{"connect", "lab 1", "connect port"},
 		{"connect", "lab 65536", "connect port"},
 		{"connect", "--listen 127.0.0.1:0 lab 22", "flag provided but not defined"},
+		{"connect", "--json lab 22", "flag provided but not defined"},
+		{"socks", "--exit-on-stdin-close lab", "flag provided but not defined"},
 		{"forward", "--listen 127.0.0.1:0 lab 0:localhost:22", "flag provided but not defined"},
 		{"forward", "--udp-idle-timeout 2m lab 0:localhost:22", "requires --udp"},
 		{"forward", "lab", "forward requires PEER LOCALPORT:HOST:PORT"},
@@ -46,6 +48,7 @@ func TestParseValidClientArgs(t *testing.T) {
 		{"socks", "lab", clientOptions{peer: "lab", listen: "127.0.0.1:1080"}},
 		{"socks", "-listen [::1]:0 lab", clientOptions{peer: "lab", listen: "[::1]:0"}},
 		{"forward", "lab 0:[::1]:22", clientOptions{peer: "lab", target: "[::1]:22", listen: "127.0.0.1:0", udpIdle: proxy.DefaultUDPIdleTimeout}},
+		{"forward", "--json --udp --exit-on-stdin-close lab 0:53", clientOptions{peer: "lab", listen: "127.0.0.1:0", port: 53, udp: true, udpIdle: proxy.DefaultUDPIdleTimeout, json: true, exitOnStdinClose: true}},
 		{"forward", "-udp --udp-idle-timeout 3s lab 0:53", clientOptions{peer: "lab", listen: "127.0.0.1:0", port: 53, udp: true, udpIdle: 3 * time.Second}},
 	} {
 		t.Run(tc.command+" "+tc.arguments, func(t *testing.T) {

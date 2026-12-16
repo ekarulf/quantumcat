@@ -20,26 +20,27 @@ mkdir -p dist
 stage=$(mktemp -d "${TMPDIR:-/tmp}/qcat-release.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 name="qcat-$target"
-binary=qcat
+ext=
 if [[ $release_os == windows ]]; then
-  binary=qcat.exe
+  ext=.exe
 fi
 mkdir "$stage/$name"
 GOOS=$release_os GOARCH=$release_arch CGO_ENABLED=0 \
-  go build -mod=readonly -trimpath -ldflags "$ldflags" -o "$stage/$name/$binary" ./cmd/qcat
+  go build -mod=readonly -trimpath -ldflags "$ldflags" -o "$stage/$name/" ./cmd/qcat ./contrib/mosh-qcat
 if [[ $release_os == darwin ]]; then
   # A macOS 26 SDK is required; no Secure Enclave is needed to compile.
   xcrun swiftc -O -target arm64-apple-macosx26.0 \
     -module-cache-path "$stage/swift-cache" \
     -o "$stage/$name/qcat-se" swift/qcat-se.swift
-  codesign --force --sign - "$stage/$name/qcat"
-  codesign --force --sign - "$stage/$name/qcat-se"
-  codesign --verify --strict "$stage/$name/qcat"
-  codesign --verify --strict "$stage/$name/qcat-se"
+  for binary in qcat qcat-se mosh-qcat; do
+    codesign --force --sign - "$stage/$name/$binary"
+    codesign --verify --strict "$stage/$name/$binary"
+  done
 fi
 if [[ $(go env GOHOSTOS)-$(go env GOHOSTARCH) == "$target" ]]; then
-  "$stage/$name/$binary" --help > /dev/null
-  stamped=$("$stage/$name/$binary" version)
+  "$stage/$name/qcat$ext" --help > /dev/null
+  "$stage/$name/mosh-qcat$ext" --help > /dev/null
+  stamped=$("$stage/$name/qcat$ext" version)
   # The linker silently ignores -X for a symbol it cannot find, so a renamed
   # package or variable would produce an unversioned release without any build
   # failure. Confirm the tag actually reached the binary.
