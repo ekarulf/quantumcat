@@ -112,8 +112,8 @@ func TestDevicePacketOwnershipAndReadSize(t *testing.T) {
 	n, err := d.Write([][]byte{fromWG}, gap)
 	check(t, err)
 	clear(fromWG)
-	buf := make([]byte, MTU)
-	if n != 1 || d.Receive(buf[:MTU-1]) != 0 || len(d.toOS) != 1 {
+	buf := make([]byte, ReceiveMTU)
+	if n != 1 || d.Receive(buf[:ReceiveMTU-1]) != 0 || len(d.toOS) != 1 {
 		t.Fatal("short Receive dropped the reply")
 	}
 	if !bytes.Equal(buf[:d.Receive(buf)], reply) {
@@ -136,7 +136,7 @@ func TestDeviceBackpressureAndShutdown(t *testing.T) {
 		t.Fatal("incorrect return queue limit")
 	}
 	check(t, d.Close())
-	if d.Send(out) || d.Receive(make([]byte, MTU)) != 0 {
+	if d.Send(out) || d.Receive(make([]byte, ReceiveMTU)) != 0 {
 		t.Fatal("sent or received after shutdown")
 	}
 	if _, err := d.Read(make([]byte, 2*MTU), make([]tun.ReadPacket, d.BatchSize())); !errors.Is(err, io.EOF) {
@@ -339,6 +339,40 @@ func TestDeviceUDPReplyIsolation(t *testing.T) {
 	check(t, err)
 	if len(d.toOS) != 0 || len(d.udp) != 1 {
 		t.Fatal("expired flow accepted replies")
+	}
+}
+
+func TestDeviceUDPReplySize(t *testing.T) {
+	d := testDevice(t)
+	d.system[15] = 3 // translate the reply to the shared tunnel address
+	const client, service = 50000, 60001
+	if !d.Send(udpPacket(d.system, d.remote, client, service, []byte{1})) {
+		t.Fatal("failed to start UDP flow")
+	}
+	<-d.toWG
+	server := proxy.NewUDPFramer(proxy.MaxUDPDatagram)
+	buf := make([]byte, ReceiveMTU)
+	for _, size := range []int{1232, 1233, 1252, 1452, 1453, 64} {
+		data := bytes.Repeat([]byte{0xab}, size)
+		_, err := server.Encode(data, func(frame []byte) (int, error) {
+			in := udpPacket(d.remote, d.local, service, client, frame)
+			_, err := d.Write([][]byte{in}, 0)
+			return len(frame), err
+		})
+		check(t, err)
+		if size > ReceiveMTU-udpOffset {
+			if len(d.toOS) != 0 {
+				t.Fatalf("delivered oversized %d-byte reply", size)
+			}
+			continue
+		}
+		if len(d.toOS) != 1 || d.Receive(buf[:MTU]) != 0 || len(d.toOS) != 1 {
+			t.Fatalf("expected one intact %d-byte reply after a short read", size)
+		}
+		got := buf[:d.Receive(buf)]
+		if !bytes.Equal(got, udpPacket(d.remote, d.system, service, client, data)) {
+			t.Fatalf("incorrect %d-byte reply, checksum or address translation", size)
+		}
 	}
 }
 

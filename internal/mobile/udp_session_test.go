@@ -75,7 +75,7 @@ func TestSessionPublishedUDP(t *testing.T) {
 	}
 
 	var sources [2]netip.AddrPort
-	var buf [MTU + 1]byte
+	var buf [ReceiveMTU]byte
 	// Include an empty opener, odd checksum lengths, the QUD1 chunk boundary,
 	// and a full 1280-byte IPv6 packet (1232 bytes of payload).
 	for _, size := range []int{0, 1, 17, 1056, 1057, 1200, 1232} {
@@ -120,6 +120,11 @@ func TestSessionPublishedUDP(t *testing.T) {
 		}
 		if sources[0] == sources[1] {
 			t.Fatal("two phone sources shared one remote UDP socket")
+		}
+		// Like an IPv4 Mosh server, answer a one-byte request with a
+		// full screen update that needs 1300 bytes on the IPv6 side.
+		if size == 1 {
+			want[0] = bytes.Repeat([]byte{0xa1}, 1252)
 		}
 		for _, i := range []int{1, 0} {
 			_, err := echo.WriteToUDPAddrPort(want[i], sources[i])

@@ -41,7 +41,7 @@ func attachSharedPhone(t *testing.T, local netip.Addr, sessions []*Session) *net
 	for _, s := range sessions {
 		routes[s.remote] = s
 		readers.Go(func() {
-			buf := make([]byte, MTU)
+			buf := make([]byte, ReceiveMTU)
 			for {
 				n := s.Receive(buf)
 				if n == 0 {

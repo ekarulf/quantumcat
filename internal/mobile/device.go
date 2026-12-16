@@ -17,6 +17,12 @@ import (
 )
 
 const MTU = 1280
+
+// ReceiveMTU bounds complete IPv6 packets delivered to the system. A UDP
+// reply can exceed the tunnel MTU after reassembly, e.g. an IPv4 Mosh
+// server's 1,252-byte payload needs 1,300 bytes with IPv6 and UDP headers.
+const ReceiveMTU = 1500
+
 const queueDepth = 64
 
 // Device is a bounded, descriptor-free IP device. Both Swift and WireGuard
@@ -167,7 +173,7 @@ func (d *Device) Send(p []byte) bool {
 // Receive waits for one return packet or shutdown. A full-sized destination
 // is required. No queued packet is drained after cancellation.
 func (d *Device) Receive(buf []byte) int {
-	if len(buf) < MTU {
+	if len(buf) < ReceiveMTU {
 		return 0
 	}
 	select {

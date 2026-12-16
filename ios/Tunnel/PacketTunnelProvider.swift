@@ -188,10 +188,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // Each blocking receive has its own worker. Synchronous delivery
         // keeps backpressure and bounds queued memory to one packet per peer.
         readers.async { [weak self] in
-            var buffer = [UInt8](repeating: 0, count: 1280)
+            let capacity = qc_receive_capacity()
+            var buffer = [UInt8](repeating: 0, count: Int(capacity))
             var delivery = PacketDelivery()
             while true {
-                let n = qc_receive(session.handle, &buffer, 1280)
+                let n = qc_receive(session.handle, &buffer, capacity)
                 guard n > 0, let self else { break }
                 let written: Bool? = autoreleasepool {
                     let packet = NEPacket(data: Data(buffer.prefix(Int(n))), protocolFamily: sa_family_t(AF_INET6))

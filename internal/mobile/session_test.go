@@ -83,7 +83,7 @@ func attachPhone(t *testing.T, s *Session) (*netstack.Net, <-chan struct{}) {
 	}()
 	go func() {
 		defer close(inbound)
-		buf := make([]byte, MTU)
+		buf := make([]byte, ReceiveMTU)
 		for {
 			n := s.Receive(buf)
 			if n == 0 {

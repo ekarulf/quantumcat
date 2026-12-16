@@ -71,7 +71,9 @@ func (d *Device) sendUDP(p []byte, now time.Time) bool {
 		if len(d.udp) >= proxy.MaxUDPFlows {
 			return false
 		}
-		f = &udpFlow{framer: proxy.NewUDPFramer(MTU - udpOffset)}
+		// Send already enforces MTU on outbound packets. Allow larger
+		// replies here since only their individual frames cross the tunnel.
+		f = &udpFlow{framer: proxy.NewUDPFramer(ReceiveMTU - udpOffset)}
 		d.udp[ports] = f
 	}
 	f.last = now

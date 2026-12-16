@@ -202,9 +202,11 @@ identity and other pairings remain. To revoke access, run
   bridge allows Echo Requests with up to 1,232 bytes of data and one matching
   reply per request. It tracks the last 64 requests per session for up to a
   minute and rejects fragments and extension headers.
-- Native UDP works with existing `qcat serve --udp` mappings. A datagram may
-  carry **0–1,232 bytes**. The bridge wraps it in one or two QUD1 frames and
-  validates checksums and reply ports before delivering it. Only flows opened
+- Native UDP works with existing `qcat serve --udp` mappings. Apps can send
+  **0–1,232 bytes** and receive **0–1,452 bytes** per datagram. The bridge
+  reassembles replies into IPv6 packets of up to 1,500 bytes, so a 1,252-byte
+  IPv4 Mosh reply fits without increasing the tunnel MTU. It checks UDP
+  checksums and reply ports before delivery. Only flows opened
   from the phone can receive replies. The client tracks up to 128 flows with
   a two-minute idle timeout. Delivery is best effort. IP fragments, extension
   headers and SOCKS5 UDP ASSOCIATE are unsupported. UDP port 1 is independent

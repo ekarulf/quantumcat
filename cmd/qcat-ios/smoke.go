@@ -170,9 +170,10 @@ func smokeEcho(handle C.uint64_t, local string) error {
 	}()
 	go func() {
 		defer close(inbound)
-		buf := make([]byte, mobile.MTU)
+		capacity := qc_receive_capacity()
+		buf := make([]byte, capacity)
 		for {
-			n := int(qc_receive(handle, (*C.uint8_t)(&buf[0]), mobile.MTU))
+			n := int(qc_receive(handle, (*C.uint8_t)(&buf[0]), capacity))
 			if n == 0 {
 				return
 			}

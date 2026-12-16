@@ -222,10 +222,13 @@ func qc_send(id C.uint64_t, p *C.uint8_t, n C.int32_t) {
 	}
 }
 
+//export qc_receive_capacity
+func qc_receive_capacity() C.int32_t { return mobile.ReceiveMTU }
+
 //export qc_receive
 func qc_receive(id C.uint64_t, p *C.uint8_t, n C.int32_t) C.int32_t {
-	if s := lookup(id); s != nil && p != nil && n >= mobile.MTU {
-		return C.int32_t(s.Receive(view(p, mobile.MTU, mobile.MTU)))
+	if s := lookup(id); s != nil && p != nil && n >= mobile.ReceiveMTU {
+		return C.int32_t(s.Receive(view(p, mobile.ReceiveMTU, mobile.ReceiveMTU)))
 	}
 	return 0
 }

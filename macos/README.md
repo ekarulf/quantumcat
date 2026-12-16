@@ -96,6 +96,13 @@ ping6 -c 3 mini.qcat.internal
 Both the app and `qcat serve` need ICMPv6 echo support. The server answers
 over the authenticated tunnel. Test published services separately.
 
+## Mosh
+
+With SSH and the [Mosh UDP ports](../README.md#mosh-forwarding-and-socks5)
+published, run `mosh mini.qcat.internal` while connected. The app accepts
+UDP replies up to 1,452 bytes, including full-screen updates from an IPv4
+Mosh server. The outbound UDP payload limit remains 1,232 bytes.
+
 ## Verify
 
 After building the bridge, run `./macos/Tests/run.sh`. This tests the real
