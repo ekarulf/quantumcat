@@ -329,7 +329,7 @@ the [design and threat model](DESIGN.md) for what a relay can observe, and the
 
 ## Build from source
 
-Use Go 1.27.4 or newer. On a supported Mac, also run `make helper` to build the
+Use Go 1.27.5 or newer. On a supported Mac, also run `make helper` to build the
 Swift helper beside `bin/qcat`. Run `./bin/qcat debug` to check its capabilities.
 
 ```sh
