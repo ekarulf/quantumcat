@@ -473,6 +473,9 @@ private struct HomeView: View {
         } header: {
             Text(server.displayName)
         }
+        if tunnel.status == .connected, tunnel.configuredIDs.contains(server.peerID) {
+            Ping6View(tunnel: tunnel, peerID: server.peerID)
+        }
         if let status = tunnel.reports[server.peerID]?.transport {
             TransportStatusView(status: status)
         }

@@ -247,6 +247,21 @@ A home relay can appear even on a direct connection. These details stay
 out of the Debug USB report. [`qcat status`](../README.md#status-and-shutdown)
 reports the corresponding fields for CLI-managed sessions.
 
+## Measure latency and packet loss
+
+Select a connected server and tap **Start** in **Ping6**. The app sends one
+ICMPv6 echo per second to the paired server through its encrypted tunnel.
+The line shows round-trip time and the strip marks missing replies in orange.
+Drag on the chart to read an individual sample. The window grows to two
+minutes. **Stop** freezes the results. A new run, a server change or a
+disconnect clears them. History stays in memory.
+
+Average latency uses replies only. A ping that gets no reply within one
+second counts as lost. Checks skipped during local interruptions don't count
+as sent. Sampling pauses when the view disappears or the app becomes
+inactive. A server without ICMPv6 echo support can show 100% loss even when
+its published services work.
+
 ## Verification
 
 ```sh

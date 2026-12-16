@@ -158,6 +158,18 @@ func TestSharedPhoneTwoAuthenticatedServers(t *testing.T) {
 		check(t, <-started)
 	}
 	local := netip.MustParseAddr(first.LocalAddress)
+	t.Run("app ping6", func(t *testing.T) {
+		for _, s := range sessions {
+			t.Run(s.RemoteAddress, func(t *testing.T) {
+				t.Parallel()
+				rtt, err := s.Ping6()
+				check(t, err)
+				if rtt <= 0 || rtt >= time.Second || len(s.toOS) != 0 {
+					t.Fatalf("app ping6 RTT %v, system packets %d", rtt, len(s.toOS))
+				}
+			})
+		}
+	})
 	t.Run("ping6", func(t *testing.T) {
 		// Exercise both the original and translated source address before
 		// attaching the shared stack, which would consume the echo replies.

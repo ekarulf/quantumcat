@@ -12,6 +12,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var starting = Set<String>()
     private var ready = Set<String>()
     private var installed = Set<String>()
+    private var pinging = Set<UInt64>()
     private var updatingRoutes = false
     private var monitor: NWPathMonitor?
     private var interface: NWInterface?
@@ -227,6 +228,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard path.status == .satisfied,
                   let link = path.availableInterfaces.first(where: { path.usesInterfaceType($0.type) }) else {
                 self.rebind?.cancel()
+                self.rebind = nil
                 if self.interface != nil {
                     self.route.lostPath()
                     self.cancelStarting(group)
@@ -262,6 +264,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         rebind?.cancel()
         let item = DispatchWorkItem { [weak self, weak group] in
             guard let self, let group, self.active === group, let link = self.interface else { return }
+            self.rebind = nil
             for session in group.sessions {
                 if self.ready.contains(session.peerID) {
                     qc_network(session.handle, link.name, 1)
@@ -289,6 +292,31 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
+    // Run one bounded echo on a worker. Recheck the session and physical
+    // route before reporting a timeout so a handoff doesn't count as loss.
+    private func ping6(_ id: String, in group: PacketGroup, completion: @escaping (Data?) -> Void) {
+        guard interface != nil, rebind == nil, ready.contains(id), installed.contains(id),
+              let session = group.sessions.first(where: { $0.peerID == id }),
+              pinging.insert(session.handle).inserted else {
+            completion(nil)
+            return
+        }
+        let generation = route.generation
+        readers.async { [self] in
+            let result = qc_ping6(session.handle)
+            control.async { [self] in
+                pinging.remove(session.handle)
+                guard active === group, generation == route.generation, interface != nil,
+                      ready.contains(id), installed.contains(id),
+                      group.sessions.contains(where: { $0 === session }) else {
+                    completion(nil)
+                    return
+                }
+                completion(try? JSONEncoder().encode(result))
+            }
+        }
+    }
+
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)? = nil) {
         control.async { [self] in
             guard self.pending == nil, let group = self.active else {
@@ -308,7 +336,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
             #endif
-            guard messageData == Data("status".utf8) else { completionHandler?(nil); return }
+            guard messageData == Data("status".utf8) else {
+                guard let completionHandler else { return }
+                guard messageData.count <= 128,
+                      let request = try? JSONDecoder().decode(Ping6Request.self, from: messageData) else {
+                    completionHandler(nil)
+                    return
+                }
+                self.ping6(request.ping6, in: group, completion: completionHandler)
+                return
+            }
             var reports: [String: ConnectionReport] = [:]
             for id in group.unavailable {
                 reports[id] = ConnectionReport(path: "Unavailable", network: self.networkName,

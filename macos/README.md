@@ -105,6 +105,18 @@ shows sessions managed by the CLI.
 
 ## Ping a paired server
 
+Select a connected server and choose **Start** under **Ping6**. The app sends
+one ICMPv6 echo per second through that server's encrypted tunnel. The line
+shows round-trip time. Each orange mark in the strip is a ping that had no
+reply within one second. Drag across the chart to inspect an individual check.
+
+The chart keeps up to two minutes in memory. Average latency uses replies
+only. Packet loss counts timeouts divided by completed probes. Pauses and
+skipped checks leave gaps. A server without echo support can show 100% loss
+while SSH still works. **Stop** freezes the results. Starting again, switching
+servers or disconnecting clears the run. Sampling pauses when the panel
+is offscreen or the app is inactive.
+
 With the VPN connected, use the copied hostname to check the round trip
 to the paired server's virtual IPv6 address.
 

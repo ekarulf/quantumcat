@@ -343,6 +343,37 @@ final class TunnelController: ObservableObject {
         }
     }
 
+    // Provider message time includes scheduling and IPC. Only the extension
+    // measures RTT, and only its one-second echo timeout counts as loss.
+    func ping6(_ id: String) async -> Ping6Result {
+        guard !Task.isCancelled, status == .connected, configuredIDs.contains(id),
+              reports[id]?.available == true,
+              let session = manager?.connection as? NETunnelProviderSession,
+              let request = try? JSONEncoder().encode(Ping6Request(ping6: id)) else { return .unavailable }
+        let (stream, response) = AsyncStream<Double>.makeStream()
+        do {
+            try session.sendProviderMessage(request) { data in
+                if let data, let result = try? JSONDecoder().decode(Double.self, from: data) {
+                    response.yield(result)
+                }
+                response.finish()
+            }
+        } catch {
+            return .unavailable
+        }
+        // A provider that stops or fails to answer must not stall the chart.
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(3))
+            response.finish()
+        }
+        defer { watchdog.cancel() }
+        var answers = stream.makeAsyncIterator()
+        let value = await answers.next()
+        guard !Task.isCancelled, status == .connected, manager?.connection === session,
+              configuredIDs.contains(id) else { return .unavailable }
+        return Ping6Result(value)
+    }
+
     // The transport path can change without a VPN status notification.
     // Never show a stale provider reply after a disconnect or profile change.
     func pollPath() {

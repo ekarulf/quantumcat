@@ -281,6 +281,9 @@ In the [Mac app](macos/README.md#inspect-a-tunnel) or
 [iOS app](ios/README.md#inspect-a-tunnel), select a connected server and open
 **Tunnel activity** for the same transport fields. The apps report their
 own VPN sessions. The CLI reads its local control sockets.
+To graph round-trip time and packet loss, choose **Start** under **Ping6**
+in either app. The chart covers up to two minutes of ICMPv6 echoes to
+the selected server. See [how to read the chart](ios/README.md#measure-latency-and-packet-loss).
 
 When a client starts or recovers on a relay, it immediately tries to find a
 direct UDP path. Further attempts wait 1, 2, 4, 8, 16, 32, 64 and then 128

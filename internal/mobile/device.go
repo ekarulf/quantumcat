@@ -40,6 +40,7 @@ type Device struct {
 	udp      map[udpPorts]*udpFlow
 	echo     [queueDepth]pendingEcho
 	nextEcho int
+	probe    *echoProbe // app measurement, separate from system ping6 requests
 }
 
 // Echo replies must return the identifier, sequence number and data verbatim.
@@ -51,6 +52,15 @@ type pendingEcho struct {
 
 func (d *Device) acceptEchoReply(p []byte) bool {
 	digest := sha256.Sum256(p[44:])
+	// The envelope and checksum have already been verified. Consume the
+	// app's matching reply here, without injecting it into the OS stack.
+	if probe := d.probe; probe != nil && probe.digest == digest {
+		if probe.received.IsZero() {
+			probe.received = time.Now()
+			close(probe.done)
+		}
+		return false
+	}
 	now := time.Now().Round(0)
 	for i, req := range d.echo {
 		if req.digest == digest && !now.Before(req.sent) && now.Sub(req.sent) < time.Minute {

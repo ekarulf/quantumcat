@@ -11,6 +11,8 @@
 		B00000000000000000000004 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000009 /* PrivacyInfo.xcprivacy */; };
 		B10000000000000000000004 /* TunnelController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000004 /* TunnelController.swift */; };
 		B1000000000000000000003C /* TransportStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000003C /* TransportStatusView.swift */; };
+		B1000000000000000000003D /* PingHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000003D /* PingHistory.swift */; };
+		B1000000000000000000003E /* Ping6View.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000003E /* Ping6View.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -45,6 +47,8 @@
 		F00000000000000000000007 /* App-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "App-Info.plist"; sourceTree = "<group>"; };
 		F10000000000000000000004 /* TunnelController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TunnelController.swift"; path = "App/TunnelController.swift"; sourceTree = "<group>"; };
 		F1000000000000000000003C /* TransportStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TransportStatusView.swift"; path = "App/TransportStatusView.swift"; sourceTree = "<group>"; };
+		F1000000000000000000003D /* PingHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PingHistory.swift"; path = "App/PingHistory.swift"; sourceTree = "<group>"; };
+		F1000000000000000000003E /* Ping6View.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Ping6View.swift"; path = "App/Ping6View.swift"; sourceTree = "<group>"; };
 		F10000000000000000000007 /* QCat.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = "QCat.h"; path = "Bridge/QCat.h"; sourceTree = "<group>"; };
 		F10000000000000000000008 /* PacketTunnel-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "PacketTunnel-Info.plist"; path = "Config/PacketTunnel-Info.plist"; sourceTree = "<group>"; };
 		F10000000000000000000009 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = "PrivacyInfo.xcprivacy"; path = "Config/PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
@@ -110,6 +114,8 @@
 			children = (
 				F10000000000000000000004 /* TunnelController.swift */,
 				F1000000000000000000003C /* TransportStatusView.swift */,
+				F1000000000000000000003D /* PingHistory.swift */,
+				F1000000000000000000003E /* Ping6View.swift */,
 				F10000000000000000000007 /* QCat.h */,
 				F10000000000000000000008 /* PacketTunnel-Info.plist */,
 				F10000000000000000000009 /* PrivacyInfo.xcprivacy */,
@@ -221,6 +227,8 @@
 			files = (
 				B10000000000000000000004 /* TunnelController.swift in Sources */,
 				B1000000000000000000003C /* TransportStatusView.swift in Sources */,
+				B1000000000000000000003D /* PingHistory.swift in Sources */,
+				B1000000000000000000003E /* Ping6View.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -21,6 +21,9 @@ char *qc_set_system_address(uint64_t handle, const char *address); // before sta
 char *qc_start(uint64_t handle); // blocking, NULL on success
 char *qc_status(uint64_t handle);
 char *qc_session_status(uint64_t handle); // JSON state and optional local transport details
+// Blocking for up to one second. Returns RTT in milliseconds, -1 for a
+// missed reply or -2 when no valid measurement could be made.
+double qc_ping6(uint64_t handle);
 void qc_free(char *text);
 void qc_network(uint64_t handle, const char *interfaceName, int32_t refresh);
 void qc_request_renewal(uint64_t handle);

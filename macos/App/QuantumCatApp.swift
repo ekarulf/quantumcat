@@ -314,6 +314,9 @@ private struct HomeView: View {
         } footer: {
             Text("Use the hostname with a published port. The IPv6 address works after connection. For SOCKS5, use TCP port 1.")
         }
+        if tunnel.status == .connected, tunnel.configuredIDs.contains(peer.peerID) {
+            Ping6View(tunnel: tunnel, peerID: peer.peerID).id("ping6-\(peer.peerID)")
+        }
         if let status = tunnel.reports[peer.peerID]?.transport {
             TransportStatusView(status: status).id(peer.peerID)
         }

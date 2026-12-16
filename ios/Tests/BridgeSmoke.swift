@@ -156,8 +156,18 @@ struct BridgeSmoke {
         }
         print("Exchanged .qpeer files and rejected a mismatched pin.")
 
+        guard qc_ping6(session.handle) == -2 else {
+            throw QCatError("A pending tunnel accepted a latency probe.")
+        }
         try session.start()
         try second.start()
+        for peer in [session, second] {
+            let milliseconds = qc_ping6(peer.handle)
+            guard (0..<1000).contains(milliseconds) else {
+                throw QCatError("Missing ICMPv6 measurement for a connected peer.")
+            }
+        }
+        print("Verified ping6 latency through each authenticated tunnel.")
         print("Authenticated using CryptoKit ML-DSA-87 and ML-KEM-1024 over a local DERP relay.")
         if let failure = qc_test_echo(session.handle, group.local) {
             defer { qc_free(failure) }
@@ -175,7 +185,8 @@ struct BridgeSmoke {
             defer { qc_free(status) }
             if String(cString: status) == "Disconnected" {
                 let stopped: SessionStatus = try decodeQCat(qc_session_status(session.handle))
-                guard stopped.state == "Disconnected", stopped.transport == nil else {
+                guard stopped.state == "Disconnected", stopped.transport == nil,
+                      qc_ping6(session.handle) == -2, qc_ping6(second.handle) >= 0 else {
                     throw QCatError("A revoked session still reported transport details.")
                 }
                 if let failure = qc_test_echo(second.handle, group.local) {

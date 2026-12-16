@@ -30,6 +30,7 @@ type Session struct {
 	pinned                      []byte
 	mu                          sync.Mutex
 	started                     bool
+	ready                       atomic.Bool
 	wg                          sync.WaitGroup
 	finish                      sync.Once
 	refresh, renew              chan struct{}
@@ -153,6 +154,7 @@ func (s *Session) Start() error {
 		})
 	})
 	s.wg.Go(s.monitor)
+	s.ready.Store(true)
 	return s.ctx.Err()
 }
 

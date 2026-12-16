@@ -26,6 +26,7 @@ import (
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/ekarulf/quantumcat/internal/config"
@@ -213,6 +214,20 @@ func qc_direct_attempts(id C.uint64_t) C.int64_t {
 		return C.int64_t(s.DirectAttempts())
 	}
 	return 0
+}
+
+//export qc_ping6
+func qc_ping6(id C.uint64_t) C.double {
+	if s := lookup(id); s != nil {
+		rtt, err := s.Ping6()
+		if err == nil {
+			return C.double(float64(rtt) / float64(time.Millisecond))
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return -1
+		}
+	}
+	return -2
 }
 
 //export qc_send
