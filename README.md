@@ -53,7 +53,7 @@ Download your archive and the matching `SHA256SUMS` from [GitHub Releases](https
 | Windows x64 | `qcat-windows-amd64.zip` |
 
 **Windows.** In PowerShell, verify the ZIP and extract it to your user programs
-directory. These commands add `qcat.exe` to the current shell's path.
+directory. These commands add `qcat.exe` and `mosh-qcat.exe` to the current shell's path.
 
 ```powershell
 $archive = 'qcat-windows-amd64.zip'
@@ -95,6 +95,13 @@ tar -xzf "$archive"
 cd "${archive%.tar.gz}"
 mkdir -p "$HOME/.local/bin"
 install -m 755 qcat "$HOME/.local/bin/qcat"
+```
+
+For Mosh without a VPN, install the optional helper from the same archive
+on the client.
+
+```sh
+install -m 755 mosh-qcat "$HOME/.local/bin/mosh-qcat"
 ```
 
 On macOS, install the Secure Enclave helper from the same directory.
@@ -180,7 +187,7 @@ ssh -o 'ProxyCommand=qcat connect my-server %p' alice@my-server
 ```
 
 SSH still checks the server's host key and authenticates your login. To use
-`ssh my-server` and `qcat mosh my-server`, save the alias in `~/.ssh/config`.
+`ssh my-server` and `mosh-qcat my-server`, save the alias in `~/.ssh/config`.
 
 ```sshconfig
 Host my-server
@@ -196,14 +203,33 @@ descriptor file.
 
 | Use | Additional server flags | Laptop command |
 | --- | --- | --- |
-| Mosh | `--udp 60000:61000=127.0.0.1:60000` | `qcat mosh my-server` |
+| Mosh with the CLI | `--udp 60000:61000=127.0.0.1:60000` | `mosh-qcat my-server` |
 | HTTP on server port 8080 | `--allow-target 127.0.0.1:8080` | `qcat forward my-server 18080:127.0.0.1:8080` |
 | DNS over UDP on server port 53 | `--udp 1053=127.0.0.1:53` | `qcat forward --udp my-server 1053:1053` |
 | SOCKS5 for `example.com:443` | `--allow-target example.com:443` | `qcat socks --listen 127.0.0.1:1080 my-server` |
 
-Mosh uses the SSH alias above to start `mosh-server` on the server, then runs
-`mosh-client` on the laptop. The client needs `ssh` and `mosh-client` on its
-path. The remote SSH account needs a POSIX-compatible shell and `mosh-server`.
+### Mosh
+
+With the QuantumCat VPN connected and SSH and UDP ports published, use
+ordinary Mosh with the server's internal name, for example
+`mosh mini.qcat.internal`.
+
+Without the VPN, use the standalone `mosh-qcat` helper. It replaces the
+former `qcat mosh` command. Put `mosh-qcat` and `qcat` from the same build
+on your `PATH` along with `ssh` and `mosh-client`. The remote SSH account
+needs a POSIX-compatible shell and `mosh-server`.
+
+```sh
+mosh-qcat my-server
+mosh-qcat --ssh-host alice@my-server my-server -- tmux attach
+```
+
+The helper starts `mosh-server` over SSH, forwards its chosen UDP port with
+`qcat forward`, and runs `mosh-client` on the laptop. Leaving Mosh stops
+that forward. Use `mosh-qcat --help` for fixed or remapped ports, SSH
+aliases, and the remote executable path.
+
+### Forwarding and SOCKS5
 
 The HTTP example is reachable at `http://127.0.0.1:18080/` on the laptop, and
 the DNS forward listens on `127.0.0.1:1053`. Any local process can use a
@@ -213,6 +239,14 @@ resolution on the server, run the following in a second terminal.
 ```sh
 curl --socks5-hostname 127.0.0.1:1080 https://example.com/
 ```
+
+For scripts, use local port `0` to let the OS choose a free port. Both TCP
+and UDP forwards support `--json`, which writes one line to stdout when the
+listener and its control endpoint are ready. For example,
+`qcat forward --udp --json my-server 0:53` might print
+`{"network":"udp","address":"127.0.0.1:52134"}`. Diagnostics go to stderr.
+Supervisors can add `--exit-on-stdin-close` and keep a pipe open to the
+child's stdin. Closing the pipe stops just that forward.
 
 ## Operating a server
 
@@ -235,8 +269,8 @@ qcat serve --max-sessions-per-identity 1024 --tcp 22=127.0.0.1:22
 
 The flag accepts 16 through 4096. Each tunnel counts as one session regardless
 of how many TCP connections or UDP flows it carries. A single command can
-open multiple tunnels. For example, with the SSH alias above, `qcat mosh`
-opens one for UDP and `qcat connect` opens another for SSH.
+use multiple tunnels. For example, with the SSH alias above, `mosh-qcat`
+uses `qcat connect` for SSH and `qcat forward` for UDP.
 
 When an identity reaches its limit, a new tunnel replaces that identity's
 least recently established or renewed tunnel. This can interrupt existing
@@ -355,12 +389,15 @@ Swift helper beside `bin/qcat`. Run `./bin/qcat debug` to check its capabilities
 ```sh
 make build
 ./bin/qcat version
+./bin/mosh-qcat --help
 make test
 go vet ./...
 ```
 
-On Windows, run `go build -o qcat.exe ./cmd/qcat` and `.\qcat.exe version`
-from PowerShell.
+To try the local builds together, put the build directory first on your
+path with `export PATH="$PWD/bin:$PATH"`. On Windows, run
+`go build -o qcat.exe ./cmd/qcat` and
+`go build -o mosh-qcat.exe ./contrib/mosh-qcat` from PowerShell.
 
 Local builds report `devel` and the commit. Use `make build VERSION=vX.Y.Z`
 to stamp a release version.

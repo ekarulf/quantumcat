@@ -117,8 +117,6 @@ func run(ctx context.Context, args []string) error {
 		return initIdentity(ctx, s, args)
 	case "serve":
 		return serve(ctx, s, args)
-	case "mosh":
-		return mosh(ctx, s, args)
 	case "forward", "socks", "connect":
 		return client(ctx, s, name, args)
 	}
@@ -442,6 +440,14 @@ func client(ctx context.Context, s config.Store, command string, args []string) 
 	}
 	ctx, cancel := clientContext(ctx)
 	defer cancel()
+	if opts.exitOnStdinClose {
+		// Start before authentication so a vanished supervisor cannot leave
+		// a forward running, even if the parent exits during the handshake.
+		go func() {
+			io.Copy(io.Discard, os.Stdin)
+			cancel()
+		}()
+	}
 	p, err := s.Peer(opts.peer)
 	if err != nil {
 		return err
@@ -467,7 +473,7 @@ func client(ctx context.Context, s config.Store, command string, args []string) 
 	renewCtx, stopRenewal := context.WithCancel(ctx)
 	renewDone := make(chan struct{})
 	var reportRenewalError func(error)
-	if command != "connect" {
+	if command != "connect" && (!opts.exitOnStdinClose || opts.verbose) {
 		reportRenewalError = func(err error) {
 			fmt.Fprintln(os.Stderr, "qcat: tunnel recovery/renewal failed; retrying:", err)
 		}
@@ -477,21 +483,6 @@ func client(ctx context.Context, s config.Store, command string, args []string) 
 		transport.Maintain(renewCtx, c, reportRenewalError)
 	}()
 	defer func() { stopRenewal(); <-renewDone }()
-	if command != "connect" {
-		name := command + "-" + opts.peer
-		if opts.udp {
-			_, port, _ := net.SplitHostPort(opts.listen)
-			name = "forward-udp-" + port + "-" + opts.peer
-		}
-		closeControl, err := control.StartPeer(ctx, s.Dir, name, opts.peer, func() any { return c.Status() }, cancel)
-		if err != nil {
-			return err
-		}
-		defer closeControl()
-	}
-	if opts.udp {
-		return forwardUDP(ctx, c, opts.listen, opts.port, opts.udpIdle)
-	}
 	if command == "connect" {
 		conn, err := c.DialTCPPort(ctx, opts.port)
 		if err != nil {
@@ -509,14 +500,44 @@ func client(ctx context.Context, s config.Store, command string, args []string) 
 		_, err = io.Copy(os.Stdout, conn)
 		return err
 	}
-	ln, err := net.Listen("tcp", opts.listen)
+	// Bind before registering the runtime so simultaneous UDP forwards on
+	// local port zero each have their own control endpoint.
+	var ln net.Listener
+	var udp *net.UDPConn
+	var addr net.Addr
+	name := command + "-" + opts.peer
+	if opts.udp {
+		udp, err = listenUDP(opts.listen)
+		if err != nil {
+			return err
+		}
+		defer udp.Close()
+		addr = udp.LocalAddr()
+		name = fmt.Sprintf("forward-udp-%d-%s", addr.(*net.UDPAddr).Port, opts.peer)
+	} else {
+		ln, err = net.Listen("tcp", opts.listen)
+		if err != nil {
+			return err
+		}
+		defer ln.Close()
+		addr = ln.Addr()
+	}
+	closeControl, err := control.StartPeer(ctx, s.Dir, name, opts.peer, func() any { return c.Status() }, cancel)
 	if err != nil {
 		return err
 	}
-	defer ln.Close()
+	defer closeControl()
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err := opts.reportListener(os.Stdout, os.Stderr, addr); err != nil {
+		return err
+	}
+	if opts.udp {
+		return forwardUDP(ctx, c, udp, opts.port, opts.udpIdle)
+	}
 	stop := context.AfterFunc(ctx, func() { ln.Close() })
 	defer stop()
-	fmt.Fprintln(os.Stderr, "Listening on", ln.Addr())
 	slots := make(chan struct{}, 128)
 	for {
 		local, err := ln.Accept()

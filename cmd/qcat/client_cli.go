@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -13,13 +15,15 @@ import (
 )
 
 type clientOptions struct {
-	peer    string
-	verbose bool
-	listen  string
-	target  string
-	port    uint16 // Published tunnel port for connect or UDP forwarding.
-	udp     bool
-	udpIdle time.Duration
+	peer             string
+	verbose          bool
+	listen           string
+	target           string
+	port             uint16 // Published tunnel port for connect or UDP forwarding.
+	udp              bool
+	udpIdle          time.Duration
+	json             bool
+	exitOnStdinClose bool
 }
 
 func parseClientArgs(command string, args []string) (clientOptions, error) {
@@ -28,6 +32,8 @@ func parseClientArgs(command string, args []string) (clientOptions, error) {
 	f.BoolVar(&opts.verbose, "verbose", false, "log transport and NAT traversal diagnostics to stderr")
 	switch command {
 	case "forward":
+		f.BoolVar(&opts.json, "json", false, "write the bound network and address as one JSON line on stdout when ready")
+		f.BoolVar(&opts.exitOnStdinClose, "exit-on-stdin-close", false, "stop forwarding when the supervising process closes stdin")
 		f.BoolVar(&opts.udp, "udp", false, "forward UDP using LOCALPORT:TUNNELPORT")
 		f.DurationVar(&opts.udpIdle, "udp-idle-timeout", proxy.DefaultUDPIdleTimeout, "close inactive UDP flows after this duration (requires --udp)")
 	case "socks":
@@ -103,4 +109,20 @@ func parseClientArgs(command string, args []string) (clientOptions, error) {
 		opts.target = target
 	}
 	return opts, nil
+}
+
+// Report the address assigned by the OS, including when the requested port was zero.
+func (opts clientOptions) reportListener(stdout, stderr io.Writer, addr net.Addr) error {
+	if opts.json {
+		return json.NewEncoder(stdout).Encode(struct {
+			Network string `json:"network"`
+			Address string `json:"address"`
+		}{addr.Network(), addr.String()})
+	}
+	if opts.udp {
+		fmt.Fprintf(stderr, "Listening on UDP %s -> tunnel port %d\n", addr, opts.port)
+	} else {
+		fmt.Fprintln(stderr, "Listening on", addr)
+	}
+	return nil
 }

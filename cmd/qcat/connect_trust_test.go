@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -43,12 +42,6 @@ func TestMain(m *testing.M) {
 	if os.Getenv("QCAT_TEST_CLI") == "1" {
 		main()
 		return
-	}
-	if mode := os.Getenv("QCAT_TEST_MOSH_SSH"); mode != "" && len(os.Args) > 1 && os.Args[1] == "-n" {
-		os.Exit(runFakeMoshSSH(mode, os.Args[1:]))
-	}
-	if os.Getenv("QCAT_MOSH_TEST_RESULT") != "" && strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "mosh-client" {
-		os.Args = append([]string{os.Args[0], "-test.run=^TestMoshClientProcess$", "--"}, os.Args[1:]...)
 	}
 	os.Exit(m.Run())
 }

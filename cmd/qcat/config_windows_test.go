@@ -42,7 +42,7 @@ func TestWindowsConfigCLI(t *testing.T) {
 	runCLI(true, "help", "identity", "init")
 	runCLI(true, "serve", "--verbose", "--help")
 	runCLI(true, "identity", "init", "--name", "example", "-h")
-	runCLI(true, "mosh", "--verbose", "--help")
+	runCLI(true, "forward", "--udp", "--json", "--help")
 	runCLI(true, "connect", "--verbose", "-h")
 	if msg := runCLI(false, "identity", "init", "--name", "--help"); !strings.Contains(msg, "--config") {
 		t.Fatalf("help as a flag value must still require a store: %s", msg)
