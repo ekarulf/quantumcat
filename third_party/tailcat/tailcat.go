@@ -393,6 +393,8 @@ type locoBackend struct {
 const (
 	// MaxSessions is the server-wide limit on installed authenticated sessions.
 	MaxSessions = 4096
+	// MinSessionsPerIdentity is the smallest configurable per-identity limit.
+	MinSessionsPerIdentity = 16
 	// DefaultMaxSessionsPerIdentity limits sessions belonging to one paired identity.
 	DefaultMaxSessionsPerIdentity = 256
 )
@@ -484,9 +486,10 @@ type Server struct {
 	// The callback runs on a bounded, serialized worker.
 	Bootstrap func(key.NodePublic, []byte) ([]byte, *AuthenticatedPeer)
 	// MaxSessionsPerIdentity limits installed sessions per authenticated
-	// identity when Bootstrap is set. Zero uses DefaultMaxSessionsPerIdentity.
+	// identity when Bootstrap is set. Set it between MinSessionsPerIdentity
+	// and MaxSessions, or leave it at zero for DefaultMaxSessionsPerIdentity.
 	// At the limit, a new session replaces that identity's least recently
-	// installed or renewed session. The maximum is MaxSessions.
+	// installed or renewed session.
 	MaxSessionsPerIdentity int
 	// ValidBootstrapFrame cheaply rejects malformed packets before they enter
 	// the bounded bootstrap queue. Nil accepts any QCAT-prefixed packet.
@@ -690,8 +693,9 @@ func (s *Server) startLocked(ctx context.Context) error {
 	if s.UDPIdleTimeout < 0 {
 		return errors.New("tailcat: Server.UDPIdleTimeout must not be negative")
 	}
-	if s.MaxSessionsPerIdentity < 0 || s.MaxSessionsPerIdentity > MaxSessions {
-		return fmt.Errorf("tailcat: Server.MaxSessionsPerIdentity must be between 0 and %d", MaxSessions)
+	maxSessions := cmp.Or(s.MaxSessionsPerIdentity, DefaultMaxSessionsPerIdentity)
+	if maxSessions < MinSessionsPerIdentity || maxSessions > MaxSessions {
+		return fmt.Errorf("tailcat: Server.MaxSessionsPerIdentity must be zero or between %d and %d", MinSessionsPerIdentity, MaxSessions)
 	}
 	logf := s.Logf
 	if logf == nil {
@@ -749,7 +753,7 @@ func (s *Server) startLocked(ctx context.Context) error {
 	lb.bootstrapClose = s.BootstrapClose
 	if s.Bootstrap != nil {
 		lb.authenticated = true
-		lb.maxSessionsPerIdentity = cmp.Or(s.MaxSessionsPerIdentity, DefaultMaxSessionsPerIdentity)
+		lb.maxSessionsPerIdentity = maxSessions
 		lb.peerPSKs = make(map[key.NodePublic]PresharedKey)
 		lb.peerValid = make(map[key.NodePublic]func() bool)
 		lb.peerOwners = make(map[key.NodePublic][32]byte)

@@ -187,7 +187,7 @@ revocation. Both are cheap for the small paired sets this protocol targets, but
 neither is O(1).
 
 The server defaults to 256 installed sessions per authenticated PeerID.
-`qcat serve --max-sessions-per-identity N` accepts 1 through 4096. At that
+`qcat serve --max-sessions-per-identity N` accepts 16 through 4096. At that
 identity's limit, a new node replaces its least recently installed or renewed
 session. Renewals reuse the existing slot. If the server is full and the
 identity is below its limit, the server rejects the new node. The handshake

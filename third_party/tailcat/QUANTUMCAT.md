@@ -60,11 +60,12 @@ Legacy admissions retain their per-key slot until the hook returns, and reject
 stale approval after disconnect or shutdown. A fresh retry consults the policy
 again after the cancelled hook has finished.
 
-Server.MaxSessionsPerIdentity defaults to 256 within the 4,096 authenticated
-session limit. The server indexes clients by tunnel IPv6 address for outbound
-packets and rejects address collisions before eviction. Joining or restarting
-clients receive an individual endpoint advertisement. Changes to local
-endpoints still trigger advertisements to all peers.
+Server.MaxSessionsPerIdentity accepts 16 through 4096. Zero selects the default
+of 256. The server allows up to 4,096 authenticated sessions in total.
+It indexes clients by tunnel IPv6 address for outbound packets and rejects
+address collisions before eviction. Joining or restarting clients receive
+an individual endpoint advertisement. Changes to local endpoints still
+trigger advertisements to all peers.
 
 Client.RecheckDirect reuses the sealed endpoint advertisement after network
 changes even when STUN returns an unchanged candidate list. It sends TSMP

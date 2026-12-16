@@ -233,11 +233,14 @@ For example, to allow up to 1,024 sessions per identity on an SSH server, run
 qcat serve --max-sessions-per-identity 1024 --tcp 22=127.0.0.1:22
 ```
 
-The flag accepts 1 through 4096. Each tunnel counts as one session regardless
-of how many TCP connections or UDP flows it carries. At the limit, a new
-tunnel replaces the same identity's least recently established or renewed
-tunnel, which can interrupt its connections. The server allows 4,096 sessions
-in total across all identities.
+The flag accepts 16 through 4096. Each tunnel counts as one session regardless
+of how many TCP connections or UDP flows it carries. A single command can
+open multiple tunnels. For example, with the SSH alias above, `qcat mosh`
+opens one for UDP and `qcat connect` opens another for SSH.
+
+When an identity reaches its limit, a new tunnel replaces that identity's
+least recently established or renewed tunnel. This can interrupt existing
+connections. The server allows 4,096 sessions in total across all identities.
 
 ### Configuration directories
 

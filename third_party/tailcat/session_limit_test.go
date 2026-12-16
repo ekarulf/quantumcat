@@ -10,7 +10,7 @@ import (
 
 func TestMaxSessionsPerIdentity(t *testing.T) {
 	for _, tc := range []struct{ limit, want int }{
-		{-1, 0}, {0, 256}, {1, 1}, {4096, 4096}, {4097, 0},
+		{-1, 0}, {0, 256}, {1, 0}, {15, 0}, {16, 16}, {4096, 4096}, {4097, 0},
 	} {
 		t.Run(strconv.Itoa(tc.limit), func(t *testing.T) {
 			s := newBootstrapTestServer(t)
@@ -60,15 +60,21 @@ func newSessionTestServer(t *testing.T, limit int) (*Server, func(key.NodePublic
 	}
 }
 
-func TestDefaultSessionLimit(t *testing.T) {
-	s, admit := newSessionTestServer(t, 0)
-	var nodes [256]key.NodePublic
+func admitSessions(t *testing.T, admit func(key.NodePublic, byte) bool, id byte, count int) []key.NodePublic {
+	t.Helper()
+	nodes := make([]key.NodePublic, count)
 	for i := range nodes {
 		nodes[i] = key.NewNode().Public()
-		if !admit(nodes[i], 1) {
+		if !admit(nodes[i], id) {
 			t.Fatalf("session %d rejected", i+1)
 		}
 	}
+	return nodes
+}
+
+func TestDefaultSessionLimit(t *testing.T) {
+	s, admit := newSessionTestServer(t, 0)
+	nodes := admitSessions(t, admit, 1, 256)
 	if _, ok := s.lb.peerByIP(NodeAddress(nodes[0])); !ok {
 		t.Fatal("first session evicted before exceeding 256 sessions")
 	}
@@ -88,25 +94,28 @@ func TestDefaultSessionLimit(t *testing.T) {
 }
 
 func TestSessionLimitEvictsOldestWithinIdentity(t *testing.T) {
-	s, admit := newSessionTestServer(t, 2)
-	other, first := key.NewNode().Public(), key.NewNode().Public()
-	second, third := key.NewNode().Public(), key.NewNode().Public()
-	if !admit(other, 2) || !admit(first, 1) || !admit(second, 1) {
-		t.Fatal("initial session admission failed")
+	s, admit := newSessionTestServer(t, MinSessionsPerIdentity)
+	other := key.NewNode().Public()
+	if !admit(other, 2) { // Oldest overall, but owned by another identity.
+		t.Fatal("other identity rejected")
 	}
+	nodes := admitSessions(t, admit, 1, MinSessionsPerIdentity)
+	first, second := nodes[0], nodes[1]
 	if !admit(first, 1) { // Renewal makes second the oldest for identity 1.
 		t.Fatal("renewal failed")
 	}
 	if _, ok := s.lb.peerByIP(NodeAddress(second)); !ok {
 		t.Fatal("renewal evicted another session")
 	}
-	if !admit(third, 1) {
+	next := key.NewNode().Public()
+	if !admit(next, 1) {
 		t.Fatal("new session rejected at limit")
 	}
 	if _, ok := s.lb.peerByIP(NodeAddress(second)); ok {
 		t.Fatal("evicted session still routable")
 	}
-	for _, k := range []key.NodePublic{other, first, third} {
+	nodes[1] = next
+	for _, k := range append(nodes, other) {
 		if got, ok := s.lb.peerByIP(NodeAddress(k)); !ok || got != k {
 			t.Errorf("missing route for retained session %v", k)
 		}
@@ -119,17 +128,17 @@ func TestSessionLimitEvictsOldestWithinIdentity(t *testing.T) {
 }
 
 func TestClientAddressCollision(t *testing.T) {
-	s, admit := newSessionTestServer(t, 1)
+	s, admit := newSessionTestServer(t, MinSessionsPerIdentity)
 	collidingKey := func(k key.NodePublic) key.NodePublic {
 		raw := k.Raw32()
 		raw[10] ^= 1 // The first 10 bytes determine the address.
 		return key.NodePublicFromRaw32(mem.B(raw[:]))
 	}
-	first := key.NewNode().Public()
+	first := admitSessions(t, admit, 1, MinSessionsPerIdentity)[0]
 	second := collidingKey(first)
 	addr := NodeAddress(first)
-	if !admit(first, 1) || admit(second, 1) || admit(collidingKey(s.lb.pub), 1) {
-		t.Fatal("expected only the first admission to succeed")
+	if admit(second, 1) || admit(collidingKey(s.lb.pub), 1) {
+		t.Fatal("admitted a colliding address at the session limit")
 	}
 	if s.DisconnectClient(second) {
 		t.Fatal("colliding key was installed")
