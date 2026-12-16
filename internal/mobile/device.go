@@ -3,6 +3,7 @@ package mobile
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"io"
 	"net/netip"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/tailscale/wireguard-go/tun"
+	"tailscale.com/net/packet"
+	"tailscale.com/types/ipproto"
 )
 
 const MTU = 1280
@@ -27,8 +30,29 @@ type Device struct {
 	once          sync.Once
 	// Serialize producers so a multi-frame datagram can reserve queue space
 	// as a unit. Neither blocking consumer (Read or Receive) takes this lock.
-	mu  sync.Mutex
-	udp map[udpPorts]*udpFlow
+	mu       sync.Mutex
+	udp      map[udpPorts]*udpFlow
+	echo     [queueDepth]pendingEcho
+	nextEcho int
+}
+
+// Echo replies must return the identifier, sequence number and data verbatim.
+// Keep only fingerprints of the most recent requests, bounded even under loss.
+type pendingEcho struct {
+	digest [sha256.Size]byte
+	sent   time.Time
+}
+
+func (d *Device) acceptEchoReply(p []byte) bool {
+	digest := sha256.Sum256(p[44:])
+	now := time.Now().Round(0)
+	for i, req := range d.echo {
+		if req.digest == digest && !now.Before(req.sent) && now.Sub(req.sent) < time.Minute {
+			d.echo[i] = pendingEcho{}
+			return true
+		}
+	}
+	return false
 }
 
 var _ tun.Device = (*Device)(nil)
@@ -62,19 +86,21 @@ func (d *Device) Close() error {
 	return nil
 }
 
-// Only plain TCP and UDP between the two tunnel addresses. In particular,
-// fragmented IP packets and extension headers are not QUD1 fragments.
-func validPacket(p []byte, src, dst [16]byte) bool {
+// Only unfragmented TCP, UDP and client-initiated ICMPv6 echo between
+// the two tunnel addresses. No IP extension headers or forwarded subnets.
+func validPacket(p []byte, src, dst [16]byte, echoType packet.ICMP6Type) bool {
 	if len(p) < 40 || len(p) > MTU || p[0]>>4 != 6 ||
 		int(binary.BigEndian.Uint16(p[4:6])) != len(p)-40 ||
 		!bytes.Equal(p[8:24], src[:]) || !bytes.Equal(p[24:40], dst[:]) {
 		return false
 	}
 	switch p[6] {
-	case 6:
+	case byte(ipproto.TCP):
 		return len(p) >= 60 && p[52]>>4 >= 5 && int(p[52]>>4)*4 <= len(p)-40
 	case udpProtocol:
 		return validUDP(p)
+	case byte(ipproto.ICMPv6):
+		return len(p) >= 48 && packet.ICMP6Type(p[40]) == echoType && p[41] == 0
 	default:
 		return false
 	}
@@ -85,21 +111,24 @@ func transportChecksum(p []byte) uint16 {
 	return tun.Checksum(p[40:], pseudo)
 }
 
-// The ordinary single-peer path leaves TCP checksum validation to the
-// receiving stack. When translating, verify the original segment before
-// computing a new checksum so corrupt packets cannot be repaired in transit.
-func (d *Device) copyTCP(p []byte, src, dst [16]byte) []byte {
-	if d.system == d.local {
-		return bytes.Clone(p)
-	}
-	if transportChecksum(p) != 0xffff {
+// Copy TCP or ICMPv6, checking the original checksum before any address
+// translation. Only untranslated TCP defers validation to the receiving stack.
+func (d *Device) copyTransport(p []byte, src, dst [16]byte) []byte {
+	if (d.system != d.local || p[6] == byte(ipproto.ICMPv6)) && transportChecksum(p) != 0xffff {
 		return nil
 	}
 	out := bytes.Clone(p)
+	if d.system == d.local {
+		return out
+	}
 	copy(out[8:24], src[:])
 	copy(out[24:40], dst[:])
-	clear(out[56:58])
-	binary.BigEndian.PutUint16(out[56:58], ^transportChecksum(out))
+	offset := 56 // TCP checksum
+	if p[6] == byte(ipproto.ICMPv6) {
+		offset = 42
+	}
+	clear(out[offset : offset+2])
+	binary.BigEndian.PutUint16(out[offset:], ^transportChecksum(out))
 	return out
 }
 
@@ -113,22 +142,26 @@ func (d *Device) Send(p []byte) bool {
 		return false
 	default:
 	}
-	if !validPacket(p, d.system, d.remote) {
+	if !validPacket(p, d.system, d.remote, packet.ICMP6EchoRequest) {
 		return false
 	}
 	if p[6] == udpProtocol {
 		return d.sendUDP(p, time.Now().Round(0))
 	}
-	p = d.copyTCP(p, d.local, d.remote)
+	// The producer lock reserves this slot until we enqueue the packet.
+	if len(d.toWG) == cap(d.toWG) {
+		return false
+	}
+	p = d.copyTransport(p, d.local, d.remote)
 	if p == nil {
 		return false
 	}
-	select {
-	case d.toWG <- p:
-		return true
-	default:
-		return false
+	if p[6] == byte(ipproto.ICMPv6) {
+		d.echo[d.nextEcho] = pendingEcho{sha256.Sum256(p[44:]), time.Now().Round(0)}
+		d.nextEcho = (d.nextEcho + 1) % len(d.echo)
 	}
+	d.toWG <- p
+	return true
 }
 
 // Receive waits for one return packet or shutdown. A full-sized destination
@@ -185,15 +218,15 @@ func (d *Device) Write(bufs [][]byte, offset int) (int, error) {
 			return i, io.ErrShortBuffer
 		}
 		p := b[offset:]
-		if !validPacket(p, d.remote, d.local) {
+		if !validPacket(p, d.remote, d.local, packet.ICMP6EchoReply) {
 			continue
 		}
 		if p[6] == udpProtocol {
 			p = d.receiveUDP(p, time.Now().Round(0))
 		} else {
-			p = d.copyTCP(p, d.remote, d.system)
+			p = d.copyTransport(p, d.remote, d.system)
 		}
-		if p == nil {
+		if p == nil || (p[6] == byte(ipproto.ICMPv6) && !d.acceptEchoReply(p)) {
 			continue
 		}
 		select {

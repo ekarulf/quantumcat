@@ -192,11 +192,16 @@ identity and other pairings remain. To revoke access, run
   session's wire address and adjusts checksums in both directions. Each session
   has independent keys, renewal, discovery, queues and UDP flow state. Duplicate
   identities and conflicting destination addresses are rejected. The bridge
-  accepts plain IPv6 TCP and UDP with a 1280-byte MTU. It hands one packet
-  at a time to WireGuard so outbound packets fit its small buffer pool. The
-  receive buffer still fits large DERP handshakes. An isolated write failure
+  accepts IPv6 TCP, UDP and ICMPv6 echo with a 1280-byte MTU. It hands one
+  packet at a time to WireGuard so outbound packets fit its small buffer pool.
+  The receive buffer still fits large DERP handshakes. An isolated write failure
   drops one packet. Eight consecutive failures stop that peer. Relays can
   observe connection metadata.
+- A ping app can check the round trip to a paired server's virtual IPv6
+  address. Both QuantumCat and `qcat serve` need ICMPv6 echo support. The
+  bridge allows Echo Requests with up to 1,232 bytes of data and one matching
+  reply per request. It tracks the last 64 requests per session for up to a
+  minute and rejects fragments and extension headers.
 - Native UDP works with existing `qcat serve --udp` mappings. A datagram may
   carry **0–1,232 bytes**. The bridge wraps it in one or two QUD1 frames and
   validates checksums and reply ports before delivering it. Only flows opened
@@ -240,9 +245,9 @@ go vet ./...
 The macOS tests exercise two servers with local relays and fresh identities.
 They check path changes, packet write failures, recovery from a missing pin,
 saved selections, TCP echoes over renewal and isolation after unpairing.
-The Go tests run two TCP streams and reuse one UDP socket across two servers
-on identical service ports. The tests leave the user's qcat identity,
-Keychain and VPN preferences alone.
+The Go tests ping two servers over IPv6, run two TCP streams and reuse one
+UDP socket across both servers on identical service ports. The tests leave
+the user's qcat identity, Keychain and VPN preferences alone.
 
 On a fresh Debug simulator run `IdentityTests` for enrollment. Separately,
 run `ServerTests` on another fresh installation with two distinct public

@@ -23,6 +23,7 @@ import (
 	"github.com/tailscale/wireguard-go/tun"
 	"github.com/tailscale/wireguard-go/tun/netstack"
 	"tailscale.com/derp/derpserver"
+	"tailscale.com/net/packet"
 	"tailscale.com/net/stun/stuntest"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
@@ -157,6 +158,28 @@ func TestSharedPhoneTwoAuthenticatedServers(t *testing.T) {
 		check(t, <-started)
 	}
 	local := netip.MustParseAddr(first.LocalAddress)
+	t.Run("ping6", func(t *testing.T) {
+		// Exercise both the original and translated source address before
+		// attaching the shared stack, which would consume the echo replies.
+		for _, s := range sessions {
+			for seq, size := range []int{0, 5, 56, MTU - 48} {
+				body := append([]byte{0x12, 0x34, 0, byte(seq)}, bytes.Repeat([]byte{0xab}, size)...)
+				if !s.Send(echoPacket(local.As16(), s.remote, packet.ICMP6EchoRequest, body)) {
+					t.Fatalf("dropped %d-byte ping to %s", size, s.RemoteAddress)
+				}
+				select {
+				case got := <-s.toOS:
+					want := echoPacket(s.remote, local.As16(), packet.ICMP6EchoReply, body)
+					// Ignore the server's choice of flow label and hop limit.
+					if len(got) != len(want) || got[6] != want[6] || !bytes.Equal(got[8:], want[8:]) {
+						t.Fatalf("incorrect %d-byte echo reply from %s", size, s.RemoteAddress)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("no reply to %d-byte ping to %s", size, s.RemoteAddress)
+				}
+			}
+		}
+	})
 	phone := attachSharedPhone(t, local, sessions)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()

@@ -23,6 +23,11 @@ configuration until authentication, and support per-client PSKs. Additional
 hooks expire/revoke peers and expose local status. Addresses use fd7a:7163:6174::/48. Review these
 changes against the pinned upstream commit when updating.
 
+The server enables subnet processing only when OnTCPForward or OnUDPForward
+is set. This lets the local IPv6 stack answer ICMPv6 Echo Requests for the
+server's QuantumCat address. With subnet processing enabled, netstack treats
+that address as a subnet destination and proxies the ping through the host.
+
 Authenticated installation now reports success/failure to the bootstrap layer
 before acknowledgements are sent. Rejected admissions invalidate protocol acceptance retry state.
 

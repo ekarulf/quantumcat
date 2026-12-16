@@ -84,6 +84,18 @@ can also use **Connect** whenever you want to start the tunnel yourself.
   connection from restarting it. To change the selection, do both first. To revoke
   the Mac, remove its alias on the server with `qcat peer remove mac`.
 
+## Ping a paired server
+
+With the VPN connected, use the copied hostname to check the round trip
+to the paired server's virtual IPv6 address.
+
+```sh
+ping6 -c 3 mini.qcat.internal
+```
+
+Both the app and `qcat serve` need ICMPv6 echo support. The server answers
+over the authenticated tunnel. Test published services separately.
+
 ## Verify
 
 After building the bridge, run `./macos/Tests/run.sh`. This tests the real
