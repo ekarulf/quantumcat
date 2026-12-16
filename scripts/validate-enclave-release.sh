@@ -31,13 +31,14 @@ archive_hash=$(sha256 "$stage/$archive")
 build_commit=$(tar -xOzf "$stage/$archive" "$package/BUILD_COMMIT")
 [[ $build_commit == "$commit" ]] || die "Archive BUILD_COMMIT differs from $tag"
 
-# Copy only the two binary payloads to private regular files. Their signatures
+# Copy only the executable payloads to private regular files. Their signatures
 # are embedded in the Mach-O binaries and survive this extraction.
-for binary in qcat qcat-se; do
+for binary in qcat qcat-se mosh-qcat; do
   tar -xOzf "$stage/$archive" "$package/$binary" > "$stage/$binary"
   chmod 700 "$stage/$binary"
   codesign --verify --strict "$stage/$binary"
 done
+"$stage/mosh-qcat" --help > /dev/null
 version=$("$stage/qcat" version)
 [[ ${version%%$'\n'*} == "qcat $tag" ]] || die "Packaged qcat did not report the clean release tag $tag"
 embedded=$(awk '$1 == "commit" && NF == 2 {print $2}' <<< "$version")

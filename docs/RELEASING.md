@@ -12,7 +12,8 @@ bash scripts/validate-enclave-release.sh vX.Y.Z
 ```
 
 The script downloads the draft's Darwin ARM64 archive and `SHA256SUMS`,
-checks the archive digest and signatures, and compares the packaged CLI's
+checks the archive digest and all three signatures, runs `mosh-qcat --help`,
+and compares the packaged CLI's
 version and full commit with the local tag. From the same archive it stages
 `qcat-se` in a private directory and runs the tag's interoperability test
 against that helper. The test exercises Enclave client and server signing,
