@@ -26,8 +26,9 @@ prove its identity without exposing its private identity key, even to QuantumCat
 The [iPhone and iPad app](ios/README.md#vpn-on-demand) and
 [macOS app](macos/README.md) can start a split VPN when a compatible app connects
 by name to a selected server such as `mini.qcat.internal`. Each server has its own IPv6
-address, published TCP and UDP ports, and SOCKS5 proxy. Build these previews
-in Xcode. Homebrew installs the command-line tools.
+address, published TCP and UDP ports, and SOCKS5 proxy. With the VPN connected,
+use [`ping6`](macos/README.md#ping-a-paired-server) to check the round trip to
+a paired server. Build these previews in Xcode. Homebrew installs the command-line tools.
 
 Homebrew provides `qcat` for Apple Silicon with macOS 26+ and for x86-64 or ARM64 Linux.
 

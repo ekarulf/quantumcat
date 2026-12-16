@@ -147,6 +147,100 @@ func TestDeviceBackpressureAndShutdown(t *testing.T) {
 	}
 }
 
+func echoPacket(src, dst [16]byte, typ packet.ICMP6Type, body []byte) []byte {
+	h := packet.ICMP6Header{
+		IP6Header: packet.IP6Header{Src: netip.AddrFrom16(src), Dst: netip.AddrFrom16(dst)},
+		Type:      typ,
+	}
+	p := packet.Generate(h, body)
+	// The pinned packet generator pads odd ICMPv6 payloads at the wrong end.
+	if len(body)%2 != 0 {
+		clear(p[42:44])
+		binary.BigEndian.PutUint16(p[42:], ^transportChecksum(p))
+	}
+	return p
+}
+
+func TestDeviceEchoValidation(t *testing.T) {
+	for _, translated := range []bool{false, true} {
+		d := testDevice(t)
+		if translated {
+			d.system[15] = 3
+		}
+		body := []byte{0x12, 0x34, 0, 1, 'o', 'k'}
+		request := echoPacket(d.system, d.remote, packet.ICMP6EchoRequest, body)
+		reply := echoPacket(d.remote, d.local, packet.ICMP6EchoReply, body)
+		write := func(p ...[]byte) {
+			t.Helper()
+			n, err := d.Write(p, 0)
+			check(t, err)
+			if n != len(p) {
+				t.Fatalf("wrote %d of %d packets", n, len(p))
+			}
+		}
+		write(reply) // unsolicited
+		badRequest := bytes.Clone(request)
+		badRequest[42]++
+		badCode := packet.ICMP6Header{
+			IP6Header: packet.IP6Header{Src: netip.AddrFrom16(d.system), Dst: netip.AddrFrom16(d.remote)},
+			Type:      packet.ICMP6EchoRequest,
+			Code:      1,
+		}
+		for name, p := range map[string][]byte{
+			"bad checksum":          badRequest,
+			"nonzero code":          packet.Generate(badCode, body),
+			"outbound reply":        echoPacket(d.system, d.remote, packet.ICMP6EchoReply, body),
+			"neighbor solicitation": echoPacket(d.system, d.remote, 135, body),
+			"short header":          echoPacket(d.system, d.remote, packet.ICMP6EchoRequest, body[:2]),
+			"oversized request":     echoPacket(d.system, d.remote, packet.ICMP6EchoRequest, make([]byte, MTU-44+1)),
+		} {
+			if d.Send(p) {
+				t.Errorf("accepted ICMPv6 %s (translated=%t)", name, translated)
+			}
+		}
+		if !d.Send(request) || len(d.toWG) != 1 || len(d.toOS) != 0 {
+			t.Fatal("expected exactly one request and no local reply")
+		}
+		clear(request)
+		if !bytes.Equal(<-d.toWG, echoPacket(d.local, d.remote, packet.ICMP6EchoRequest, body)) {
+			t.Fatal("incorrect echo request on the wire")
+		}
+		badReply := bytes.Clone(reply)
+		badReply[42]++
+		write(badReply, echoPacket(d.remote, d.local, packet.ICMP6EchoRequest, body),
+			echoPacket(d.remote, d.local, 134, body), // router advertisement
+			echoPacket(d.remote, d.local, packet.ICMP6EchoReply, body[:4]))
+		if len(d.toOS) != 0 {
+			t.Fatal("delivered unsolicited, corrupt, or unrelated ICMPv6")
+		}
+		write(reply, reply)
+		clear(reply)
+		if len(d.toOS) != 1 || !bytes.Equal(<-d.toOS, echoPacket(d.remote, d.system, packet.ICMP6EchoReply, body)) {
+			t.Fatal("expected one intact echo reply to the system address")
+		}
+	}
+}
+
+func TestDeviceEchoWindow(t *testing.T) {
+	d := testDevice(t)
+	for i := range len(d.echo) + 1 {
+		body := []byte{0, 1, 0, byte(i)}
+		if !d.Send(echoPacket(d.local, d.remote, packet.ICMP6EchoRequest, body)) {
+			t.Fatal("dropped echo request")
+		}
+		<-d.toWG
+	}
+	d.echo[1].sent = time.Now().Add(-time.Minute)
+	reply := func(seq byte) []byte {
+		return echoPacket(d.remote, d.local, packet.ICMP6EchoReply, []byte{0, 1, 0, seq})
+	}
+	_, err := d.Write([][]byte{reply(0), reply(1), reply(3), reply(2)}, 0)
+	check(t, err)
+	if len(d.toOS) != 2 || !bytes.Equal(<-d.toOS, reply(3)) || !bytes.Equal(<-d.toOS, reply(2)) {
+		t.Fatal("expected only unexpired replies, in arrival order")
+	}
+}
+
 // Use a different packet implementation to cross-check the adapter's
 // checksums. A calculated UDP checksum of zero is transmitted as all ones.
 func udpPacket(src, dst [16]byte, sport, dport uint16, payload []byte) []byte {

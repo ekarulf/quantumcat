@@ -917,7 +917,10 @@ func (s *Server) startLocked(ctx context.Context) error {
 		return fmt.Errorf("newNetstack: %w", err)
 	}
 	ns.ProcessLocalIPs = true
-	ns.ProcessSubnets = true
+	// With subnet processing enabled, netstack proxies echo requests to
+	// non-Tailscale IPs through the host, including our own fd7a:7163:6174::/48
+	// addresses. Let the local IPv6 stack answer unless we're a router.
+	ns.ProcessSubnets = s.OnTCPForward != nil || s.OnUDPForward != nil
 	ns.GetTCPHandlerForFlow = func(src, dst netip.AddrPort) (handler func(net.Conn), intercept bool) {
 		if dst.Addr() == lb.addr {
 			if ln := s.listenerForPort("tcp", dst.Port()); ln != nil {
