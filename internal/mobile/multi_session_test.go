@@ -164,7 +164,8 @@ func TestSharedPhoneTwoAuthenticatedServers(t *testing.T) {
 				t.Parallel()
 				rtt, err := s.Ping6()
 				check(t, err)
-				if rtt <= 0 || rtt >= time.Second || len(s.toOS) != 0 {
+				// A loopback round trip can complete within one clock tick.
+				if rtt < 0 || rtt >= time.Second || len(s.toOS) != 0 {
 					t.Fatalf("app ping6 RTT %v, system packets %d", rtt, len(s.toOS))
 				}
 			})

@@ -183,6 +183,17 @@ func (j *bootstrapAdmission) finish(installed bool) {
 	}
 }
 
+// Both admissions and renewals move a session to the back of the eviction
+// order. A sequence keeps the order unambiguous within one clock tick.
+// The caller holds b.mu.
+func (b *locoBackend) installSessionLocked(src key.NodePublic, peer *AuthenticatedPeer) {
+	b.peerPSKs[src] = peer.PSK
+	b.peerValid[src] = peer.Valid
+	b.peerOwners[src] = peer.Identity
+	b.installSequence++
+	b.peerInstalled[src] = b.installSequence
+}
+
 // completeBootstrapLocked commits an admission or renewal on the shared
 // bootstrap worker. The caller holds peerLifecycleMu through acknowledgement.
 func (b *locoBackend) completeBootstrapLocked(j *bootstrapAdmission) {
@@ -208,9 +219,7 @@ func (b *locoBackend) completeBootstrapLocked(j *bootstrapAdmission) {
 			ok := peer.Identity != [32]byte{} && b.peerOwners[j.src] == peer.Identity &&
 				n != nil && n.DiscoKey == peer.Disco && valid != nil && valid()
 			if ok {
-				b.peerPSKs[j.src] = peer.PSK
-				b.peerValid[j.src] = peer.Valid
-				b.peerInstalled[j.src] = time.Now()
+				b.installSessionLocked(j.src, peer)
 			}
 			b.mu.Unlock()
 			if !ok {
@@ -237,10 +246,7 @@ func (b *locoBackend) completeBootstrapLocked(j *bootstrapAdmission) {
 				j.finish(false)
 				return
 			}
-			b.peerPSKs[j.src] = peer.PSK
-			b.peerValid[j.src] = peer.Valid
-			b.peerOwners[j.src] = peer.Identity
-			b.peerInstalled[j.src] = time.Now()
+			b.installSessionLocked(j.src, peer)
 			b.addClientLocked(j.src, peer.Disco)
 			b.mu.Unlock()
 		}

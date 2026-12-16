@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/netip"
 	"testing"
-	"time"
 
 	"tailscale.com/net/tstun"
 	"tailscale.com/types/key"
@@ -38,13 +37,8 @@ func TestOldestSessionForIdentity(t *testing.T) {
 	oldest := key.NewNode().Public()
 	newer := key.NewNode().Public()
 	unrelated := key.NewNode().Public()
-	now := time.Now()
 	owners := map[key.NodePublic][32]byte{oldest: identity, newer: identity, unrelated: other}
-	installed := map[key.NodePublic]time.Time{
-		oldest:    now.Add(-time.Minute),
-		newer:     now,
-		unrelated: now.Add(-time.Hour),
-	}
+	installed := map[key.NodePublic]uint64{oldest: 2, newer: 3, unrelated: 1}
 	got, count := oldestSessionForIdentity(owners, installed, identity)
 	if count != 2 || got != oldest {
 		t.Fatalf("got oldest %v and count %d", got, count)

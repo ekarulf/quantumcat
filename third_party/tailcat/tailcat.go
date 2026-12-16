@@ -343,7 +343,8 @@ type locoBackend struct {
 	bootstrapClose   func()
 	peerValid        map[key.NodePublic]func() bool
 	peerOwners       map[key.NodePublic][32]byte
-	peerInstalled    map[key.NodePublic]time.Time
+	peerInstalled    map[key.NodePublic]uint64
+	installSequence  uint64
 	bootstrapDone    chan struct{}
 	authenticated    bool
 	peerPSKs         map[key.NodePublic]PresharedKey
@@ -399,17 +400,17 @@ const (
 	DefaultMaxSessionsPerIdentity = 256
 )
 
-func oldestSessionForIdentity(owners map[key.NodePublic][32]byte, installed map[key.NodePublic]time.Time, identity [32]byte) (key.NodePublic, int) {
+func oldestSessionForIdentity(owners map[key.NodePublic][32]byte, installed map[key.NodePublic]uint64, identity [32]byte) (key.NodePublic, int) {
 	var oldest key.NodePublic
-	var oldestAt time.Time
+	var oldestOrder uint64
 	count := 0
 	for node, owner := range owners {
 		if owner != identity {
 			continue
 		}
 		count++
-		if at := installed[node]; oldestAt.IsZero() || at.Before(oldestAt) {
-			oldest, oldestAt = node, at
+		if order := installed[node]; count == 1 || order < oldestOrder {
+			oldest, oldestOrder = node, order
 		}
 	}
 	return oldest, count
@@ -757,7 +758,7 @@ func (s *Server) startLocked(ctx context.Context) error {
 		lb.peerPSKs = make(map[key.NodePublic]PresharedKey)
 		lb.peerValid = make(map[key.NodePublic]func() bool)
 		lb.peerOwners = make(map[key.NodePublic][32]byte)
-		lb.peerInstalled = make(map[key.NodePublic]time.Time)
+		lb.peerInstalled = make(map[key.NodePublic]uint64)
 	}
 	type incoming struct {
 		region tailcfg.DERPRegionID

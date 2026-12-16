@@ -116,5 +116,19 @@ func request(path, command string) ([]byte, error) {
 	if err := json.NewEncoder(c).Encode(map[string]string{"Command": command}); err != nil {
 		return nil, err
 	}
-	return io.ReadAll(io.LimitReader(c, 1<<20))
+	limit := int64(1 << 20)
+	if command == "status" {
+		// Raw engine status includes up to 4,096 peers. The CLI reduces
+		// the response to the displayed fields only after receiving it.
+		limit = 8 << 20
+	}
+	return readResponse(c, limit)
+}
+
+func readResponse(r io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("runtime response exceeds %d bytes", limit)
+	}
+	return b, err
 }

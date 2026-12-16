@@ -2,11 +2,16 @@ package control
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"tailscale.com/ipn/ipnstate"
 )
 
 func controlTestDir(t *testing.T) string {
@@ -43,6 +48,41 @@ func TestStatusAndShutdown(t *testing.T) {
 	case <-ctx.Done():
 	case <-time.After(time.Second):
 		t.Fatal("shutdown did not cancel process")
+	}
+}
+
+func TestStatusAtServerCapacity(t *testing.T) {
+	dir := controlTestDir(t)
+	peers := make(map[string]*ipnstate.PeerStatus, 4096)
+	peer := &ipnstate.PeerStatus{CurAddr: "[2001:db8::1]:12345", Active: true, InEngine: true, InMagicSock: true}
+	for i := range 4096 {
+		peers[fmt.Sprintf("nodekey:%064x", i)] = peer
+	}
+	close, err := Start(t.Context(), dir, "serve", func() any { return map[string]any{"Peer": peers} }, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer close()
+	status, err := Query(dir, "serve", "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Peer map[string]json.RawMessage }
+	if err := json.Unmarshal(status["serve"], &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Peer) != len(peers) {
+		t.Fatalf("received %d peers, want %d", len(got.Peer), len(peers))
+	}
+}
+
+func TestResponseLimit(t *testing.T) {
+	if b, err := readResponse(strings.NewReader("{}"), 2); err != nil || string(b) != "{}" {
+		t.Fatalf("exact limit: %q %v", b, err)
+	}
+	// A valid JSON prefix must not conceal the rest of a larger message.
+	if b, err := readResponse(strings.NewReader("{}{}"), 2); err == nil || b != nil {
+		t.Fatalf("oversized response: %q %v", b, err)
 	}
 }
 
