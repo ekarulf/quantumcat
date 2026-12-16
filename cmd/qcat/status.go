@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/ekarulf/quantumcat/internal/status"
 )
 
 // The status command reads raw Tailscale status from the local control sockets,
@@ -31,20 +33,6 @@ type peerStatus struct {
 	InEngine      bool
 }
 
-func (p *peerStatus) transportPath() string {
-	switch {
-	case p.CurAddr != "":
-		return "direct"
-	case p.PeerRelay != "":
-		return "peer-relay"
-	case p.InMagicSock && !p.LastWrite.IsZero() && p.Relay != "":
-		// Magicsock selects DERP here and may also try a direct UDP candidate.
-		return "derp"
-	default:
-		return "unknown"
-	}
-}
-
 func summarizeStatus(responses map[string]json.RawMessage) (map[string]*sessionStatus, error) {
 	sessions := make(map[string]*sessionStatus, len(responses))
 	for name, raw := range responses {
@@ -55,7 +43,7 @@ func summarizeStatus(responses map[string]json.RawMessage) (map[string]*sessionS
 		if session != nil {
 			for _, peer := range session.Peer {
 				if peer != nil {
-					peer.Path = peer.transportPath()
+					peer.Path = status.Path(peer.CurAddr, peer.PeerRelay, peer.Relay, peer.InMagicSock, peer.LastWrite)
 				}
 			}
 		}

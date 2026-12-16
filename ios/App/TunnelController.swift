@@ -348,7 +348,10 @@ final class TunnelController: ObservableObject {
     func pollPath() {
         guard status == .connected, let session = manager?.connection as? NETunnelProviderSession else { return }
         // Fast polling from Shortcuts must not invalidate every slow reply.
-        if let started = pathRequestStarted, ContinuousClock.now < started + .seconds(3) { return }
+        if let started = pathRequestStarted {
+            guard ContinuousClock.now >= started + .seconds(3) else { return }
+            reports = [:]
+        }
         pathRequestStarted = .now
         pathRequest += 1
         let request = pathRequest
@@ -369,8 +372,8 @@ final class TunnelController: ObservableObject {
                     }
                     if !self.reports.isEmpty, CommandLine.arguments.contains("--usb-report") {
                         let url = URL.documentsDirectory.appendingPathComponent("tunnel-report.json")
-                        // Keep the original single-server USB format. Never export peer IDs.
-                        let values = self.configuredIDs.compactMap { self.reports[$0] }
+                        // Keep the original USB format. Omit peer IDs and local transport details.
+                        let values = self.configuredIDs.compactMap { self.reports[$0]?.usbReport }
                         let encoder = JSONEncoder()
                         let payload = values.count == 1 ? try? encoder.encode(values[0]) : try? encoder.encode(values)
                         try? payload?.write(to: url, options: [.atomic, .completeFileProtection])

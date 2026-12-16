@@ -1,12 +1,45 @@
 import Foundation
 
-// Report only transport health. No peer addresses, keys or application data.
+// One snapshot from the Go bridge. State also covers idle and recovery,
+// independently of the transport's selected send path.
+struct SessionStatus: Decodable {
+    let state: String
+    let transport: TransportStatus?
+}
+
+struct TransportStatus: Codable {
+    let path: String
+    let publicKey: String
+    let currentAddress: String?
+    let relay: String?
+    let peerRelay: String?
+    let active: Bool
+    let rxBytes: Int64
+    let txBytes: Int64
+    // The bridge uses Unix seconds. ConnectionReport.lastRenewal retains
+    // the original Swift Date encoding for compatibility with older providers.
+    let lastWrite: TimeInterval?
+    let lastHandshake: TimeInterval?
+    let inMagicSock: Bool
+    let inEngine: Bool
+    let localAddresses: [String]?
+    let localRelay: String?
+}
+
 struct ConnectionReport: Codable {
     let path: String
     let network: String?
     let lastRenewal: Date?
     let usingEnclave: Bool
+    // Local app-to-provider messages only. Older providers omit this field.
+    var transport: TransportStatus?
     #if DEBUG
+    var usbReport: Self {
+        var report = self
+        report.transport = nil
+        return report
+    }
+
     var directAttempts: Int64?
     var outboundTCPSYNs: Int?
     // Resolver counts cover the entire tunnel, even with multiple peers.

@@ -20,6 +20,7 @@ char *qc_open(const char *path, const char *peerID, const char *identityID,
 char *qc_set_system_address(uint64_t handle, const char *address); // before start
 char *qc_start(uint64_t handle); // blocking, NULL on success
 char *qc_status(uint64_t handle);
+char *qc_session_status(uint64_t handle); // JSON state and optional local transport details
 void qc_free(char *text);
 void qc_network(uint64_t handle, const char *interfaceName, int32_t refresh);
 void qc_request_renewal(uint64_t handle);

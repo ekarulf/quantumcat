@@ -233,6 +233,20 @@ identity and other pairings remain. To revoke access, run
 - IPv4-only and localhost-only clients, inbound hosting on the phone and
   transparent redirection of arbitrary apps are outside this version.
 
+## Inspect a tunnel
+
+Select a connected server. **Tunnel activity** shows the send path, WireGuard
+traffic totals, last handshake and last packet sent for that server's VPN
+session. The app reads these counters every five seconds while active.
+An idle session can retain its path. The last verified renewal under
+**Tunnel details** records a separate lease check.
+
+Expand **Transport details** to see exact byte counts, recent activity,
+endpoints, home relays, the server's WireGuard public key and engine flags.
+A home relay can appear even on a direct connection. These details stay
+out of the Debug USB report. [`qcat status`](../README.md#status-and-shutdown)
+reports the corresponding fields for CLI-managed sessions.
+
 ## Verification
 
 ```sh

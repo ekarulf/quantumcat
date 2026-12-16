@@ -427,7 +427,7 @@ private struct HomeView: View {
         }
     }
 
-    private func serverDetails(_ server: Peer, local: Peer) -> some View {
+    @ViewBuilder private func serverDetails(_ server: Peer, local: Peer) -> some View {
         Section {
             if tunnel.hasLegacyRoutes {
                 Text("This connection uses an older VPN profile. Reconnect from QuantumCat to use hostnames.")
@@ -472,6 +472,9 @@ private struct HomeView: View {
             }
         } header: {
             Text(server.displayName)
+        }
+        if let status = tunnel.reports[server.peerID]?.transport {
+            TransportStatusView(status: status)
         }
     }
 

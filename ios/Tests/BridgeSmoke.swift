@@ -53,6 +53,18 @@ struct BridgeSmoke {
         print("Verified initial route, duplicate events, handoffs and offline recovery.")
     }
 
+    static func checkStatus(_ session: PacketSession) throws -> String {
+        let snapshot: SessionStatus = try decodeQCat(qc_session_status(session.handle))
+        guard let transport = snapshot.transport, transport.path == "derp",
+              snapshot.state == "DERP relay", transport.publicKey.hasPrefix("nodekey:"),
+              transport.inMagicSock, transport.inEngine,
+              transport.rxBytes > 0, transport.txBytes > 0,
+              transport.lastHandshake != nil, transport.lastWrite != nil else {
+            throw QCatError("Expected a live relay path and WireGuard counters after the echo.")
+        }
+        return transport.publicKey
+    }
+
     static func checkPacketDelivery() throws {
         var delivery = PacketDelivery()
         guard let first = delivery.record(written: false), first > 0,
@@ -152,6 +164,7 @@ struct BridgeSmoke {
             throw QCatError(String(cString: failure))
         }
         print("Verified 16 KiB TCP echoes before and after renewal on one connection.")
+        let firstKey = try checkStatus(session)
 
         try Pairing.removeServer(server)
         guard try Pairing.loadServers().map(\.peerID) == [other.peerID] else {
@@ -161,10 +174,18 @@ struct BridgeSmoke {
             guard let status = qc_status(session.handle) else { throw QCatError("Missing status.") }
             defer { qc_free(status) }
             if String(cString: status) == "Disconnected" {
+                let stopped: SessionStatus = try decodeQCat(qc_session_status(session.handle))
+                guard stopped.state == "Disconnected", stopped.transport == nil else {
+                    throw QCatError("A revoked session still reported transport details.")
+                }
                 if let failure = qc_test_echo(second.handle, group.local) {
                     defer { qc_free(failure) }
                     throw QCatError(String(cString: failure))
                 }
+                guard try checkStatus(second) != firstKey else {
+                    throw QCatError("Two independent servers shared the same status.")
+                }
+                print("Verified independent live transport reports and cleared the revoked session.")
                 print("Removing one pin stopped only its session. The second served TCP over renewal.")
                 return
             }

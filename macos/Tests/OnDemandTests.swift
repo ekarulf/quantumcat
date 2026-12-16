@@ -8,6 +8,7 @@ import NetworkExtension
 struct OnDemandTests {
     static func main() throws {
         PeerDNSTests.run()
+        try checkConnectionReports()
         let mini = Peer(name: "MiNi", peerID: "qpeer:" + String(repeating: "A", count: 52),
                         address: "fd7a:7163:6174::2", descriptor: Data())
         let office = Peer(name: "My_Office-", peerID: "qpeer:" + String(repeating: "B", count: 52),

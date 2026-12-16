@@ -84,6 +84,25 @@ can also use **Connect** whenever you want to start the tunnel yourself.
   connection from restarting it. To change the selection, do both first. To revoke
   the Mac, remove its alias on the server with `qcat peer remove mac`.
 
+## Inspect a tunnel
+
+Select a connected server in the sidebar. **Tunnel activity** shows the send
+path, WireGuard traffic totals, last handshake and last packet sent. These
+totals cover all apps using that server's VPN session. The view refreshes
+every five seconds while QuantumCat is active. It reads local counters
+without sending a probe.
+
+Expand **Transport details** for exact byte counts, recent activity,
+endpoints, home relays, the server's WireGuard public key and engine flags.
+A direct path can still list a home relay. An idle session can retain its
+path. The WireGuard handshake and the verified lease renewal are separate events.
+
+The Mac app and its packet extension use an App Group for paired server
+files and a shared Keychain for the Secure Enclave key reference. The CLI
+normally keeps its own identity and peers in `~/.config/qcat`. Each client
+can be authorized and revoked independently. [`qcat status`](../README.md#status-and-shutdown)
+shows sessions managed by the CLI.
+
 ## Ping a paired server
 
 With the VPN connected, use the copied hostname to check the round trip

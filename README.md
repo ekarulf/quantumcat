@@ -277,6 +277,11 @@ each entry in a session's `Peer` map reports its send path.
 records the last successful WireGuard handshake. A session with no running
 backend reports `null`. An empty result (`{}`) means there are no managed sessions.
 
+In the [Mac app](macos/README.md#inspect-a-tunnel) or
+[iOS app](ios/README.md#inspect-a-tunnel), select a connected server and open
+**Tunnel activity** for the same transport fields. The apps report their
+own VPN sessions. The CLI reads its local control sockets.
+
 When a client starts or recovers on a relay, it immediately tries to find a
 direct UDP path. Further attempts wait 1, 2, 4, 8, 16, 32, 64 and then 128
 seconds. The delay stays at 128 seconds while continuously relayed. Every

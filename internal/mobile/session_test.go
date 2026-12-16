@@ -181,6 +181,11 @@ func TestSessionPublishedTCPAndUnpair(t *testing.T) {
 		if !bytes.Equal(got, payload) {
 			t.Fatalf("corrupted echo on round trip %d", i)
 		}
+		p := s.Snapshot().Transport
+		if p == nil || p.PublicKey != server.Key.Public().String() || !p.InEngine || !p.InMagicSock ||
+			p.RxBytes <= 0 || p.TxBytes <= 0 || p.LastHandshake == 0 || p.LastWrite == 0 {
+			t.Fatalf("missing transport statistics after round trip %d: %+v", i, p)
+		}
 	}
 
 	// Removing the pairing must wake Swift's blocked Receive and stop the

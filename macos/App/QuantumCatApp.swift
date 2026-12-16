@@ -314,6 +314,9 @@ private struct HomeView: View {
         } footer: {
             Text("Use the hostname with a published port. The IPv6 address works after connection. For SOCKS5, use TCP port 1.")
         }
+        if let status = tunnel.reports[peer.peerID]?.transport {
+            TransportStatusView(status: status).id(peer.peerID)
+        }
         Section("Pairing") {
             CopyField("Server ID", peer.peerID)
             Button("Remove Server…", role: .destructive) { removing = peer }

@@ -317,6 +317,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             for session in group.sessions {
                 let timestamp = qc_last_renewal(session.handle)
                 let path: String
+                var transport: TransportStatus?
                 // Reading transport status takes the Go client's startup
                 // lock. Never wait for an outstanding handshake on control.
                 if self.starting.contains(session.peerID) {
@@ -327,16 +328,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     path = "Waiting for network"
                 } else if !self.installed.contains(session.peerID) {
                     path = "Connecting"
-                } else if let status = qc_status(session.handle) {
-                    defer { qc_free(status) }
-                    path = String(cString: status)
+                } else if let status: SessionStatus = try? decodeQCat(qc_session_status(session.handle)) {
+                    path = status.state
+                    transport = status.transport
                 } else {
                     path = "Unavailable"
                 }
                 var report = ConnectionReport(
                     path: path, network: self.networkName,
                     lastRenewal: timestamp == 0 ? nil : Date(timeIntervalSince1970: Double(timestamp)),
-                    usingEnclave: session.usingEnclave
+                    usingEnclave: session.usingEnclave, transport: transport
                 )
                 #if DEBUG
                 report.directAttempts = qc_direct_attempts(session.handle)

@@ -191,34 +191,6 @@ func (s *Session) LastRenewal() int64 { return s.lastRenewal.Load() }
 // DirectAttempts excludes status checks when a direct path is already in use.
 func (s *Session) DirectAttempts() int64 { return s.directAttempts.Load() }
 
-func (s *Session) Status() string {
-	if s.ctx.Err() != nil {
-		return "Disconnected"
-	}
-	if s.recovering.Load() {
-		return "Recovering"
-	}
-	st := s.client.Status()
-	if st != nil {
-		for _, p := range st.Peer {
-			if p == nil {
-				continue
-			}
-			switch {
-			case p.InMagicSock && !p.LastWrite.IsZero() && !p.Active:
-				return "Idle"
-			case p.CurAddr != "":
-				return "Direct"
-			case p.PeerRelay != "":
-				return "Peer relay"
-			case p.InMagicSock && !p.LastWrite.IsZero() && p.Relay != "":
-				return "DERP relay"
-			}
-		}
-	}
-	return "Connecting"
-}
-
 func (s *Session) Close() {
 	s.finish.Do(func() {
 		s.mu.Lock()

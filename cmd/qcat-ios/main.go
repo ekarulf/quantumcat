@@ -240,3 +240,11 @@ func qc_status(id C.uint64_t) *C.char {
 	}
 	return C.CString("Disconnected")
 }
+
+//export qc_session_status
+func qc_session_status(id C.uint64_t) *C.char {
+	if s := lookup(id); s != nil {
+		return encoded(s.Snapshot(), nil)
+	}
+	return encoded(mobile.SessionStatus{State: "Disconnected"}, nil)
+}
