@@ -13,7 +13,7 @@ VPN is active. Keep the server’s allowlist small.
 
 ## Build
 
-Use a Mac with Xcode 26 or newer, the matching iOS SDK, and Go 1.27.4 or
+Use a Mac with Xcode 26 or newer, the matching iOS SDK, and Go 1.27.5 or
 newer on PATH. Run these commands at the repository root.
 
 ```sh

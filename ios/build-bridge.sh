@@ -6,7 +6,7 @@ if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]
     export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
 if ! command -v go >/dev/null; then
-    echo "Go 1.27.4 or later is required. Add its bin directory to PATH." >&2
+    echo "Go 1.27.5 or later is required. Add its bin directory to PATH." >&2
     exit 1
 fi
 sdk=${1:-iphoneos}

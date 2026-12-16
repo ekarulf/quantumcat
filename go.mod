@@ -1,6 +1,6 @@
 module github.com/ekarulf/quantumcat
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/tailscale/tailcat v0.8.1-0.20261202233757-9245129f1aff
