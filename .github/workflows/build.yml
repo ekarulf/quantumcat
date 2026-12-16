@@ -100,7 +100,6 @@ jobs:
           if ((Get-Content "$package/BUILD_COMMIT") -ne $env:GITHUB_SHA) { throw 'Unexpected packaged commit' }
           $qcat = "$package/qcat.exe"
           & $qcat help connect
-          & "$package/mosh-qcat.exe" --help
           $laptop = "$stage/laptop"
           $server = "$stage/server"
           & $qcat --config $laptop identity init --name laptop > "$stage/laptop.qpeer"
