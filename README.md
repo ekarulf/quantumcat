@@ -223,6 +223,22 @@ For a persistent SSH and Mosh server, adapt the service template for
 The macOS and Linux templates assume `~/.local/bin/qcat`. For a Homebrew
 installation, use the absolute path printed by `command -v qcat` in the template.
 
+### Tunnel session limits
+
+By default, `qcat serve` keeps up to 256 tunnel sessions per paired identity.
+To change that limit, add `--max-sessions-per-identity` to your server command.
+For example, to allow up to 1,024 sessions per identity on an SSH server, run
+
+```sh
+qcat serve --max-sessions-per-identity 1024 --tcp 22=127.0.0.1:22
+```
+
+The flag accepts 1 through 4096. Each tunnel counts as one session regardless
+of how many TCP connections or UDP flows it carries. At the limit, a new
+tunnel replaces the same identity's least recently established or renewed
+tunnel, which can interrupt its connections. The server allows 4,096 sessions
+in total across all identities.
+
 ### Configuration directories
 
 On Windows, qcat creates new identities in `%USERPROFILE%\.config\qcat`.

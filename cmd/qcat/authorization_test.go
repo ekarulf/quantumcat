@@ -12,6 +12,21 @@ import (
 	"github.com/ekarulf/quantumcat/internal/protocol"
 )
 
+func TestServeSessionLimit(t *testing.T) {
+	store := config.Store{Dir: t.TempDir()}
+	const badLimit = "--max-sessions-per-identity must be between 1 and 4096"
+	const noService = "specify at least one"
+	for _, tc := range []struct{ value, want string }{
+		{"-1", badLimit}, {"0", badLimit}, {"4097", badLimit},
+		{"1", noService}, {"1024", noService}, {"4096", noService},
+	} {
+		err := serve(t.Context(), store, []string{"--max-sessions-per-identity", tc.value})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("limit %s: got %v, want %q", tc.value, err, tc.want)
+		}
+	}
+}
+
 func TestPublishedTCPFilter(t *testing.T) {
 	ports := publishedTCPPorts(map[uint16]string{22: "127.0.0.1:22", 1080: "127.0.0.1:1080"})
 	want := map[uint16]bool{1: true, 22: true, 1080: true}

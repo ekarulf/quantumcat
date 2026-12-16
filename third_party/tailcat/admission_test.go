@@ -173,6 +173,9 @@ func TestDisconnectClient(t *testing.T) {
 	if s.DisconnectClient(revoked.PublicKey()) {
 		t.Fatal("second DisconnectClient reported the revoked client as still connected")
 	}
+	if _, ok := s.lb.peerByIP(NodeAddress(revoked.PublicKey())); ok {
+		t.Fatal("disconnected legacy client still routable")
+	}
 
 	if _, ok := s.Status().Peer[revoked.PublicKey()]; ok {
 		t.Fatal("revoked client still reported as a peer")
@@ -288,6 +291,9 @@ func TestBootstrapAdmissionDoesNotBlockWorker(t *testing.T) {
 			t.Fatal("expired peer remained installed while admission was blocked")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if _, ok := s.lb.peerByIP(NodeAddress(fast)); ok {
+		t.Fatal("expired peer still routable")
 	}
 	// Close must finish without waiting for an uncooperative AllowClient.
 	closed := make(chan struct{})

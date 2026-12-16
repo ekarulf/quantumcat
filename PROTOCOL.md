@@ -186,8 +186,15 @@ installed session's validity callback re-checks it once per second to honour
 revocation. Both are cheap for the small paired sets this protocol targets, but
 neither is O(1).
 
-Installed sessions expire
-after one hour. Revocation is checked before key confirmation and during use.
+The server defaults to 256 installed sessions per authenticated PeerID.
+`qcat serve --max-sessions-per-identity N` accepts 1 through 4096. At that
+identity's limit, a new node replaces its least recently installed or renewed
+session. Renewals reuse the existing slot. If the server is full and the
+identity is below its limit, the server rejects the new node. The handshake
+budgets above are independent of the installed session limit.
+
+Installed sessions expire after one hour. Revocation is checked before key
+confirmation and during use.
 CLI clients renew every 45 minutes with a fresh nonce and ephemeral ML-KEM key,
 using the same WireGuard node/discovery keys. The fresh nonce necessarily changes
 the blinded peer tag on every renewal, while the reused WireGuard key keeps

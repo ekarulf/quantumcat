@@ -219,13 +219,20 @@ func (b *locoBackend) completeBootstrapLocked(j *bootstrapAdmission) {
 			}
 			b.sys.Engine.Get().SyncDevicePeer(j.src)
 		} else {
+			// Check before eviction. peerLifecycleMu serializes admissions
+			// even while removal drops b.mu.
+			if !b.clientAddressAvailableLocked(j.src) {
+				b.mu.Unlock()
+				j.finish(false)
+				return
+			}
 			oldest, owned := oldestSessionForIdentity(b.peerOwners, b.peerInstalled, peer.Identity)
-			if owned >= maxSessionsPerIdentity {
+			if owned >= b.maxSessionsPerIdentity {
 				b.mu.Unlock()
 				b.removeAuthenticatedPeer(oldest)
 				b.mu.Lock()
 			}
-			if len(b.peerPSKs) >= 4096 {
+			if len(b.peerPSKs) >= MaxSessions {
 				b.mu.Unlock()
 				j.finish(false)
 				return

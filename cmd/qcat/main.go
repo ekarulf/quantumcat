@@ -271,6 +271,8 @@ func serve(ctx context.Context, s config.Store, args []string) error {
 	f.Var(&tcp, "tcp", "PORT=HOST:PORT (repeatable)")
 	f.Var(&udp, "udp", "UDP PORT=HOST:PORT or FIRST:LAST=HOST:BASE (repeatable, explicit destinations only)")
 	udpIdle := f.Duration("udp-idle-timeout", proxy.DefaultUDPIdleTimeout, "close inactive UDP flows after this duration")
+	maxSessions := f.Int("max-sessions-per-identity", tailcat.DefaultMaxSessionsPerIdentity,
+		fmt.Sprintf("maximum tunnel sessions per paired identity (1–%d)", tailcat.MaxSessions))
 	f.Var(&allow, "allow-target", "SOCKS target (repeatable, exact match)")
 	region := f.Int("region", 0, "DERP region ID")
 	dm := f.String("derp-map", "", "DERP map URL")
@@ -283,6 +285,9 @@ func serve(ctx context.Context, s config.Store, args []string) error {
 	}
 	if *udpIdle <= 0 {
 		return errors.New("UDP idle timeout must be positive")
+	}
+	if *maxSessions < 1 || *maxSessions > tailcat.MaxSessions {
+		return fmt.Errorf("--max-sessions-per-identity must be between 1 and %d", tailcat.MaxSessions)
 	}
 	if err := resolveStore(&s); err != nil {
 		return err
@@ -351,6 +356,7 @@ func serve(ctx context.Context, s config.Store, args []string) error {
 		}
 	})
 	server.RegionID = tailcfg.DERPRegionID(*region)
+	server.MaxSessionsPerIdentity = *maxSessions
 	server.DERPMapURL = *dm
 	server.Logf = transportLogf(*verbose)
 	if len(udpTargets) > 0 {
