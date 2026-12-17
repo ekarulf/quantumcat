@@ -64,6 +64,35 @@ cache. A missing key is generated on first use. The ACME client accepts the
 Let's Encrypt terms and uses TLS-ALPN-01 on TCP 443. Keep that port reachable
 for renewal. There is no TCP 80 listener.
 
+## Publish a DERP map
+
+To let servers fetch the map from this relay, add `derp_map: regions.json`
+to the top level of the YAML and put a trusted DERP map alongside it.
+Use a separate file containing only public routing information. For example,
+a single region can look like this.
+
+```json
+{
+  "Regions": {
+    "901": {
+      "RegionID": 901,
+      "RegionCode": "example",
+      "RegionName": "Example",
+      "Nodes": [
+        {"Name": "901a", "RegionID": 901, "HostName": "relay.example.com",
+         "DERPPort": 443, "STUNPort": 3478}
+      ]
+    }
+  }
+}
+```
+
+The relay validates the map at startup and serves a JSON snapshot at
+`/derpmap.json`. Omitting `derp_map` leaves that endpoint disabled.
+For the example above, pass
+`--derp-map https://relay.example.com/derpmap.json --region 901`
+to `qcat serve`. A server starting with this setting needs access to that URL.
+
 ## Use and monitor
 
 Configure the approved qcat server separately with `--derp-map` and
