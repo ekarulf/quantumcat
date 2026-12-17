@@ -1,4 +1,4 @@
-.PHONY: all build build-freebsd helper test clean
+.PHONY: all build build-freebsd helper test verify-protocol clean
 # Override VERSION to stamp a release tag. Left empty, the binary describes
 # itself from the commit metadata the Go toolchain stamps automatically, and
 # reports its version as "devel".
@@ -17,5 +17,7 @@ helper:
 	swiftc -O -module-cache-path .build/swift-cache -o bin/qcat-se swift/qcat-se.swift
 test:
 	go test -race ./...
+verify-protocol:
+	sh verification/tamarin/verify.sh
 clean:
 	go clean ./...

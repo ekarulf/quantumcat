@@ -1,0 +1,110 @@
+theory Replay
+begin
+
+/*
+ * QuantumCat v1. Projection of Server.Handle and Server.Expire in
+ * internal/protocol/handshake.go onto one arbitrary cache key per
+ * uninterrupted server instance s. p is the resolved PeerID, n the
+ * client nonce, w the transport source and c the advertised WG key.
+ * <p,n,c,b> represents a resolved packet, b all remaining bytes including
+ * the signature. Public names abstract arbitrary packet fields after
+ * framing and tag resolution. The cache key projection treats the hash
+ * of (p,n) as collision-free and ignores unrelated keys.
+ *
+ * Miss assumes successful authentication, source binding, budget checks,
+ * encapsulation and signing. Only completed admissions count as Issued.
+ * e labels a retention cycle from startup or expiry until the next expiry.
+ * Fresh revision labels track uses of the same pending record in proofs.
+ * Neither e nor rev is a protocol field or a clock.
+ * r identifies the resulting ServerHello. Expiry is nondeterministic,
+ * subject to the 30 s pending lifetime ending before the 300 s replay
+ * lifetime. No arithmetic clock, timestamp filter or server restarts.
+ * Stale packets, capacity rejects and mismatched hits can simply stutter.
+ */
+
+builtins: hashing
+
+rule TrackKey:
+  [ Fr(~s), Fr(~e) ] --[ Started(~s,$p,$n,~e) ]-> [ Empty(~s,$p,$n,~e) ]
+
+rule Miss:
+  [ Empty(s,p,n,e)[-], Fr(~r), Fr(~rev) ]
+  --[ Issued(s,p,n,e,$w,$b,~r), Wrote(~r,~rev) ]->
+  [ Cached(s,p,n,e,~r,$w,h(<p,n,$w,$b>),~rev) ]
+
+// A hit must match both the transport source and the full packet digest.
+// Only the proof label changes. The reply and its lifetime stay fixed.
+rule Hit:
+  [ Cached(s,p,n,e,r,$w,h(<p,n,$c,$b>),rev), Fr(~rev2) ]
+  --[ Replied(s,p,n,e,$w,$c,$b,r), Read(r,rev), Wrote(r,~rev2) ]->
+  [ Cached(s,p,n,e,r,$w,h(<p,n,$c,$b>),~rev2) ]
+
+// Pending expiry, competing finish, failed install or retry eviction.
+// The nonce remains reserved even when no reply is left.
+rule ForgetResponse:
+  [ Cached(s,p,n,e,r,w,digest,rev) ]
+  --[ Forgotten(r), Read(r,rev) ]->
+  [ Missing(s,p,n,e,r) ]
+
+rule ReplayWithoutResponse:
+  [ Missing(s,p,n,e,r) ]
+  --[ Dropped(s,p,n,e,$w,$b,r) ]->
+  [ Missing(s,p,n,e,r) ]
+
+rule ExpireReplay:
+  [ Missing(s,p,n,e,r), Fr(~f) ]
+  --[ Expired(s,p,n,e,r,~f) ]->
+  [ Empty(s,p,n,~f) ]
+
+lemma only_one_issue_per_retention:
+  "All s p n e w b r w2 b2 r2 #i #j.
+     Issued(s,p,n,e,w,b,r)@i & Issued(s,p,n,e,w2,b2,r2)@j ==> #i = #j"
+
+lemma cache_admission_requires_start_or_expiry:
+  "All s p n e w b r #j. Issued(s,p,n,e,w,b,r)@j ==>
+     (Ex #i. Started(s,p,n,e)@i & #i < #j) |
+     (Ex prev old #k. Expired(s,p,n,prev,old,e)@k & #k < #j)"
+
+lemma exact_cached_reply [use_induction]:
+  "All s p n e w c b r #j. Replied(s,p,n,e,w,c,b,r)@j ==>
+     w = c & (Ex #i. Issued(s,p,n,e,w,b,r)@i & #i < #j)"
+
+lemma drop_requires_eviction [use_induction]:
+  "All s p n e w b r #j. Dropped(s,p,n,e,w,b,r)@j ==>
+     (Ex #i. Forgotten(r)@i & #i < #j)"
+
+lemma duplicate_then_eviction [heuristic=S]:
+  exists-trace
+  "Ex s p n e w b r #i #j #k #l.
+     Issued(s,p,n,e,w,b,r)@i & Replied(s,p,n,e,w,w,b,r)@j &
+     Forgotten(r)@k & Dropped(s,p,n,e,w,b,r)@l &
+     #i < #j & #j < #k & #k < #l"
+
+lemma fresh_admission_after_expiry [heuristic=S]:
+  exists-trace
+  "Ex s p n e f w b r w2 b2 r2 #i #j #k.
+     Issued(s,p,n,e,w,b,r)@i & Expired(s,p,n,e,r,f)@j &
+     Issued(s,p,n,f,w2,b2,r2)@k & #i < #j & #j < #k &
+     not (w = w2) & not (r = r2)"
+
+// Four induction helpers establish a single chain of revisions for each
+// response, even with arbitrarily many retries. Wrote and Read refer to
+// creation and consumption of a symbolic revision under the server lock.
+lemma single_write [reuse]:
+  "All r a #i #j. Wrote(r,a)@i & Wrote(r,a)@j ==> #i = #j"
+
+lemma single_read [reuse]:
+  "All r a #i #j. Read(r,a)@i & Read(r,a)@j ==> #i = #j"
+
+lemma last_write [reuse]:
+  "All r a #j. Read(r,a)@j ==> (Ex #i. Wrote(r,a)@i & #i < #j)"
+
+lemma next_read [reuse,use_induction]:
+  "All r a b #i #j. Wrote(r,a)@i & Read(r,b)@j & #i < #j ==>
+     a=b | (Ex #k. Read(r,a)@k & #i < #k & #k < #j)"
+
+lemma no_reply_after_forgetting [use_induction]:
+  "All s p n e w c b r #i #j.
+     Forgotten(r)@i & Replied(s,p,n,e,w,c,b,r)@j ==> #j < #i"
+
+end

@@ -7,6 +7,10 @@ tag. The PeerID change is not identity-file- or pairing-compatible with
 earlier builds. The signature and blinding changes are wire-incompatible but
 need no additional re-pairing: identity keys and PeerIDs are unaffected.
 
+The [Tamarin models](verification/tamarin/README.md) cover key establishment,
+replay handling and server session state. Run `make verify-protocol` to check
+the stated properties and example executions.
+
 Network frames: ASCII `QCAT`, version byte `1`, message-type byte, big-endian
 uint16 payload length, payload. The header is eight bytes. Hard limit: 32768
 bytes. Every type has an exact size; reject unknown types, versions, and trailing

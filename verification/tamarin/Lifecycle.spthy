@@ -1,0 +1,190 @@
+theory Lifecycle
+begin
+
+/*
+ * QuantumCat bootstrap v1, server-side control state at one server.
+ * This is an authenticated-event abstraction, separate from the wire model.
+ * s = source/WG public key, i = PeerID, d = discovery public key.
+ * t is a fresh handle for the hash and PSK of one accepted ClientHello.
+ * Network scheduling can deliver a valid finish for ANY issued t, or keep
+ * replaying one. This includes arbitrary delay, loss, and reordering.
+ *
+ * Each open source has a generation w. Selection consumes that generation,
+ * invalidating all other proposals and the cached receipt for this source
+ * (internal/protocol/handshake.go: Server.Handle). A generation is a model
+ * device for the deletion loop. It never appears on the wire.
+ * !Epoch is persistent, so Hello can also generate inert proposals against
+ * old generations. SelectFinish needs a matching linear Current and Cache.
+ * Generations and the number of competing proposals are unbounded.
+ *
+ * Expiry, eviction and rejection are nondeterministic. No numeric clocks,
+ * quota logic, server restarts, client progress, or WireGuard traffic keys.
+ * Successful publication retains a cache entry until eviction, expiry or
+ * another selection. External hook delays past pending expiry are omitted.
+ * Ack denotes the decision to release a reply. Actual packet transmission
+ * and delivery can occur later. The no_precomp and +/- fact annotations
+ * guide proof search only.
+ */
+
+rule Pair:
+  [ Fr(~i) ] --> [ !Authorized(~i) ]
+
+rule Revoke:
+  [ !Authorized(i) ] --[ Revoked(i) ]-> [ ]
+
+// Per identity, one enrollment with monotone withdrawal and no re-pair.
+// AuthRead means a successful read of the in-memory authorization map.
+// HonestLookup assumes reads cannot return a withdrawn identity after
+// Revoked. File edits and propagation to that map are outside this model.
+restriction HonestLookup:
+  "All i #a #b. Revoked(i)@a & AuthRead(i)@b ==> #b < #a"
+
+rule CreateSource:
+  [ Fr(~s), Fr(~w) ]
+  --[ Opened(~s,~w) ]->
+  [ Current(~s,~w), Cache(~s,~w,'none'), !Epoch(~s,~w), Vacant(~s) ]
+
+// Each invocation is a new accepted hello, not a retry. The nonce cache,
+// time windows and capacity checks are upstream of this interface.
+rule Hello:
+  [ !Epoch(s,w)[-,no_precomp], !Authorized(i), Fr(~t) ]
+  --[ Proposed(s,w,i,$d,~t), AuthRead(i) ]->
+  [ Pending(s,w,i,$d,~t) ]
+
+rule ExpirePending:
+  [ Pending(s,w,i,d,t) ] --[ TimedOut(t) ]-> [ ]
+
+// Handle verifies the finish and performs a second authorization lookup.
+// The tailcat worker ignores this source while an admission is outstanding.
+rule SelectFinish:
+  [ Current(s,w)[-,no_precomp], Cache(s,w,r)[-,no_precomp],
+    Pending(s,w,i,d,t)[+,no_precomp], !Authorized(i) ]
+  --[ Selected(s,w,i,d,t), AuthRead(i) ]->
+  [ Installing(s,i,d,t) ]
+
+// Failed installation consumes the job without installing a lease or
+// caching an acknowledgement. The previous transport state is unchanged.
+rule Reject:
+  [ Installing(s,i,d,t)[+,no_precomp], Fr(~w) ]
+  --[ Failed(s,t), Opened(s,~w) ]->
+  [ Current(s,~w), Cache(s,~w,'none'), !Epoch(s,~w) ]
+
+// third_party/tailcat/quantumcat.go: completeBootstrapLocked. The last
+// validity check samples the authorization map. Reloads may occur between
+// the check and publication. An occupied slot requires owner and disco match.
+rule CheckNew:
+  [ Installing(s,i,d,t)[+,no_precomp], Vacant(s)[-,no_precomp], !Authorized(i) ]
+  --[ Validated(s,i,d,t), AuthRead(i) ]->
+  [ Ready(s,i,d,t) ]
+
+rule CheckRenewal:
+  [ Installing(s,i,d,t)[+,no_precomp], Active(s,i,d,old)[no_precomp], !Authorized(i) ]
+  --[ Validated(s,i,d,t), Refresh(s,i,d,old,t), AuthRead(i) ]->
+  [ Ready(s,i,d,t) ]
+
+rule Establish:
+  [ Ready(s,i,d,t)[+,no_precomp], Fr(~w) ]
+  --[ Installed(s,i,d,t), Ack(s,t), InstalledGeneration(s,i,d,t,~w) ]->
+  [ Current(s,~w), Cache(s,~w,<i,d,t>), !Epoch(s,~w), Active(s,i,d,t) ]
+
+// Removal/expiry of installed state is distinct from retry-cache cleanup.
+rule RemoveLease:
+  [ Active(s,i,d,t) ] --[ Removed(s,i,d,t) ]-> [ Vacant(s) ]
+
+rule ForgetReceipt:
+  [ Cache(s,w,<i,d,t>) ]
+  --[ Forgot(s,i,d,t) ]->
+  [ Cache(s,w,'none') ]
+
+// A duplicate needs a valid cached proof and a fresh authorization lookup.
+// This check can succeed even after lease removal. It leaves the lease alone.
+rule Retry:
+  [ Cache(s,w,<i,d,t>), !Authorized(i) ]
+  --[ Ack(s,t), Retried(s,i,d,t), AuthRead(i) ]->
+  [ Cache(s,w,<i,d,t>) ]
+
+// Executability checks. The last witness explicitly allows publication
+// after withdrawal if the final valid read preceded that withdrawal.
+lemma failure_reachable:
+  exists-trace
+  "Ex s t #a. Failed(s,t)@a"
+
+lemma concurrent_hellos:
+  exists-trace
+  "Ex s w i d t j e u #a #b #c #f. Proposed(s,w,j,e,u)@a &
+     Proposed(s,w,i,d,t)@b & Selected(s,w,i,d,t)@c &
+     Installed(s,i,d,t)@f & #a < #b & #b < #c & #c < #f"
+
+lemma install_and_retry [heuristic=S]:
+  exists-trace
+  "Ex s i d t #a #b #c. Installed(s,i,d,t)@a &
+     Retried(s,i,d,t)@b & Retried(s,i,d,t)@c & #a < #b & #b < #c"
+
+lemma renewal_succeeds [heuristic=S]:
+  exists-trace
+  "Ex s i d old t w #a #b #c #e.
+     InstalledGeneration(s,i,d,old,w)@a &
+     Selected(s,w,i,d,t)@b & Refresh(s,i,d,old,t)@c &
+     Installed(s,i,d,t)@e & #a < #b & #b < #c & #c < #e"
+
+lemma revocation_after_lookup [heuristic=S]:
+  exists-trace
+  "Ex s i d t #a #b #c. Validated(s,i,d,t)@a & Revoked(i)@b &
+     Installed(s,i,d,t)@c & #a < #b & #b < #c"
+
+// Universal safety properties.
+lemma install_once:
+  "All s i d t s2 i2 d2 #a #b.
+     Installed(s,i,d,t)@a & Installed(s2,i2,d2,t)@b ==> #a = #b"
+
+lemma retry_origin [reuse,use_induction]:
+  "All s i d t #a. Retried(s,i,d,t)@a ==> (Ex #b. Installed(s,i,d,t)@b & #b < #a)"
+
+lemma no_expired_finish:
+  "All t #a. TimedOut(t)@a ==> not (Ex s w i d #b. Selected(s,w,i,d,t)@b)"
+
+lemma selection_before_revocation:
+  "All i s w d t #a #b. Revoked(i)@a & Selected(s,w,i,d,t)@b ==> #b < #a"
+
+lemma install_validated:
+  "All s i d t #a. Installed(s,i,d,t)@a ==>
+     (Ex #b. Validated(s,i,d,t)@b & AuthRead(i)@b & #b < #a)"
+
+lemma correct_renewal_owner:
+  "All s i d old t #a. Refresh(s,i,d,old,t)@a ==>
+     (Ex #b. Installed(s,i,d,old)@b & #b < #a)"
+
+lemma one_finish_per_generation [reuse,heuristic=C]:
+  "All s w i d t j e u #a #b.
+     Selected(s,w,i,d,t)@a & Selected(s,w,j,e,u)@b ==> #a = #b"
+
+lemma valid_install_origin [reuse]:
+  "All s i d t #a. Installed(s,i,d,t)@a ==>
+     (Ex w #b #c. Proposed(s,w,i,d,t)@b & Selected(s,w,i,d,t)@c &
+     #b < #c & #c < #a)"
+
+lemma retry_check_before_revocation:
+  "All i s d t #b #c. Retried(s,i,d,t)@b & Revoked(i)@c ==> #b < #c"
+
+lemma proposal_unique [reuse]:
+  "All s w i d t s2 w2 i2 d2 #a #b. Proposed(s,w,i,d,t)@a &
+     Proposed(s2,w2,i2,d2,t)@b ==> #a = #b"
+
+lemma no_competing_commit:
+  "All s w i d t j e u #a #b #c.
+     Proposed(s,w,j,e,u)@a & Selected(s,w,i,d,t)@b &
+     Installed(s,j,e,u)@c ==> t = u"
+
+lemma failed_finish_stays_failed:
+  "All s t #a. Failed(s,t)@a ==> not (Ex #b. Ack(s,t)@b)"
+
+lemma no_competing_ack:
+  "All s w i d t j e u #a #b #c.
+     Proposed(s,w,j,e,u)@a & Selected(s,w,i,d,t)@b &
+     Ack(s,u)@c ==> t = u"
+
+lemma renewal_check_before_revocation:
+  "All s i d old t #a #b.
+     Refresh(s,i,d,old,t)@a & Revoked(i)@b ==> #a < #b"
+
+end

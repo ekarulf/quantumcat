@@ -1,0 +1,188 @@
+/*
+ * Quantumcat bootstrap v1: authenticated key establishment over hostile DERP.
+ * See PROTOCOL.md and internal/protocol/{wire,handshake}.go.
+ *
+ * Public constructors are available to the attacker. Ideal KEM encapsulation
+ * samples a fresh secret and wraps it to the supplied public key. Anyone can
+ * encapsulate. Recovering that secret from the ciphertext requires the decapsulation key (DK).
+ * ML-DSA contexts, KDF labels and MAC labels are distinct public constants.
+ */
+theory QuantumcatHandshake
+begin
+
+builtins: signing, hashing
+functions: peer/1, tag/2, ek/1, wrap/2, decap/2, extract/2, expand/3, mac/3
+equations: decap(wrap(m,ek(x)),x) = m
+
+macros:
+  hello(c,w,d,n,s,t,e) = <tag(n,peer(c)),w,d,n,peer(s),'zero',t,e>,
+  transcript(s,w,d,n,ct,ch) = <'qcat-transcript-v1','1',peer(s),w,d,n,ct,ch>,
+  psk(z,th) = expand(extract('qcat-handshake-extract-v1',z),'qcat-wireguard-psk-v3',th),
+  confirm(z,th) = expand(extract('qcat-handshake-extract-v1',z),'qcat-handshake-confirm-v3',th)
+
+// Pairing is trusted and out of band. Public descriptors are observable.
+// A client identity may run many processes, each with its own transport keys.
+rule ClientIdentity:
+  [ Fr(~c) ] -->
+  [ !Client(~c), !SigningKey(~c), Out(pk(~c)) ]
+
+rule CreateServer:
+  [ Fr(~s), Fr(~sw), Fr(~sd) ] -->
+  [ !Server(~s,~sw,~sd), !SigningKey(~s), Out(<pk(~s),~sw,~sd>) ]
+
+rule PairDevices:
+  [ !Client(~c), !Server(~s,~sw,~sd) ] -->
+  [ !Pinned(pk(~c),pk(~s),~sw,~sd), !Authorized(pk(~s),pk(~c)) ]
+
+rule StartProcess:
+  [ !Client(~c), Fr(~cw), Fr(~cd) ] -->
+  [ !Node(pk(~c),~cw,~cd) ]
+
+// Model either signing key being exported at any time. PSK disclosure
+// is per transcript and never exports the separate confirmation key.
+rule ExposeSigningKey:
+  [ !SigningKey(~sk) ] --[ Compromised(pk(~sk)) ]-> [ Out(~sk) ]
+
+rule ExposeSessionKey:
+  [ !Session(th,k) ] --[ Disclosed(th,k) ]-> [ Out(k) ]
+
+// 1. Each attempt, including a same-node renewal, gets a fresh nonce and DK.
+// Timestamp is public. This layer deliberately permits replay of every hello.
+rule Client_1_Hello:
+  let
+    c = pk(~csk)
+    ch = hello(c,~cw,~cd,~nc,s,$stamp,ek(~x))
+    sig = sign(<'qcat-handshake-client-v1','QCAT-1-1-1768',ch>,~csk)
+  in
+  [ !Client(~csk), !Pinned(c,s,sw,sd), !Node(c,~cw,~cd), Fr(~nc), Fr(~x) ]
+  --[ Started(c,s,<~cw,~cd>,<sw,sd>,~nc) ]->
+  [ Waiting(c,s,<~cw,~cd>,<sw,sd>,~nc,ch,~x),
+    Out(<~cw,'ClientHello',ch,sig>) ]
+
+// 2. Recompute the peer tag for an authorized public key, match the signed
+// source and server ID, then verify. The server signs the raw transcript.
+rule Server_2_Hello:
+  let
+    s = pk(~ssk)
+    ch = hello(c,cw,cd,nc,s,t,kp)
+    ct = wrap(~z,kp)
+    tb = transcript(s,~sw,~sd,~ns,ct,ch)
+    th = h(tb)
+    k = psk(~z,th)
+    hk = confirm(~z,th)
+    sigS = sign(<'qcat-handshake-server-v1',tb>,~ssk)
+  in
+  [ !Server(~ssk,~sw,~sd), !Authorized(s,c),
+    In(<cw,'ClientHello',ch,sigC>), Fr(~ns), Fr(~z) ]
+  --[ Eq(verify(sigC,<'qcat-handshake-client-v1','QCAT-1-1-1768',ch>,c),true),
+      Offered(c,s,<cw,cd>,<~sw,~sd>,nc,th,k) ]->
+  [ Pending(c,s,<cw,cd>,<~sw,~sd>,nc,th,k,hk),
+    Out(<'ServerHello',peer(s),~sw,~sd,~ns,ct,sigS,mac(hk,'server-finished',th)>) ]
+
+// 3. Check pinned identity and both transport keys, signature, and proof.
+// Only the success path is represented. The DK is consumed with Waiting.
+rule Client_3_Finish:
+  let
+    tb = transcript(s,sw,sd,ns,ct,ch)
+    th = h(tb)
+    z = decap(ct,~x)
+    k = psk(z,th)
+    hk = confirm(z,th)
+  in
+  [ Waiting(c,s,<cw,cd>,<sw,sd>,nc,ch,~x),
+    In(<'ServerHello',peer(s),sw,sd,ns,ct,sigS,proof>) ]
+  --[ Eq(verify(sigS,<'qcat-handshake-server-v1',tb>,s),true),
+      Eq(proof,mac(hk,'server-finished',th)),
+      Finished(c,s,<cw,cd>,<sw,sd>,nc,th,k) ]->
+  [ AwaitAck(c,s,<cw,cd>,<sw,sd>,nc,th,k,mac(hk,'server-accepted',th)),
+    Out(<cw,'ClientFinish',th,mac(hk,'client-finished',th)>) ]
+
+// 4. The positive transport callback gates publication of the acknowledgement.
+// Lifecycle.spthy refines selection, transport admission, failure and retry.
+// Once public, a cached packet can be delivered arbitrarily many times.
+rule Server_4_Install:
+  [ Pending(c,s,<cw,cd>,sn,nc,th,k,hk), !Authorized(s,c),
+    In(<cw,'ClientFinish',th,mac(hk,'client-finished',th)>) ]
+  --[ Installed(c,s,<cw,cd>,sn,nc,th,k) ]->
+  [ !Session(th,k), Out(<'ServerAccepted',th,mac(hk,'server-accepted',th)>) ]
+
+rule ClientAccept:
+  [ AwaitAck(c,s,cn,sn,nc,th,k,ack), In(<'ServerAccepted',th,ack>) ]
+  --[ Accepted(c,s,cn,sn,nc,th,k) ]->
+  [ !Session(th,k) ]
+
+// Enforce exactly the signature and MAC equality tests above.
+restriction Equality:
+  "All x y #i. Eq(x,y)@i ==> x = y"
+
+// Limit *only this witness* to one run of each role, so proof search
+// need not try unrelated concurrent executions to source public fields.
+lemma honest_exchange:
+  exists-trace
+  "Ex c s cn sn n th k #i #j.
+     Installed(c,s,cn,sn,n,th,k)@i & Accepted(c,s,cn,sn,n,th,k)@j & i < j
+     & (All a b u v m #l. Started(a,b,u,v,m)@l ==> m = n)
+     & (All a b u v m x y #l. Offered(a,b,u,v,m,x,y)@l ==> x = th)
+     & not (Ex a #r. Compromised(a)@r)
+     & not (Ex t p #r. Disclosed(t,p)@r)"
+
+lemma server_checks_client_signature [reuse]:
+  "All c s cn sn n th k #i. Offered(c,s,cn,sn,n,th,k)@i ==>
+     (Ex #j. Started(c,s,cn,sn,n)@j & j < i)
+     | (Ex #r. Compromised(c)@r & r < i)"
+
+lemma client_checks_server_signature [reuse]:
+  "All c s cn sn n th k #i. Finished(c,s,cn,sn,n,th,k)@i ==>
+     (Ex #j. Offered(c,s,cn,sn,n,th,k)@j & j < i)
+     | (Ex #r. Compromised(s)@r & r < i)"
+
+lemma server_authenticates_finish:
+  "All c s cn sn n th k #i. Installed(c,s,cn,sn,n,th,k)@i ==>
+     (Ex #j. Finished(c,s,cn,sn,n,th,k)@j & j < i)
+     | (Ex #r. Compromised(c)@r & r < i)"
+
+lemma client_authenticates_install:
+  "All c s cn sn n th k #i. Accepted(c,s,cn,sn,n,th,k)@i ==>
+     (Ex #j. Installed(c,s,cn,sn,n,th,k)@j & j < i)
+     | (Ex #r. Compromised(s)@r & r < i)"
+
+lemma server_psk_forward_secrecy:
+  "All c s cn sn n th k #i #j.
+     Installed(c,s,cn,sn,n,th,k)@i & K(k)@j ==>
+     (Ex #r. Compromised(c)@r & r < i)
+     | (Ex #r. Disclosed(th,k)@r & r < j)"
+
+lemma client_psk_forward_secrecy:
+  "All c s cn sn n th k #i #j.
+     Accepted(c,s,cn,sn,n,th,k)@i & K(k)@j ==>
+     (Ex #r. Compromised(s)@r & r < i)
+     | (Ex #r. Disclosed(th,k)@r & r < j)"
+
+lemma server_once_per_transcript:
+  "All c s cn sn n th k c2 s2 cn2 sn2 n2 k2 #i #j.
+     Installed(c,s,cn,sn,n,th,k)@i & Installed(c2,s2,cn2,sn2,n2,th,k2)@j
+     ==> #i = #j"
+
+lemma distinct_client_sessions_have_distinct_keys:
+  "All c s cn sn n th k c2 s2 cn2 sn2 n2 th2 #i #j.
+     Accepted(c,s,cn,sn,n,th,k)@i & Accepted(c2,s2,cn2,sn2,n2,th2,k)@j
+     ==> #i = #j"
+
+// Witness for the disclosure model. Same two identities and both transport
+// key pairs, successful completion, PSK learned, then a new attempt.
+// Both persistent identity keys are disclosed after the second acceptance.
+// Only this witness is limited to these two exchanges.
+lemma renewal_after_old_psk_exposure:
+  exists-trace
+  "Ex c s cn sn n th k n2 th2 k2 #a #b #r #w #d #e #f #g #h.
+     Installed(c,s,cn,sn,n,th,k)@a & Accepted(c,s,cn,sn,n,th,k)@b
+     & Disclosed(th,k)@r & K(k)@w & Started(c,s,cn,sn,n2)@d
+     & Installed(c,s,cn,sn,n2,th2,k2)@e & Accepted(c,s,cn,sn,n2,th2,k2)@f
+     & #a < #b & #b < #r & #r < #w & #w < #d & #d < #e & #e < #f
+     & not (k = k2) & Compromised(c)@g & Compromised(s)@h
+     & (All a #u. Compromised(a)@u ==> #f < #u)
+     & not (Ex #u. Disclosed(th2,k2)@u)
+     & (All p q u v m #l. Started(p,q,u,v,m)@l ==> m = n | m = n2)
+     & (All p q u v m x y #l. Offered(p,q,u,v,m,x,y)@l ==> x = th | x = th2)"
+
+end
