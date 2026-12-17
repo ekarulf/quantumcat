@@ -1,0 +1,209 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	qconfig "github.com/ekarulf/quantumcat/internal/config"
+	"github.com/ekarulf/quantumcat/internal/protocol"
+	"github.com/ekarulf/quantumcat/internal/trust"
+	"github.com/tailscale/tailcat"
+	"go.yaml.in/yaml/v3"
+	"tailscale.com/types/key"
+	"tailscale.com/util/dnsname"
+)
+
+type config struct {
+	Hostname string
+	Listen   string
+	STUN     string
+	StateDir string
+	PeersDir string
+	Servers  []string
+	Nodes    map[key.NodePublic]string
+}
+
+func loadConfig(path string) (*config, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := trust.Ancestors(path); err != nil {
+		return nil, err
+	}
+	if err := trust.Path(path, false); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	r := &io.LimitedReader{R: f, N: qconfig.MaxFile + 1}
+	cfg := &config{Listen: ":443", STUN: ":3478", PeersDir: "peers"}
+	if err := cfg.decode(r); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if r.N == 0 {
+		return nil, fmt.Errorf("%s exceeds %d bytes", path, qconfig.MaxFile)
+	}
+	if !validHostname(cfg.Hostname) {
+		return nil, errors.New("hostname must be a DNS hostname")
+	}
+	for field, addr := range map[string]string{"listen": cfg.Listen, "stun": cfg.STUN} {
+		host, port, err := net.SplitHostPort(addr)
+		n, portErr := strconv.ParseUint(port, 10, 16)
+		if err != nil || portErr != nil || n == 0 || (host != "" && net.ParseIP(host) == nil && !validHostname(host)) {
+			return nil, fmt.Errorf("%s must be a host:port or :port with port 1–65535", field)
+		}
+	}
+	for field, dir := range map[string]*string{"state_dir": &cfg.StateDir, "peers_dir": &cfg.PeersDir} {
+		if strings.TrimSpace(*dir) == "" || strings.ContainsRune(*dir, 0) {
+			return nil, fmt.Errorf("%s requires a directory path", field)
+		}
+		if !filepath.IsAbs(*dir) {
+			*dir = filepath.Join(filepath.Dir(path), *dir)
+		}
+	}
+	if err := cfg.loadNodes(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func validHostname(host string) bool {
+	_, err := netip.ParseAddr(host)
+	return err != nil && host != "" && strings.Trim(host, ".") == host && dnsname.ValidHostname(host) == nil
+}
+
+// Read a single mapping of strings and a list of literal IDs. Inspecting
+// the nodes avoids YAML's implicit conversion of numbers or nulls to strings.
+func (c *config) decode(r io.Reader) error {
+	dec := yaml.NewDecoder(r)
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		return fmt.Errorf("read YAML: %w", err)
+	}
+	if dec.Decode(new(yaml.Node)) != io.EOF {
+		return errors.New("expected a single YAML document")
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return errors.New("expected a YAML mapping")
+	}
+	fields := map[string]*string{
+		"hostname": &c.Hostname, "listen": &c.Listen, "stun": &c.STUN,
+		"state_dir": &c.StateDir, "peers_dir": &c.PeersDir,
+	}
+	seen := make(map[string]bool)
+	for i := 0; i < len(root.Content); i += 2 {
+		k, v := root.Content[i], root.Content[i+1]
+		if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
+			return fmt.Errorf("line %d: expected a field name", k.Line)
+		}
+		if seen[k.Value] {
+			return fmt.Errorf("line %d: duplicate field %q", k.Line, k.Value)
+		}
+		seen[k.Value] = true
+		if k.Value == "servers" {
+			if v.Kind != yaml.SequenceNode {
+				return errors.New("servers must be a list of qpeer IDs")
+			}
+			for _, id := range v.Content {
+				if id.Kind != yaml.ScalarNode || id.ShortTag() != "!!str" {
+					return fmt.Errorf("line %d: expected a qpeer ID", id.Line)
+				}
+				c.Servers = append(c.Servers, id.Value)
+			}
+			continue
+		}
+		dest, ok := fields[k.Value]
+		if !ok {
+			return fmt.Errorf("line %d: unknown field %q", k.Line, k.Value)
+		}
+		if v.Kind != yaml.ScalarNode || v.ShortTag() != "!!str" {
+			return fmt.Errorf("line %d: %s must be a string", v.Line, k.Value)
+		}
+		*dest = v.Value
+	}
+	return nil
+}
+
+// A qpeer ID authenticates the identity key, but the transport key is
+// supplied separately by the trusted local export. Never resolve it online.
+func (c *config) loadNodes() error {
+	if len(c.Servers) == 0 {
+		return errors.New("servers must contain at least one qpeer ID")
+	}
+	found := make(map[string]bool, len(c.Servers))
+	for i, id := range c.Servers {
+		parsed, err := protocol.ParseID(id)
+		if err != nil || parsed.String() != id {
+			return fmt.Errorf("servers[%d]: expected a canonical qpeer ID", i)
+		}
+		if _, exists := found[id]; exists {
+			return fmt.Errorf("duplicate server %s", id)
+		}
+		found[id] = false
+	}
+	if err := trust.Ancestors(c.PeersDir); err != nil {
+		return err
+	}
+	if err := trust.Path(c.PeersDir, true); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(c.PeersDir)
+	if err != nil {
+		return err
+	}
+	c.Nodes = make(map[key.NodePublic]string, len(found))
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) != ".qpeer" {
+			continue
+		}
+		path := filepath.Join(c.PeersDir, entry.Name())
+		if err := trust.Path(path, false); err != nil {
+			return err
+		}
+		var p qconfig.Peer
+		if err := qconfig.Read(path, &p, false); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if err := p.Validate(); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		loaded, wanted := found[p.PeerID]
+		if !wanted {
+			continue
+		}
+		if loaded {
+			return fmt.Errorf("%s: duplicate export for %s", path, p.PeerID)
+		}
+		if p.Endpoint == "" {
+			return fmt.Errorf("%s: missing endpoint, use a qcat serve export", path)
+		}
+		addr, err := tailcat.ParseAddr(p.Endpoint)
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		node := addr.ServerPublic.NodePublic
+		if other, exists := c.Nodes[node]; exists {
+			return fmt.Errorf("%s: ambiguous node key shared by %s and %s", path, other, p.PeerID)
+		}
+		c.Nodes[node] = p.PeerID
+		found[p.PeerID] = true
+	}
+	for _, id := range c.Servers {
+		if !found[id] {
+			return fmt.Errorf("missing .qpeer export for %s in %s", id, c.PeersDir)
+		}
+	}
+	return nil
+}

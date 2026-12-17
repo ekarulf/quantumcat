@@ -7,10 +7,11 @@ LDFLAGS := $(if $(VERSION),-X github.com/ekarulf/quantumcat/internal/version.Ver
 all: build
 build:
 	mkdir -p bin
-	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/ ./cmd/qcat ./contrib/mosh-qcat
+	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/ ./cmd/qcat ./cmd/qrelay ./contrib/mosh-qcat
 build-freebsd:
 	mkdir -p bin
 	GOOS=freebsd GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/qcat-freebsd-amd64 ./cmd/qcat
+	GOOS=freebsd GOARCH=amd64 go build -trimpath -o bin/qrelay-freebsd-amd64 ./cmd/qrelay
 	GOOS=freebsd GOARCH=amd64 go build -trimpath -o bin/mosh-qcat-freebsd-amd64 ./contrib/mosh-qcat
 helper:
 	mkdir -p bin
