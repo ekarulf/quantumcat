@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,18 +17,21 @@ import (
 	"github.com/ekarulf/quantumcat/internal/trust"
 	"github.com/tailscale/tailcat"
 	"go.yaml.in/yaml/v3"
+	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 	"tailscale.com/util/dnsname"
 )
 
 type config struct {
-	Hostname string
-	Listen   string
-	STUN     string
-	StateDir string
-	PeersDir string
-	Servers  []string
-	Nodes    map[key.NodePublic]string
+	Hostname  string
+	Listen    string
+	STUN      string
+	StateDir  string
+	PeersDir  string
+	MapFile   string
+	publicMap []byte
+	Servers   []string
+	Nodes     map[key.NodePublic]string
 }
 
 func loadConfig(path string) (*config, error) {
@@ -72,6 +76,14 @@ func loadConfig(path string) (*config, error) {
 			*dir = filepath.Join(filepath.Dir(path), *dir)
 		}
 	}
+	if cfg.MapFile != "" {
+		if !filepath.IsAbs(cfg.MapFile) {
+			cfg.MapFile = filepath.Join(filepath.Dir(path), cfg.MapFile)
+		}
+		if err := cfg.loadMap(); err != nil {
+			return nil, fmt.Errorf("derp_map: %w", err)
+		}
+	}
 	if err := cfg.loadNodes(); err != nil {
 		return nil, err
 	}
@@ -100,7 +112,7 @@ func (c *config) decode(r io.Reader) error {
 	}
 	fields := map[string]*string{
 		"hostname": &c.Hostname, "listen": &c.Listen, "stun": &c.STUN,
-		"state_dir": &c.StateDir, "peers_dir": &c.PeersDir,
+		"state_dir": &c.StateDir, "peers_dir": &c.PeersDir, "derp_map": &c.MapFile,
 	}
 	seen := make(map[string]bool)
 	for i := 0; i < len(root.Content); i += 2 {
@@ -206,4 +218,35 @@ func (c *config) loadNodes() error {
 		}
 	}
 	return nil
+}
+
+// Publish only typed DERP data, never arbitrary file contents or the private
+// relay configuration. Read once before opening listeners, including in -check.
+func (c *config) loadMap() error {
+	if err := trust.Ancestors(c.MapFile); err != nil {
+		return err
+	}
+	if err := trust.Path(c.MapFile, false); err != nil {
+		return err
+	}
+	var dm tailcfg.DERPMap
+	if err := qconfig.Read(c.MapFile, &dm, false); err != nil {
+		return err
+	}
+	if len(dm.Regions) == 0 {
+		return errors.New("missing regions")
+	}
+	for id, r := range dm.Regions {
+		if id <= 0 || r == nil || r.RegionID != id || len(r.Nodes) == 0 {
+			return fmt.Errorf("invalid region %d", id)
+		}
+		for _, n := range r.Nodes {
+			if n == nil || n.RegionID != id || n.HostName == "" || n.InsecureForTests {
+				return fmt.Errorf("invalid or insecure relay in region %d", id)
+			}
+		}
+	}
+	data, err := json.Marshal(&dm)
+	c.publicMap = data
+	return err
 }

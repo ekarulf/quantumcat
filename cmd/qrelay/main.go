@@ -90,6 +90,7 @@ func serve(ctx context.Context, cfg *config) error {
 	defer s.Close()
 	s.SetTCPWriteTimeout(2 * time.Second)
 	mux := http.NewServeMux()
+	registerMap(mux, cfg.publicMap)
 	mux.Handle("/derp", relayHandler(s, p.allow))
 	mux.HandleFunc("/derp/probe", derpserver.ProbeHandler)
 	mux.HandleFunc("/derp/latency-check", derpserver.ProbeHandler)
@@ -135,4 +136,15 @@ func serve(ctx context.Context, cfg *config) error {
 			p.report()
 		}
 	}
+}
+
+func registerMap(mux *http.ServeMux, data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	mux.HandleFunc("GET /derpmap.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Write(data)
+	})
 }
