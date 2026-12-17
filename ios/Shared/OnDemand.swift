@@ -69,8 +69,15 @@ struct OnDemand {
     // The enabled flag alone doesn't tell us which names the system saved.
     // Check the profile read back from preferences, including its DNS bindings.
     func matches(_ profile: NETunnelProviderManager) -> Bool {
-        guard profile.isEnabled, profile.isOnDemandEnabled,
+        profile.isEnabled && matchesRules(profile)
+    }
+
+    // Enabling a different VPN can leave this profile's saved rules dormant.
+    func matchesRules(_ profile: NETunnelProviderManager) -> Bool {
+        guard profile.isOnDemandEnabled,
               let config = profile.protocolConfiguration as? NETunnelProviderProtocol,
+              let selection = TunnelSelection(configuration: config.providerConfiguration),
+              Set(selection.peers) == Set(hosts.keys),
               config.providerConfiguration?["peerHosts"] as? [String: String] == hosts,
               let rules = profile.onDemandRules, rules.count == 1,
               let evaluate = rules.first as? NEOnDemandRuleEvaluateConnection,
@@ -108,5 +115,33 @@ struct OnDemand {
             profile.onDemandRules = nil
         }
         profile.isOnDemandEnabled = enabled
+    }
+}
+
+// The saved VPN profile is the default for a future system start. A user
+// action in a running tunnel changes only the named peers, never that profile.
+enum PeerChange: Codable {
+    case connect(identity: String, hosts: [String: String])
+    case disconnect(identity: String, peer: String)
+
+    static let startOption = "QuantumCatManualSelection"
+
+    func validatedPolicy(for local: String) throws -> OnDemand {
+        guard case let .connect(identity, hosts) = self, identity == local,
+              let selection = TunnelSelection(configuration: [
+                  "identityID": identity, "peerIDs": Array(hosts.keys)
+              ]) else { throw QCatError("Check the requested server identities.") }
+        return try OnDemand(configuration: ["peerHosts": hosts], selection: selection)
+    }
+}
+
+struct PeerChangeReply: Codable {
+    let reports: [String: ConnectionReport]
+    var stop = false
+    var error: String?
+
+    func shouldStop(after request: PeerChange) -> Bool {
+        guard stop, error == nil, case let .disconnect(_, id) = request else { return false }
+        return reports.memberIDs == [id]
     }
 }

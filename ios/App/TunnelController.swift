@@ -6,6 +6,33 @@ private extension NEVPNStatus {
     var idle: Bool { self == .invalid || self == .disconnected }
 }
 
+// Freeze the exact hosts in the confirmation, even if focus or VPN status changes.
+struct ConnectionApproval {
+    enum Action { case start, add, onDemand }
+    let action: Action
+    let targets: [Peer]
+
+    var title: String {
+        if action == .onDemand { return "Enable VPN On Demand?" }
+        if let only = targets.first, targets.count == 1 { return "Connect to \(only.name)?" }
+        return "Connect to \(targets.count) servers?"
+    }
+
+    var message: String {
+        let names = targets.map(\.hostname).joined(separator: "\n")
+        let effect: String
+        switch action {
+        case .start:
+            effect = "Starting QuantumCat may disconnect another VPN. Any paused VPN On Demand rules will resume."
+        case .add:
+            effect = "Your other server connections will stay open."
+        case .onDemand:
+            effect = "When an app uses one of these names or a subdomain, the VPN can connect all listed servers. This may disconnect another VPN."
+        }
+        return "\(names)\n\n\(effect) All apps on this device can reach the connected servers’ published ports."
+    }
+}
+
 @MainActor
 final class TunnelController: ObservableObject {
     @Published private(set) var status: NEVPNStatus = .disconnected
@@ -16,6 +43,8 @@ final class TunnelController: ObservableObject {
     @Published var errorMessage: String?
 
     private var manager: NETunnelProviderManager?
+    // A single NETunnelProviderSession can survive a stop and restart.
+    private var connectionGeneration = 0
     private var pathRequest = 0
     private var pathRequestStarted: ContinuousClock.Instant?
     private var stopping = false
@@ -26,8 +55,20 @@ final class TunnelController: ObservableObject {
     private var providerID: String { Bundle.main.bundleIdentifier! + ".PacketTunnel" }
 
     var idle: Bool { status.idle }
+    // Both apps can change peers without resaving the profile. On relaunch,
+    // learn the actual membership from the extension before allowing edits.
+    @Published private var startingIDs: Set<String>?
+    var liveSelectionKnown: Bool { status == .connected && !reports.isEmpty }
+    var canChangePeers: Bool { !busy && (idle || liveSelectionKnown) }
+    var canConnect: Bool { canChangePeers && !hasLegacyRoutes }
+    var activeIDs: Set<String> {
+        guard !idle else { return [] }
+        if status == .connecting { return startingIDs ?? [] }
+        return reports.memberIDs
+    }
+    var onDemandPaused: Bool { onDemandEnabled && manager?.isEnabled == false }
     var needsRuleRepair: Bool {
-        guard onDemandEnabled else { return false }
+        guard onDemandEnabled, !onDemandPaused else { return false }
         guard let manager, let saved = selection(manager),
               let config = manager.protocolConfiguration as? NETunnelProviderProtocol,
               let policy = try? OnDemand(configuration: config.providerConfiguration, selection: saved)
@@ -52,9 +93,13 @@ final class TunnelController: ObservableObject {
 
     func label(for id: String) -> String {
         if idle && onDemandEnabled && configuredIDs.contains(id) {
+            if onDemandPaused { return "On Demand paused" }
             return needsRuleRepair ? "Check On Demand settings" : "On Demand"
         }
-        guard !idle, configuredIDs.contains(id) else { return "Disconnected" }
+        if (status == .connected && !liveSelectionKnown) || (status == .connecting && startingIDs == nil)
+            || status == .reasserting || status == .disconnecting { return "Checking tunnel…" }
+        if status == .connected && reports[id]?.isMember == false { return "Unavailable" }
+        guard !idle, activeIDs.contains(id) else { return "Disconnected" }
         guard status == .connected else { return statusLabel }
         guard let report = reports[id] else { return "Checking tunnel…" }
         guard report.available else { return report.path }
@@ -68,7 +113,7 @@ final class TunnelController: ObservableObject {
     }
 
     // A stale selection still belongs to this device. Connect replaces it with
-    // the checked, paired servers instead of creating another VPN profile.
+    // the requested paired servers instead of creating another VPN profile.
     private func loadProfile(for local: Peer, pruningTo trusted: [Peer]? = nil) async throws -> NETunnelProviderManager? {
         #if targetEnvironment(simulator)
         // The simulator can exercise enrollment but has no usable packet VPN.
@@ -97,7 +142,7 @@ final class TunnelController: ObservableObject {
 
     private func adopt(_ profile: NETunnelProviderManager?) {
         manager = profile
-        onDemandEnabled = profile?.isEnabled == true && profile?.isOnDemandEnabled == true
+        onDemandEnabled = profile?.isOnDemandEnabled == true
         configuredIDs = profile.flatMap { selection($0)?.peers } ?? []
         readStatus()
     }
@@ -121,27 +166,38 @@ final class TunnelController: ObservableObject {
     }
 
     func waitForServer(_ peer: Peer) async throws {
-        guard let manager, configuredIDs.contains(peer.peerID), onDemandEnabled, !needsRuleRepair
+        guard let manager, let identity = selection(manager)?.identity
         else { throw QCatError("Review the selected servers in QuantumCat.") }
+        let request = try ServerReadiness.request(for: peer, in: manager, identity: identity)
         try Task.checkCancellation()
         let began = ContinuousClock.now
         let deadline = began + .seconds(24)
         let connection = manager.connection
         var awaitingStart = connection.status == .disconnected
-        if awaitingStart { try connection.startVPNTunnel() }
+        var canAddMissing = !awaitingStart
+        if awaitingStart { try startManual(request, using: connection) }
 
         // Shortcuts can run without a foreground view to observe VPN status.
         // Connecting a different peer is insufficient to declare success.
         while ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(250))
             if connection.status != status { readStatus() }
-            // The status change may arrive after startVPNTunnel returns.
+            // The status change may arrive after startTunnel returns.
             if awaitingStart && status == .disconnected && ContinuousClock.now < began + .seconds(3) { continue }
             awaitingStart = false
             switch status {
             case .connected:
+                // A running tunnel may contain only a manual subset. Ask
+                // once, never undo a later disconnect while waiting.
+                if liveSelectionKnown, canAddMissing {
+                    canAddMissing = false
+                    if !activeIDs.contains(peer.peerID) {
+                        await changePeers(request, until: deadline)
+                        if let errorMessage { throw QCatError(errorMessage) }
+                    }
+                }
                 if let report = reports[peer.peerID] {
-                    if report.path == "Unavailable" { throw QCatError("This server is unavailable.") }
+                    guard report.isMember else { throw QCatError("This server is unavailable.") }
                     if report.available, try await ServerReadiness.check(peer, until: deadline),
                        connection.status == .connected { return }
                 }
@@ -186,14 +242,19 @@ final class TunnelController: ObservableObject {
             ? "QuantumCat · \(first.name)" : "QuantumCat · \(servers.count) servers"
         // Editing a disabled profile must not displace another VPN.
         if enable { profile.isEnabled = true }
+        try await persist(profile, verifying: enableRules ? policy : nil, identity: local.peerID)
+    }
+
+    private func persist(_ profile: NETunnelProviderManager, verifying policy: OnDemand?, identity: String) async throws {
         try await profile.saveToPreferences()
         do {
             try await profile.loadFromPreferences()
-            if !enableRules || policy.verifyOrDisable(profile, selection: selection(profile), identity: local.peerID) {
+            guard let policy else { return }
+            if policy.verifyOrDisable(profile, selection: selection(profile), identity: identity) {
                 return
             }
         } catch {
-            guard enableRules else { throw error }
+            guard let policy else { throw error }
             policy.apply(to: profile, enabled: false)
         }
         do {
@@ -246,7 +307,43 @@ final class TunnelController: ObservableObject {
         }
     }
 
-    func connect(servers: [Peer], selected: Set<String>, local: Peer) async {
+    func approve(_ request: ConnectionApproval, servers: [Peer], local: Peer) async {
+        guard canConnect, idle == (request.action != .add) else {
+            errorMessage = "The VPN status changed. Check the connection and try again."
+            return
+        }
+        let ids = Set(request.targets.map(\.peerID))
+        guard !ids.isEmpty, request.targets.allSatisfy({ target in
+            servers.contains { $0.peerID == target.peerID && $0.hostname == target.hostname }
+        }) else {
+            errorMessage = "The server list changed. Review the hostnames and try again."
+            return
+        }
+        if request.action == .onDemand {
+            await setOnDemand(true, servers: servers, selected: ids, local: local)
+        } else {
+            let pending = ids.subtracting(activeIDs)
+            if !pending.isEmpty { await connect(servers: servers, selected: pending, local: local) }
+        }
+    }
+
+    private func startManual(_ request: PeerChange, using connection: NEVPNConnection) throws {
+        guard let session = connection as? NETunnelProviderSession else {
+            throw QCatError("The QuantumCat tunnel provider is unavailable.")
+        }
+        try session.startTunnel(options: [PeerChange.startOption: try JSONEncoder().encode(request)])
+    }
+
+    private func connect(servers: [Peer], selected: Set<String>, local: Peer) async {
+        if status == .connected {
+            let chosen = servers.filter { selected.contains($0.peerID) }
+            guard chosen.count == selected.count, !chosen.isEmpty else { return }
+            do {
+                let hosts = try OnDemand(servers: chosen).hosts
+                await changePeers(.connect(identity: local.peerID, hosts: hosts))
+            } catch { errorMessage = error.localizedDescription }
+            return
+        }
         guard idle, !busy else { return }
         busy = true
         defer { busy = false }
@@ -256,14 +353,31 @@ final class TunnelController: ObservableObject {
             let profile = try await loadProfile(for: local) ?? NETunnelProviderManager()
             adopt(profile)
             guard idle else { return }
-            var needsUpdate = Set(configuredIDs) != selected || !profile.isEnabled
-            let saved = (profile.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
             let policy = try OnDemand(servers: chosen)
-            if saved?["peerHosts"] as? [String: String] != policy.hosts { needsUpdate = true }
-            if needsUpdate && onDemandEnabled {
-                throw QCatError("Turn off On Demand before changing the selected servers.")
+            if onDemandEnabled {
+                // One manual start must never replace a user's automatic
+                // triggers, or silently bring up the whole On Demand group.
+                if !profile.isEnabled {
+                    // Another VPN can disable this profile without removing
+                    // its rules. Re-enable only the verified saved selection.
+                    let automatic = try OnDemand(servers: servers.filter { configuredIDs.contains($0.peerID) })
+                    guard automatic.matchesRules(profile) else {
+                        throw QCatError("Check the saved servers or turn off VPN On Demand before connecting.")
+                    }
+                    profile.isEnabled = true
+                    try await persist(profile, verifying: automatic, identity: local.peerID)
+                    adopt(profile)
+                    guard idle else { return }
+                }
+                let change = PeerChange.connect(identity: local.peerID, hosts: policy.hosts)
+                stopping = false
+                try startManual(change, using: profile.connection)
+                startingIDs = selected
+                status = .connecting
+                return
             }
-            if needsUpdate {
+            let saved = (profile.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+            if !profile.isEnabled || Set(configuredIDs) != selected || saved?["peerHosts"] as? [String: String] != policy.hosts {
                 try await save(profile, servers: chosen, local: local, enable: true)
                 adopt(profile)
             }
@@ -274,14 +388,67 @@ final class TunnelController: ObservableObject {
             }
             stopping = false
             try profile.connection.startVPNTunnel()
+            startingIDs = selected
             status = .connecting
         } catch {
             errorMessage = "Couldn’t start the VPN. \(error.localizedDescription)"
         }
     }
 
+    func disconnect(peerID: String) async {
+        guard let manager, let local = selection(manager)?.identity else { return }
+        await changePeers(.disconnect(identity: local, peer: peerID))
+    }
+
+    // Only the provider can decide that the requested peer is the last one.
+    // A stale snapshot in the app must never tear down another live session.
+    private func changePeers(_ change: PeerChange, until limit: ContinuousClock.Instant? = nil) async {
+        guard !busy, liveSelectionKnown,
+              let session = manager?.connection as? NETunnelProviderSession, session.status == .connected else { return }
+        let generation = connectionGeneration
+        let connectedDate = session.connectedDate
+        busy = true
+        defer { busy = false }
+        do {
+            let (stream, response) = AsyncStream<Data>.makeStream()
+            let timeout = ContinuousClock.now + .seconds(8)
+            let deadline = min(limit ?? timeout, timeout)
+            guard ContinuousClock.now < deadline, !Task.isCancelled else { return }
+            try session.sendProviderMessage(JSONEncoder().encode(change)) { data in
+                if let data { response.yield(data) }
+                response.finish()
+            }
+            let watchdog = Task {
+                try await Task.sleep(until: deadline, clock: .continuous)
+                response.finish()
+            }
+            defer { watchdog.cancel() }
+            var iterator = stream.makeAsyncIterator()
+            let data = await iterator.next()
+            guard !Task.isCancelled, manager?.connection === session, status == .connected,
+                  session.status == .connected, connectionGeneration == generation,
+                  session.connectedDate == connectedDate else { return }
+            // Invalidate a status request sent before or during this edit.
+            pathRequest += 1
+            pathRequestStarted = nil
+            guard ContinuousClock.now < deadline, let data,
+                  let reply = try? JSONDecoder().decode(PeerChangeReply.self, from: data) else {
+                pollPath()
+                throw QCatError("The VPN didn’t confirm the change. Check the server status and try again.")
+            }
+            reports = reply.reports
+            if let error = reply.error { throw QCatError(error) }
+            if reply.shouldStop(after: change) { stopTunnel() }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
     func disconnect() {
-        guard !idle, !busy, let manager else { return }
+        guard !busy else { return }
+        stopTunnel()
+    }
+
+    private func stopTunnel() {
+        guard !idle, let manager else { return }
         stopping = true
         manager.connection.stopVPNTunnel()
         status = .disconnecting
@@ -324,8 +491,10 @@ final class TunnelController: ObservableObject {
     }
 
     private func readStatus() {
+        connectionGeneration += 1
         let wasActive = !idle
         status = manager?.connection.status ?? .disconnected
+        if status != .connecting { startingIDs = nil }
         pathRequest += 1
         pathRequestStarted = nil
         reports = [:]
@@ -346,10 +515,11 @@ final class TunnelController: ObservableObject {
     // Provider message time includes scheduling and IPC. Only the extension
     // measures RTT, and only its one-second echo timeout counts as loss.
     func ping6(_ id: String) async -> Ping6Result {
-        guard !Task.isCancelled, status == .connected, configuredIDs.contains(id),
+        guard !Task.isCancelled, status == .connected, activeIDs.contains(id),
               reports[id]?.available == true,
               let session = manager?.connection as? NETunnelProviderSession,
               let request = try? JSONEncoder().encode(Ping6Request(ping6: id)) else { return .unavailable }
+        let generation = connectionGeneration
         let (stream, response) = AsyncStream<Double>.makeStream()
         do {
             try session.sendProviderMessage(request) { data in
@@ -370,7 +540,7 @@ final class TunnelController: ObservableObject {
         var answers = stream.makeAsyncIterator()
         let value = await answers.next()
         guard !Task.isCancelled, status == .connected, manager?.connection === session,
-              configuredIDs.contains(id) else { return .unavailable }
+              generation == connectionGeneration, activeIDs.contains(id) else { return .unavailable }
         return Ping6Result(value)
     }
 
@@ -395,7 +565,7 @@ final class TunnelController: ObservableObject {
                         self.reports = [:]
                         return
                     }
-                    self.reports = reports.filter { self.configuredIDs.contains($0.key) }
+                    self.reports = reports
                     #if DEBUG && os(iOS)
                     if self.reports.values.contains(where: { $0.available }) && !self.requestedTest && CommandLine.arguments.contains("--test-locked-renewal") {
                         self.requestedTest = true
@@ -404,7 +574,8 @@ final class TunnelController: ObservableObject {
                     if !self.reports.isEmpty, CommandLine.arguments.contains("--usb-report") {
                         let url = URL.documentsDirectory.appendingPathComponent("tunnel-report.json")
                         // Keep the original USB format. Omit peer IDs and local transport details.
-                        let values = self.configuredIDs.compactMap { self.reports[$0]?.usbReport }
+                        let added = Set(self.reports.keys).subtracting(self.configuredIDs).sorted()
+                        let values = (self.configuredIDs + added).compactMap { self.reports[$0]?.usbReport }
                         let encoder = JSONEncoder()
                         let payload = values.count == 1 ? try? encoder.encode(values[0]) : try? encoder.encode(values)
                         try? payload?.write(to: url, options: [.atomic, .completeFileProtection])

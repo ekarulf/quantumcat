@@ -7,7 +7,8 @@ import NetworkExtension
 final class TunnelDNS {
     static let resolver = IPv6Address("fd7a:7163:6175::53")!
     private let local: IPv6Address
-    private let policy: OnDemand
+    private var hosts: [String: String]
+    var domains: [String] { hosts.values.sorted() }
     private var bindings: [String: (id: String, address: IPv6Address)] = [:]
     private var pending: [Data] = []
     #if DEBUG
@@ -19,22 +20,38 @@ final class TunnelDNS {
             throw QCatError("Invalid local tunnel address.")
         }
         self.local = source
-        self.policy = policy
+        self.hosts = policy.hosts
         for session in sessions {
-            guard let address = IPv6Address(session.address), address != Self.resolver,
-                  let name = policy.hosts[session.id],
-                  name == OnDemand.hostname(for: session.name) ||
-                  name == OnDemand.hostname(for: session.name, suffixFor: session.id) else {
+            guard let name = policy.hosts[session.id] else {
                 throw QCatError("A saved server name changed. Review the VPN selection in QuantumCat.")
             }
-            bindings[name] = (session.id, address)
+            try bind(id: session.id, name: session.name, address: session.address, hostname: name)
         }
+    }
+
+    // Preserve the resolver address, pending lookups and counters for other
+    // peers. A live request can only bind the name on its verified pin.
+    func bind(id: String, name: String, address: String, hostname: String) throws {
+        guard let ip = IPv6Address(address), ip != Self.resolver, ip != local,
+              hostname == OnDemand.hostname(for: name) || hostname == OnDemand.hostname(for: name, suffixFor: id),
+              hosts[id] == nil || hosts[id] == hostname,
+              !hosts.contains(where: { $0.key != id && $0.value == hostname }) else {
+            throw QCatError("Check the paired server’s hostname and address.")
+        }
+        hosts[id] = hostname
+        bindings[hostname] = (id, ip)
+    }
+
+    func remove(id: String) {
+        if let name = hosts.removeValue(forKey: id) { bindings.removeValue(forKey: name) }
     }
 
     func configure(_ settings: NEPacketTunnelNetworkSettings, ip: NEIPv6Settings) {
         let resolver = Self.resolver.debugDescription
         let dns = NEDNSSettings(servers: [resolver])
-        dns.matchDomains = policy.domains
+        // An empty matchDomains array would route all DNS through the VPN.
+        guard !hosts.isEmpty else { return }
+        dns.matchDomains = domains
         dns.matchDomainsNoSearch = true
         settings.dnsSettings = dns
         ip.includedRoutes = (ip.includedRoutes ?? []) + [

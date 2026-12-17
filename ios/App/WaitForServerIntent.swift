@@ -33,7 +33,7 @@ struct ShortcutServerQuery: EntityQuery {
 struct WaitForServerIntent: AppIntent {
     static let title: LocalizedStringResource = "Wait for QuantumCat Server"
     static let description = IntentDescription(
-        "Connect the saved VPN if needed and wait for this server before opening another app. Enable VPN On Demand in QuantumCat first."
+        "Connect this server without interrupting other servers, then wait until it’s reachable. Enable VPN On Demand in QuantumCat first."
     )
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 

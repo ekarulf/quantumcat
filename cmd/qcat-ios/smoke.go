@@ -129,6 +129,10 @@ func serveLocalSTUN(pc *net.UDPConn) {
 	}
 }
 
+// Swift calls the fixture serially. Keep exactly one TCP connection per
+// handle so a second call tests the original stream, never a fresh dial.
+var smokeStreams = make(map[C.uint64_t]net.Conn)
+
 //export qc_test_echo
 func qc_test_echo(handle C.uint64_t, local *C.char) *C.char {
 	if err := smokeEcho(handle, C.GoString(local)); err != nil {
@@ -141,6 +145,9 @@ func smokeEcho(handle C.uint64_t, local string) error {
 	s := lookup(handle)
 	if s == nil {
 		return errors.New("unknown tunnel handle")
+	}
+	if conn := smokeStreams[handle]; conn != nil {
+		return echoBlock(conn, 2)
 	}
 	// Model the phone's IP stack outside the tunnel. Its only path to the
 	// server is through the same qc_send/qc_receive functions used on iOS.
@@ -190,28 +197,34 @@ func smokeEcho(handle C.uint64_t, local string) error {
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
-	deadline, _ := ctx.Deadline()
-	if err := conn.SetDeadline(deadline); err != nil {
+	smokeStreams[handle] = conn
+	smokeCleanup = append(smokeCleanup, func() {
+		delete(smokeStreams, handle)
+		conn.Close()
+	})
+	if err := echoBlock(conn, 0); err != nil {
 		return err
 	}
-	for i := range 2 {
-		if i == 1 {
-			if err := s.RenewForBridgeTest(ctx); err != nil {
-				return fmt.Errorf("renew: %w", err)
-			}
-		}
-		msg := bytes.Repeat([]byte{0, 1, 2, byte(i)}, 4096)
-		if _, err := conn.Write(msg); err != nil {
-			return err
-		}
-		got := make([]byte, len(msg))
-		if _, err := io.ReadFull(conn, got); err != nil {
-			return err
-		}
-		if !bytes.Equal(got, msg) {
-			return errors.New("corrupted TCP echo")
-		}
+	if err := s.RenewForBridgeTest(ctx); err != nil {
+		return fmt.Errorf("renew: %w", err)
+	}
+	return echoBlock(conn, 1)
+}
+
+func echoBlock(conn net.Conn, marker byte) error {
+	if err := conn.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+		return err
+	}
+	msg := bytes.Repeat([]byte{0, 1, 2, marker}, 4096)
+	if _, err := conn.Write(msg); err != nil {
+		return err
+	}
+	got := make([]byte, len(msg))
+	if _, err := io.ReadFull(conn, got); err != nil {
+		return err
+	}
+	if !bytes.Equal(got, msg) {
+		return errors.New("corrupted TCP echo")
 	}
 	return nil
 }

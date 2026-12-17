@@ -3,8 +3,8 @@ import Network
 import NetworkExtension
 
 enum ServerReadiness {
-    // Only the saved selection is eligible. Validate all its pins because
-    // starting the profile brings up the entire selected set.
+    // Only saved On Demand peers are eligible for Shortcuts. Validate all
+    // pins against the saved DNS rules before choosing an individual host.
     static func selected(in profile: NETunnelProviderManager, pins: [Peer], identity: String) throws -> [Peer] {
         guard let config = profile.protocolConfiguration as? NETunnelProviderProtocol,
               let selection = TunnelSelection(configuration: config.providerConfiguration),
@@ -15,6 +15,19 @@ enum ServerReadiness {
             throw QCatError("Check the selected servers and enable VPN On Demand in QuantumCat.")
         }
         return selected
+    }
+
+    // Pin both values. A shortcut must never silently switch to a renamed
+    // server or another pairing with the same display name.
+    static func request(for peer: Peer, in profile: NETunnelProviderManager, identity: String) throws -> PeerChange {
+        guard let config = profile.protocolConfiguration as? NETunnelProviderProtocol,
+              let selection = TunnelSelection(configuration: config.providerConfiguration),
+              selection.identity == identity,
+              let policy = try OnDemand.saved(configuration: config.providerConfiguration, selection: selection),
+              policy.hosts[peer.peerID] == peer.hostname, policy.matches(profile) else {
+            throw QCatError("Review the saved On Demand servers in QuantumCat.")
+        }
+        return .connect(identity: identity, hosts: [peer.peerID: peer.hostname])
     }
 
     // Use the built-in SOCKS listener. No user credentials, service traffic

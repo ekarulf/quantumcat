@@ -98,25 +98,33 @@ final class PacketSession: @unchecked Sendable {
     var usingEnclave: Bool { keys.mode == .enclave }
     let handle: UInt64
     let peerID: String
+    let identityID: String
     let name: String
     let local: String
     let remote: String
+    fileprivate let destinationKey: Data
 
     init(peerID: String, identityID: String) throws {
         guard let keys = try DeviceIdentity.load(in: Pairing.directory()) else {
             throw QCatError("Create the device identity in QuantumCat first.")
         }
         self.peerID = peerID
+        self.identityID = identityID
         let path = try Pairing.serverURL(for: peerID).path
         let token = UInt(bitPattern: Unmanaged.passUnretained(keys).toOpaque())
         let opened: OpenResult = try keys.publicKey.withUnsafeBytes { bytes in
             try decodeQCat(qc_open(path, peerID, identityID, bytes.bindMemory(to: UInt8.self).baseAddress,
                                     Int32(bytes.count), token, keyOperation))
         }
+        guard let address = IPv6Address(opened.remote) else {
+            withExtendedLifetime(keys) { qc_close(opened.handle) }
+            throw QCatError("Invalid server tunnel address.")
+        }
         self.keys = keys
         handle = opened.handle
         local = opened.local
         remote = opened.remote
+        destinationKey = address.rawValue
         name = opened.name
     }
 
@@ -141,18 +149,19 @@ final class PacketSession: @unchecked Sendable {
     deinit { close() }
 }
 
-// iOS chooses a source address for the virtual interface, independent of the
+// The OS chooses a source address for the virtual interface, independent of the
 // selected peer. Use one such address and keep each peer's wire address and
 // keys private to its session. The Go device checks both addresses again.
 final class PacketGroup: @unchecked Sendable {
     // Only the provider's serial control queue reads or updates the group.
     // Background workers hold individual immutable session references.
     private(set) var sessions: [PacketSession]
+    private(set) var unavailable: Set<String>
+    // Keep this address even if the session that supplied it is removed.
     let local: String
-    let unavailable: Set<String>
     let usingEnclave: Bool
-    private let identityID: String
-    private let destinations: [Data: Int]
+    let identityID: String
+    private var destinations: [Data: PacketSession]
 
     init(peerIDs: [String], identityID: String) throws {
         guard !peerIDs.isEmpty, Set(peerIDs).count == peerIDs.count else {
@@ -176,14 +185,13 @@ final class PacketGroup: @unchecked Sendable {
         }
         let local = first.local
         self.usingEnclave = first.usingEnclave
-        var destinations: [Data: Int] = [:]
+        var destinations: [Data: PacketSession] = [:]
         let locals = Set(sessions.map(\.local))
-        for (index, session) in sessions.enumerated() {
-            guard let address = IPv6Address(session.remote), !locals.contains(session.remote),
-                  destinations[address.rawValue] == nil else {
+        for session in sessions {
+            guard !locals.contains(session.remote), destinations[session.destinationKey] == nil else {
                 throw QCatError("Two tunnel addresses conflict. Check the paired servers.")
             }
-            destinations[address.rawValue] = index
+            destinations[session.destinationKey] = session
             try session.setSystemAddress(local)
         }
         self.unavailable = unavailable
@@ -193,24 +201,59 @@ final class PacketGroup: @unchecked Sendable {
         self.destinations = destinations
     }
 
-    // Only replace a cancelled bootstrap. The system address and destination
-    // table stay fixed so an already connected peer keeps its live streams.
-    func reopen(_ old: PacketSession) throws -> PacketSession {
-        guard let index = sessions.firstIndex(where: { $0 === old }) else {
+    // A callback for a previous connection must never affect a new session
+    // for the same peer, even when the tunnel address has not changed.
+    func contains(_ session: PacketSession) -> Bool {
+        destinations[session.destinationKey] === session
+    }
+
+    // Open the pin and Keychain on a worker. Validate the result against the
+    // current group on control before adding it to the live routing table.
+    func add(_ session: PacketSession) throws {
+        guard session.identityID == identityID, session.peerID != identityID else {
+            throw QCatError("The server or device identity does not match this tunnel.")
+        }
+        guard !sessions.contains(where: { $0.peerID == session.peerID }) else {
+            throw QCatError("This server already has a session.")
+        }
+        guard session.remote != local, destinations[session.destinationKey] == nil,
+              !sessions.contains(where: { $0.local == session.remote || $0.remote == session.local }) else {
+            throw QCatError("Two tunnel addresses conflict. Check the paired servers.")
+        }
+        try session.setSystemAddress(local)
+        sessions.append(session)
+        destinations[session.destinationKey] = session
+        unavailable.remove(session.peerID)
+    }
+
+    // Stop routing immediately. The caller closes the detached session on a
+    // worker so waiting for crypto callbacks cannot block other peers.
+    func remove(peerID: String) -> PacketSession? {
+        unavailable.remove(peerID)
+        guard let index = sessions.firstIndex(where: { $0.peerID == peerID }) else { return nil }
+        let session = sessions.remove(at: index)
+        destinations.removeValue(forKey: session.destinationKey)
+        return session
+    }
+
+    // Only replace a cancelled bootstrap. Keep the system address and all
+    // other live sessions intact.
+    func replace(_ old: PacketSession, with fresh: PacketSession) throws {
+        guard let index = sessions.firstIndex(where: { $0 === old }),
+              fresh !== old, fresh.identityID == identityID, fresh.peerID == old.peerID else {
             throw QCatError("The starting session changed.")
         }
-        let fresh = try PacketSession(peerID: old.peerID, identityID: identityID)
         guard fresh.name == old.name, fresh.remote == old.remote, !sessions.contains(where: { $0.remote == fresh.local }) else {
             throw QCatError("The server address changed during connection.")
         }
         try fresh.setSystemAddress(local)
         sessions[index] = fresh
-        return fresh
+        destinations[fresh.destinationKey] = fresh
     }
 
     func destination(for packet: Data) -> PacketSession? {
         guard (40...1280).contains(packet.count), packet.first! >> 4 == 6 else { return nil }
-        return destinations[packet.dropFirst(24).prefix(16)].map { sessions[$0] }
+        return destinations[packet.dropFirst(24).prefix(16)]
     }
 
     func close() {

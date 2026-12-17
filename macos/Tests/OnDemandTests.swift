@@ -17,6 +17,7 @@ struct OnDemandTests {
         let local = "qpeer:" + String(repeating: "C", count: 52)
         let servers = [office, mini]
         let policy = try OnDemand(servers: servers)
+        try checkPeerChanges(local: local, mini: mini, office: office)
         precondition(policy.domains == ["mini.qcat.internal", "my-office.qcat.internal"])
         let longName = String(repeating: "A", count: 62) + "-0"
         precondition(OnDemand.hostname(for: longName) == String(repeating: "a", count: 62) + ".qcat.internal")
@@ -47,6 +48,18 @@ struct OnDemandTests {
         precondition((try? ServerReadiness.selected(in: manager, pins: [mini], identity: local)) == nil)
         let renamed = Peer(name: "new", peerID: mini.peerID, address: mini.address, descriptor: Data())
         precondition((try? ServerReadiness.selected(in: manager, pins: [office, renamed], identity: local)) == nil)
+        let manual = try ServerReadiness.request(for: mini, in: manager, identity: local)
+        let manualPolicy = try manual.validatedPolicy(for: local)
+        precondition(manualPolicy.hosts == [mini.peerID: mini.hostname])
+        precondition(policy.matches(manager))
+        manager.isEnabled = false
+        precondition(!policy.matches(manager) && policy.matchesRules(manager))
+        precondition(!manualPolicy.matchesRules(manager))
+        precondition((try? ServerReadiness.request(for: mini, in: manager, identity: local)) == nil)
+        manager.isEnabled = true
+        precondition(policy.matches(manager))
+        precondition((try? ServerReadiness.request(for: renamed, in: manager, identity: local)) == nil)
+        precondition((try? ServerReadiness.request(for: office, in: manager, identity: mini.peerID)) == nil)
         let archived = try NSKeyedArchiver.archivedData(withRootObject: rule, requiringSecureCoding: true)
         let restored = try NSKeyedUnarchiver.unarchivedObject(ofClass: NEOnDemandRuleEvaluateConnection.self,
                                                               from: archived)!
@@ -138,6 +151,7 @@ struct OnDemandTests {
             packet.replaceSubrange(24..<40, with: TunnelDNS.resolver.rawValue)
             return Data(PeerDNSTests.seal(packet))
         }
+        try checkLiveDNS(source: source, mini: mini, office: office, query: { query($0) })
         let late: Set = [mini.peerID]
         let first: Set = [office.peerID]
         let both = first.union(late)

@@ -55,12 +55,30 @@ Apple limits distribution of this packaging to the Mac App Store. See
    and the first label is limited to 63 characters. If two names collide,
    give one public descriptor a distinct `Name` before importing it.
 
+## Connect individual servers
+
+Select a server in the sidebar, choose **Connect** and confirm its hostname.
+The first connection starts the QuantumCat VPN and may interrupt another VPN.
+Connecting a second server adds it to the running tunnel. **Disconnect** on a
+server page closes only that server’s session. The VPN stops when you disconnect
+the last active server.
+
+Under **This Mac**, **Connect All** adds the remaining paired servers and
+**Disconnect All** stops the VPN. The sidebar shows each server’s current
+status. The macOS VPN settings show the saved profile, which can differ from
+the live connections. Adding or disconnecting a server in a running tunnel
+keeps the same local IPv6 address and leaves the other sessions open.
+
 ## Use VPN On Demand
 
-Check the servers to include, then turn on **VPN On Demand** and approve the
-macOS VPN configuration prompt. Enabling another VPN can interrupt an
-existing VPN. Saving the rules does not manually start a connection. You
-can also use **Connect** whenever you want to start the tunnel yourself.
+While disconnected, open **This Mac**, turn on **VPN On Demand** and review
+the list of hostnames before approving it. Enabling it saves all currently
+paired servers for automatic connections. Existing automatic rules keep their
+saved list until you change them. Manual connections affect only the servers
+you choose and leave those rules intact.
+If another VPN disables the QuantumCat profile, the app shows **On Demand
+paused**. Connecting manually resumes the saved rules while starting only
+the servers you chose.
 
 - Use the copied hostname with an app that
   [connects by name](https://developer.apple.com/documentation/technotes/tn3151-choosing-the-right-networking-api).
@@ -80,9 +98,10 @@ can also use **Connect** whenever you want to start the tunnel yourself.
   route or DNS search suffix. DNS answers contain an IPv6 address with zero
   TTL. Published TCP and UDP ports and the SOCKS5 proxy on TCP port 1 work
   as in the [iOS app](../ios/README.md).
-- Turn off **VPN On Demand** before **Disconnect** to prevent a background
-  connection from restarting it. To change the selection, do both first. To revoke
-  the Mac, remove its alias on the server with `qcat peer remove mac`.
+- Turn off **VPN On Demand** before **Disconnect All** to prevent a background
+  connection from restarting the VPN. To update the saved list after pairing
+  another server, turn it off, disconnect all servers and enable it again.
+  To revoke the Mac, remove its alias on the server with `qcat peer remove mac`.
 
 ## Inspect a tunnel
 

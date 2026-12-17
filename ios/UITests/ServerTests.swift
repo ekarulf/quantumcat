@@ -13,9 +13,11 @@ final class ServerTests: XCTestCase {
             throw XCTSkip("Set QCAT_TEST_PEER_1 and QCAT_TEST_PEER_2 to two public server descriptors.")
         }
         continueAfterFailure = false
-        struct Descriptor: Decodable { let PeerID: String }
-        let firstID = try JSONDecoder().decode(Descriptor.self, from: Data(first.utf8)).PeerID
-        let secondID = try JSONDecoder().decode(Descriptor.self, from: Data(second.utf8)).PeerID
+        struct Descriptor: Decodable { let Name, PeerID: String }
+        let a = try JSONDecoder().decode(Descriptor.self, from: Data(first.utf8))
+        let b = try JSONDecoder().decode(Descriptor.self, from: Data(second.utf8))
+        let firstID = a.PeerID
+        let secondID = b.PeerID
         XCTAssertNotEqual(firstID, secondID)
 
         let app = XCUIApplication()
@@ -23,11 +25,21 @@ final class ServerTests: XCTestCase {
         app.launch()
         let create = app.buttons["identity.create"]
         guard create.waitForExistence(timeout: 8) else {
-            if app.buttons["identity.peerID"].exists || app.buttons["tunnel.connect"].exists {
+            if app.buttons["identity.peerID"].exists || app.buttons["tunnel.connectAll"].exists {
                 throw XCTSkip("Use a fresh simulator for server pairing.")
             }
             XCTFail("Expected the identity setup screen.")
             return
+        }
+
+        // Details share the list with the server rows. A smaller phone can
+        // require several scrolls to get back from expanded pairing details.
+        func reveal(_ element: XCUIElement, towardTop: Bool = false) {
+            for _ in 0..<6 {
+                if element.waitForExistence(timeout: 0.5), element.isHittable { return }
+                if towardTop { app.swipeDown(velocity: .slow) } else { app.swipeUp(velocity: .slow) }
+            }
+            XCTAssertTrue(element.isHittable, "Could not reveal \(element)")
         }
 
         // SwiftUI may expose both a switch row and its nested switch.
@@ -56,16 +68,31 @@ final class ServerTests: XCTestCase {
             let selected = app.buttons["server.select.\(id)"]
             XCTAssertTrue(selected.waitForExistence(timeout: 8))
             XCTAssertTrue(selected.isSelected)
-            XCTAssertTrue(app.buttons["server.include.\(id)"].isSelected)
-            XCTAssertTrue(app.buttons["tunnel.connect"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["tunnel.connectAll"].waitForExistence(timeout: 5))
         }
 
-        func reveal(_ element: XCUIElement, towardTop: Bool = false) {
-            for _ in 0..<3 {
-                if element.waitForExistence(timeout: 1), element.isHittable { return }
-                if towardTop { app.swipeDown() } else { app.swipeUp() }
-            }
-            XCTAssertTrue(element.isHittable, "Could not reveal \(element)")
+        func cancelPrompt(_ title: String, expecting hosts: Set<String>) {
+            let alert = app.alerts[title]
+            XCTAssertTrue(alert.waitForExistence(timeout: 5))
+            // Compare whole hostnames. Names can collide or one name can be
+            // the suffix of another, and alerts wrap differently on iPad.
+            let text = alert.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: "\n")
+            XCTAssertFalse(text.contains("this Mac") || text.contains("macOS"))
+            let shown = text.matches(of: #/[a-z0-9-]+\.qcat\.internal/#).map { String($0.output) }
+            XCTAssertEqual(Set(shown), hosts)
+            alert.buttons["Cancel"].tap()
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 3))
+        }
+
+        func checkOnDemand(_ hosts: Set<String>) {
+            reveal(app.switches["tunnel.onDemand"].firstMatch, towardTop: true)
+            let toggle = switchControl("tunnel.onDemand")
+            XCTAssertEqual(toggle.value as? String, "0")
+            toggle.tap()
+            cancelPrompt("Enable VPN On Demand?", expecting: hosts)
+            let off = NSPredicate(format: "value == '0'")
+            let restored = XCTNSPredicateExpectation(predicate: off, object: toggle)
+            XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 3), .completed)
         }
 
         func hostname() throws -> String {
@@ -92,73 +119,63 @@ final class ServerTests: XCTestCase {
             return host
         }
 
-        func select(_ id: String, expectedAddress: String) throws {
-            let button = app.buttons["server.select.\(id)"]
+        func select(_ peer: Descriptor, host: String, address: String) throws {
+            let button = app.buttons["server.select.\(peer.PeerID)"]
             reveal(button, towardTop: true)
             button.tap()
             XCTAssertTrue(button.wait(for: \.isSelected, toEqual: true, timeout: 4))
-            XCTAssertEqual(try checkAddressAndProxy(), expectedAddress)
+            let connect = app.buttons["server.connect.\(peer.PeerID)"]
+            reveal(connect)
+            XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'server.connect.'")).count, 1)
+            XCTAssertTrue(connect.isEnabled)
+            connect.tap()
+            cancelPrompt("Connect to \(peer.Name)?", expecting: [host])
+            XCTAssertEqual(try hostname(), host)
+            XCTAssertEqual(try checkAddressAndProxy(), address)
         }
 
         pair(first, id: firstID)
         let firstHost = try hostname()
-        reveal(app.switches["tunnel.onDemand"].firstMatch, towardTop: true)
-        let onDemand = switchControl("tunnel.onDemand")
-        XCTAssertEqual(onDemand.value as? String, "0")
-        onDemand.tap()
-        let consent = app.alerts["Enable VPN On Demand?"]
-        XCTAssertTrue(consent.waitForExistence(timeout: 5))
-        XCTAssertTrue(consent.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", firstHost)).firstMatch.exists)
-        consent.buttons["Cancel"].tap()
-        XCTAssertTrue(consent.waitForNonExistence(timeout: 3))
-        let off = NSPredicate(format: "value == '0'")
-        let restored = XCTNSPredicateExpectation(predicate: off, object: onDemand)
-        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 3), .completed)
+        checkOnDemand([firstHost])
         let firstAddress = try checkAddressAndProxy()
         let address = app.buttons["server.address"]
+        reveal(address, towardTop: true)
         address.tap()
         XCTAssertTrue(address.wait(for: \.label, toEqual: "Copied", timeout: 3))
         pair(second, id: secondID)
-        XCTAssertTrue(app.buttons["server.include.\(firstID)"].isSelected)
         XCTAssertFalse(app.buttons["server.select.\(firstID)"].isSelected)
         let secondHost = try hostname()
         XCTAssertNotEqual(secondHost, firstHost)
         let secondAddress = try checkAddressAndProxy()
         XCTAssertNotEqual(firstAddress, secondAddress)
-        try select(firstID, expectedAddress: firstAddress)
-        try select(secondID, expectedAddress: secondAddress)
+        try select(a, host: firstHost, address: firstAddress)
+        try select(b, host: secondHost, address: secondAddress)
         let pairing = app.buttons["Pairing details"]
         reveal(pairing)
         pairing.tap()
         let serverID = app.buttons["server.peerID"]
         reveal(serverID)
         XCTAssertEqual(serverID.value as? String, secondID)
-        let firstCheck = app.buttons["server.include.\(firstID)"]
-        let secondCheck = app.buttons["server.include.\(secondID)"]
-        reveal(firstCheck, towardTop: true)
-        XCTAssertTrue(firstCheck.isSelected)
-        XCTAssertTrue(secondCheck.isSelected)
-        firstCheck.tap()
-        XCTAssertFalse(firstCheck.isSelected)
-        XCTAssertTrue(secondCheck.isSelected)
-        secondCheck.tap()
-        XCTAssertFalse(app.buttons["tunnel.connect"].isEnabled)
-        XCTAssertFalse(onDemand.isEnabled)
-        firstCheck.tap()
-        XCTAssertTrue(onDemand.isEnabled)
-        XCTAssertTrue(app.buttons["tunnel.connect"].isEnabled)
+
+        let connectAll = app.buttons["tunnel.connectAll"]
+        reveal(connectAll, towardTop: true)
+        XCTAssertTrue(connectAll.isEnabled)
+        connectAll.tap()
+        cancelPrompt("Connect to 2 servers?", expecting: [firstHost, secondHost])
+        let disconnectAll = app.buttons["tunnel.disconnectAll"]
+        XCTAssertTrue(disconnectAll.exists)
+        XCTAssertFalse(disconnectAll.isEnabled)
+        checkOnDemand([firstHost, secondHost])
+
         app.terminate()
         app.launchEnvironment["QCAT_SIMULATOR_PEER"] = nil
         app.launch()
-        XCTAssertTrue(firstCheck.waitForExistence(timeout: 10))
-        XCTAssertTrue(firstCheck.isSelected)
-        XCTAssertFalse(secondCheck.isSelected)
+        XCTAssertTrue(connectAll.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["server.select.\(firstID)"].isSelected)
         XCTAssertTrue(app.buttons["server.select.\(secondID)"].isSelected)
+        reveal(app.buttons["server.connect.\(secondID)"])
         XCTAssertEqual(try hostname(), secondHost)
         XCTAssertEqual(try checkAddressAndProxy(), secondAddress)
-        reveal(secondCheck, towardTop: true)
-        secondCheck.tap()
-        XCTAssertTrue(app.buttons["tunnel.connect"].label.contains("2"))
         #else
         throw XCTSkip("Server pairing tests require a Debug iOS simulator build.")
         #endif

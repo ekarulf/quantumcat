@@ -9,7 +9,7 @@ final class IdentityTests: XCTestCase {
         let create = app.buttons["identity.create"]
         let peer = app.buttons["identity.peerID"]
         guard create.waitForExistence(timeout: 8) else {
-            if peer.exists || app.buttons["tunnel.connect"].exists {
+            if peer.exists || app.buttons["tunnel.connectAll"].exists {
                 throw XCTSkip("This simulator already has a QuantumCat identity. Use a fresh simulator.")
             }
             XCTFail("Expected the identity setup screen.")

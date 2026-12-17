@@ -27,7 +27,8 @@ extension OnDemandTests {
         precondition(restored.lastRenewal == Date(timeIntervalSinceReferenceDate: 123))
 
         // The debug USB report should contain exactly the original health fields.
-        let exported = try JSONSerialization.jsonObject(with: encoder.encode(restored.usbReport)) as! NSDictionary
+        report.participating = true
+        let exported = try JSONSerialization.jsonObject(with: encoder.encode(report.usbReport)) as! NSDictionary
         let original = try JSONSerialization.jsonObject(with: legacy) as! NSDictionary
         precondition(exported == original)
         print("Verified status compatibility, idle paths, counters and USB report privacy.")

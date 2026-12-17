@@ -33,10 +33,15 @@ struct ConnectionReport: Codable {
     let usingEnclave: Bool
     // Local app-to-provider messages only. Older providers omit this field.
     var transport: TransportStatus?
+    // A session with a temporarily unavailable path still owns its route.
+    // Older extensions report only a path.
+    var participating: Bool?
+    var isMember: Bool { participating ?? (path != "Unavailable") }
     #if DEBUG
     var usbReport: Self {
         var report = self
         report.transport = nil
+        report.participating = nil
         return report
     }
 
@@ -62,6 +67,12 @@ struct ConnectionReport: Codable {
         default: false
         }
     }
+}
+
+extension Dictionary where Key == String, Value == ConnectionReport {
+    // A failed peer can still have a report. It can be retried and must
+    // not keep the last working server from stopping the tunnel.
+    var memberIDs: Set<String> { Set(compactMap { $0.value.isMember ? $0.key : nil }) }
 }
 
 // The old profile used a single peerID. Profiles carry references only.

@@ -85,14 +85,20 @@ for development installs, select the device in Xcode and run the scheme.
 
 ## VPN On Demand
 
-On Demand starts off. With the VPN disconnected, check the servers to use
-and turn on **VPN On Demand**. Review the names and tap **Enable**. If iOS
+On Demand starts off. With the VPN disconnected, turn on **VPN On Demand**.
+Review the names of all currently paired servers and tap **Enable**. If iOS
 asks to add the VPN configuration, approve it to continue. This can affect
 another VPN. Saving the rules does not initiate a manual connection.
 
 Select a server such as `mini` and copy **Server hostname**. A compatible
-app connecting to `mini.qcat.internal` can start the tunnel for **all checked
-servers**. Changing networks alone does not start the tunnel.
+app connecting to `mini.qcat.internal` can start the tunnel for **all servers
+saved for On Demand**. An existing profile keeps its saved list. Pairing a
+new server or connecting one manually leaves the automatic rules unchanged.
+To refresh the list, turn off On Demand, disconnect all servers and enable
+it again. Changing networks alone does not start the tunnel.
+If another VPN disables the QuantumCat profile, the app shows **On Demand
+paused**. Connecting manually resumes the saved rules while starting only
+the servers you chose.
 
 The app must [connect by name](https://developer.apple.com/documentation/technotes/tn3151-choosing-the-right-networking-api).
 For example, `NWConnection` can pass the hostname to iOS. An SSH client that
@@ -112,10 +118,9 @@ need to change your pairing or device identity.
 - Names are lowercase, with hyphens and underscores normalized. If two saved
   names would match, the app adds an identity suffix to distinguish them.
   Copy the displayed name. The suffix stays with that pairing when you
-  uncheck or remove the other server.
-- **Disconnect** stops the current tunnel. A background connection can start
-  it again. To prevent this, turn off **VPN On Demand** before disconnecting.
-  Do both before changing the selection or removing a pairing.
+  disconnect or remove the other server.
+- **Disconnect All** stops the current tunnel. A background connection can
+  start it again. To prevent this, turn off **VPN On Demand** first.
 - Existing pairings remain valid. A profile saved by an older build can
   still connect by IPv6 from Settings. Connect once from QuantumCat or enable
   On Demand to save hostnames. Manual connections can use these names too.
@@ -126,7 +131,7 @@ Sometimes the VPN starts but the original connection keeps waiting. To
 open a fresh connection as soon as a particular server is reachable,
 enable **VPN On Demand** in QuantumCat and create a two-action shortcut.
 
-1. Add **Wait for QuantumCat Server** and choose the checked server's hostname.
+1. Add **Wait for QuantumCat Server** and choose a saved On Demand hostname.
 2. In Prompt 3, use [**Connect to Server**](https://help.panic.com/prompt/prompt-shortcuts/)
    and choose the saved server with that hostname. Leave Prompt's separate
    [VPN On Demand option](https://help.panic.com/prompt/prompt-vpn-on-demand/)
@@ -134,9 +139,9 @@ enable **VPN On Demand** in QuantumCat and create a two-action shortcut.
    [WebSSH link](https://webssh.net/documentation/guides/ssh-apple-shortcuts-iphone/)
    such as `webssh://user@mini.qcat.internal:22` instead.
 
-The first action requires device authentication. It starts the saved VPN
-for all selected servers if needed and waits up to 24 seconds for the
-requested server. An offline second server doesn't block it. After the
+The first action requires device authentication. It connects just the requested
+server, adding it to a running VPN if needed, and waits up to 24 seconds.
+It leaves other active servers connected. After the
 tunnel reports the route ready, the action connects to the hostname on
 QuantumCat's SOCKS5 port (TCP 1) and checks the paired IPv6 address. It
 sends no proxy request and leaves the VPN connected. If the check fails,
@@ -148,19 +153,20 @@ SSH host verification in the client.
 1. Open **Add server**. Share the same public phone identity with the new
    server and authorize it there. Import or paste that server's descriptor
    and verify its full ID separately. Existing pairings remain available.
-2. With On Demand off and the VPN disconnected, check the servers to use
-   together and tap **Connect**. Starting the VPN from Settings uses the
-   selection last saved to the VPN profile. Pairing a new server while On
-   Demand is enabled leaves the active selection unchanged.
-3. Tap a name to see its details. This leaves the checkmarks unchanged.
-   Tap the address to copy it or expand **SOCKS5 proxy** or **Pairing details**.
+2. Tap a name and choose **Connect** in that server's details. Confirm its
+   hostname. To add a second server, tap its name and repeat. **Connect All**
+   connects the remaining servers. Starting the VPN from Settings uses the
+   list last saved in the VPN profile.
+3. Tap a name to see its details without changing the connection. Tap the
+   address to copy it or expand **SOCKS5 proxy** or **Pairing details**.
    Two SSH servers can both use port 22 because their addresses differ.
    Short IDs distinguish matching names. Verify the full ID when pairing.
 
-**Disconnect** stops the whole VPN. A missing pairing or failed handshake
-leaves that server unavailable while other verified servers can connect. If
-no selected pairing works, the tunnel does not start. Reconnect to retry
-failed servers. A normal disconnect in Settings does not trigger an alert.
+**Disconnect** closes just the displayed server's session. The other servers
+keep their routes and open connections. Disconnecting the last server or
+tapping **Disconnect All** stops the VPN. If one server is unavailable, tap
+**Connect** on that server to retry. If no requested pairing works, the VPN
+does not start. A normal disconnect in Settings does not trigger an alert.
 
 If a saved pairing is damaged, disconnect and confirm **Remove invalid
 server file**. Once the remaining pairings load, QuantumCat updates its
@@ -283,12 +289,14 @@ the user's qcat identity, Keychain and VPN preferences alone.
 On a fresh Debug simulator run `IdentityTests` for enrollment. Separately,
 run `ServerTests` on another fresh installation with two distinct public
 descriptor JSON strings in the test environment variables `QCAT_TEST_PEER_1`
-and `QCAT_TEST_PEER_2`. This UI test checks verification, saved selections
-and each server’s hostname, IPv6 address and SOCKS5 host. It cancels the
-On Demand confirmation and never starts a VPN.
+and `QCAT_TEST_PEER_2`. This UI test checks verification, focus after relaunch
+and each server’s hostname, IPv6 address and SOCKS5 host. It verifies the
+names in individual, Connect All and On Demand prompts and cancels each one.
 
-On a signed phone verify simultaneous connections to two real peers,
-same-port traffic and one unreachable server. Each active peer uses a separate
+On a signed phone, keep an SSH connection to one server open while connecting,
+disconnecting and reconnecting the other. Send data on that same stream after
+each change. Reverse the roles, including disconnecting the server that started
+the VPN. Check same-port traffic and one unreachable server. Each active peer uses a separate
 Go transport, so measure extension memory as the peer count increases.
 Verify shared Keychain access from both processes, SSH
 from another app, an allowed and denied SOCKS target, normal internet access,

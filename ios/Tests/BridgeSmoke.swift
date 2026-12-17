@@ -65,6 +65,24 @@ struct BridgeSmoke {
         return transport.publicKey
     }
 
+    static func destination(_ session: PacketSession, in group: PacketGroup) -> PacketSession? {
+        var packet = Data(repeating: 0, count: 40)
+        packet[0] = 0x60
+        packet.replaceSubrange(24..<40, with: IPv6Address(session.remote)!.rawValue)
+        return group.destination(for: packet)
+    }
+
+    // Repeated calls for the same handle reuse the original TCP connection.
+    static func echo(_ session: PacketSession, in group: PacketGroup) throws {
+        guard group.contains(session), destination(session, in: group) === session else {
+            throw QCatError("A live TCP stream lost its route to the original session.")
+        }
+        if let failure = qc_test_echo(session.handle, group.local) {
+            defer { qc_free(failure) }
+            throw QCatError(String(cString: failure))
+        }
+    }
+
     static func checkPacketDelivery() throws {
         var delivery = PacketDelivery()
         guard let first = delivery.record(written: false), first > 0,
@@ -137,19 +155,20 @@ struct BridgeSmoke {
         // Simulate a handoff while the second bootstrap is still pending.
         let old = group.sessions[1]
         old.close()
-        let second = try group.reopen(old)
-        guard second !== old, group.sessions[0] === session, group.local == session.local,
-              (try? group.reopen(old)) == nil else {
+        let second = try PacketSession(peerID: old.peerID, identityID: client.peerID)
+        guard (try? group.replace(old, with: session)) == nil, group.contains(old) else {
+            throw QCatError("A handoff accepted a replacement for the wrong peer.")
+        }
+        try group.replace(old, with: second)
+        guard !group.contains(old), group.contains(second), destination(old, in: group) === second,
+              group.sessions[0] === session, group.local == session.local,
+              (try? group.replace(old, with: second)) == nil else {
             throw QCatError("Reopening one bootstrap invalidated an unrelated session.")
         }
         var packet = Data(repeating: 0, count: 40)
         packet[0] = 0x60
         guard group.destination(for: packet) == nil, group.destination(for: packet.prefix(19)) == nil else {
             throw QCatError("Routed a malformed or unknown destination.")
-        }
-        for peer in group.sessions {
-            packet.replaceSubrange(24..<40, with: IPv6Address(peer.remote)!.rawValue)
-            guard group.destination(for: packet) === peer else { throw QCatError("Wrong destination.") }
         }
         guard session.remote == server.address, session.remote != session.local else {
             throw QCatError("The tunnel addresses do not match the pairing.")
@@ -169,10 +188,7 @@ struct BridgeSmoke {
         }
         print("Verified ping6 latency through each authenticated tunnel.")
         print("Authenticated using CryptoKit ML-DSA-87 and ML-KEM-1024 over a local DERP relay.")
-        if let failure = qc_test_echo(session.handle, group.local) {
-            defer { qc_free(failure) }
-            throw QCatError(String(cString: failure))
-        }
+        try echo(session, in: group)
         print("Verified 16 KiB TCP echoes before and after renewal on one connection.")
         let firstKey = try checkStatus(session)
 
@@ -189,10 +205,7 @@ struct BridgeSmoke {
                       qc_ping6(session.handle) == -2, qc_ping6(second.handle) >= 0 else {
                     throw QCatError("A revoked session still reported transport details.")
                 }
-                if let failure = qc_test_echo(second.handle, group.local) {
-                    defer { qc_free(failure) }
-                    throw QCatError(String(cString: failure))
-                }
+                try echo(second, in: group)
                 guard try checkStatus(second) != firstKey else {
                     throw QCatError("Two independent servers shared the same status.")
                 }
@@ -232,9 +245,57 @@ struct BridgeSmoke {
         guard group.unavailable == [b.peerID], group.sessions.map(\.peerID) == [a.peerID] else {
             throw QCatError("A stale VPN profile did not keep exactly the healthy peer.")
         }
-        try group.sessions[0].start()
+        let first = group.sessions[0]
+        try first.start()
+        try echo(first, in: group)
+        guard (try? add(b.peerID, to: group)) == nil, group.unavailable == [b.peerID] else {
+            throw QCatError("A failed retry silently changed the saved selection.")
+        }
         try Pairing.saveServer(b)
         print("Connected the healthy peer after discarding the other saved pin.")
+        try checkLiveMembership(group, keeping: first, recovering: b)
+    }
+
+    static func add(_ peerID: String, to group: PacketGroup) throws -> PacketSession {
+        let session = try PacketSession(peerID: peerID, identityID: group.identityID)
+        try group.add(session)
+        return session
+    }
+
+    static func checkLiveMembership(_ group: PacketGroup, keeping first: PacketSession, recovering peer: Peer) throws {
+        let local = group.local
+        try echo(first, in: group)
+        let added = try add(peer.peerID, to: group)
+        guard group.unavailable.isEmpty, (try? add(peer.peerID, to: group)) == nil,
+              group.sessions.count == 2, group.local == local else {
+            throw QCatError("Live add duplicated a session or changed the system address.")
+        }
+        try echo(first, in: group) // The new peer is still pending.
+        try added.start()
+        try echo(first, in: group)
+        try echo(added, in: group)
+
+        // Simulate a handoff result delivered after disconnect and reconnect.
+        let late = try PacketSession(peerID: first.peerID, identityID: group.identityID)
+        // Drop the peer that supplied the system address. Keep the second
+        // stream alive while the first is absent and while it reconnects.
+        guard group.remove(peerID: first.peerID) === first, !group.contains(first),
+              destination(first, in: group) == nil, group.local == local else {
+            throw QCatError("Disconnect retained a stale route or renumbered the tunnel.")
+        }
+        first.close()
+        try echo(added, in: group)
+        let rejoined = try add(first.peerID, to: group)
+        guard rejoined !== first, !group.contains(first), (try? group.replace(first, with: late)) == nil,
+              destination(first, in: group) === rejoined, !group.contains(late),
+              qc_ping6(first.handle) == -2, group.local == local else {
+            throw QCatError("Reconnection accepted a stale session.")
+        }
+        try echo(added, in: group)
+        try rejoined.start()
+        try echo(added, in: group)
+        try echo(rejoined, in: group)
+        print("Verified uninterrupted TCP streams across live add, disconnect and reconnect.")
     }
 
     static func checkPairings(_ server: Peer, _ other: Peer) throws {
