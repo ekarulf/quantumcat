@@ -30,6 +30,12 @@ address, published TCP and UDP ports, and SOCKS5 proxy. With the VPN connected,
 use [`ping6`](macos/README.md#ping-a-paired-server) to check the round trip to
 a paired server. Build these previews in Xcode. Homebrew installs the command-line tools.
 
+On macOS, enable [**This Mac → Command-Line Access**](macos/README.md#share-the-mac-identity-with-the-cli)
+in QuantumCat to make the app’s identity and paired servers the default for
+`qcat` and `mosh-qcat`. If access is already on, choose **Make Default**.
+Run `qcat peer list` to check the result, or `qcat --app=false peer list` to
+use the standalone identity. The CLI and VPN run independent tunnels.
+
 Homebrew provides `qcat` for Apple Silicon with macOS 26+ and for x86-64 or ARM64 Linux.
 
 ```sh

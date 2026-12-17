@@ -15,6 +15,8 @@ typedef int32_t (*QCKeyOperation)(uintptr_t context, int32_t operation,
 // Descriptor and open return JSON, using {"error":"..."} on failure.
 char *qc_local(const uint8_t *publicKey, int32_t count);
 char *qc_server(const uint8_t *descriptor, int32_t count);
+// Only allow an unsigned qcat-handshake-client-v1 message for this pairing.
+int32_t qc_check_client_hello(const uint8_t *msg, int32_t count, const char *localID, const char *serverID);
 char *qc_open(const char *path, const char *peerID, const char *identityID,
     const uint8_t *publicKey, int32_t count, uintptr_t context, QCKeyOperation keyOperation);
 char *qc_set_system_address(uint64_t handle, const char *address); // before start

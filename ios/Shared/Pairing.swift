@@ -100,7 +100,7 @@ enum Pairing {
         try loadPin(at: serverURL())
     }
 
-    private static func loadPin(at url: URL) throws -> Peer? {
+    static func loadPin(at url: URL) throws -> Peer? {
         let file: FileHandle
         do {
             let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -145,15 +145,22 @@ enum Pairing {
     }
 
     static func loadServers() throws -> [Peer] {
+        try loadServerPins().map(\.peer)
+    }
+
+    // Keep the actual verified path, including a legacy server.qpeer.
+    static func loadServerPins() throws -> [(peer: Peer, url: URL)] {
         let root = try directory()
-        var peers: [Peer] = []
-        if let legacy = try loadServer() { peers.append(legacy) }
+        var pins: [(peer: Peer, url: URL)] = []
+        let legacy = try serverURL()
+        if let peer = try loadPin(at: legacy) { pins.append((peer, legacy)) }
         for name in try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() {
             guard name.wholeMatch(of: #/server-[0-9a-f]{64}\.qpeer/#) != nil else { continue }
-            if let peer = try loadPin(at: root.appendingPathComponent(name)) { peers.append(peer) }
+            let url = root.appendingPathComponent(name)
+            if let peer = try loadPin(at: url) { pins.append((peer, url)) }
         }
-        try checkUnique(peers)
-        return peers.sorted { ($0.name, $0.peerID) < ($1.name, $1.peerID) }
+        try checkUnique(pins.map(\.peer))
+        return pins.sorted { ($0.peer.name, $0.peer.peerID) < ($1.peer.name, $1.peer.peerID) }
     }
 
     static func discardRejectedServer(_ expected: RejectedServerPin) throws {

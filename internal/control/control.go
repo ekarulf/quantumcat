@@ -18,13 +18,31 @@ type endpoint struct {
 	name, address string
 }
 
+// Directory scopes CLI sessions to the selected identity store. The two
+// directories are siblings to preserve the available Unix socket path length.
+type Directory struct {
+	path string
+	app  bool
+}
+
+func ForStore(dir string, app bool) Directory {
+	if app {
+		return Directory{path: filepath.Join(dir, "app"), app: true}
+	}
+	return Directory{path: filepath.Join(dir, "run")}
+}
+
 func Start(ctx context.Context, dir, name string, status func() any, stop func()) (func(), error) {
 	return StartPeer(ctx, dir, name, "", status, stop)
 }
 
-// StartPeer records peer identity explicitly, independent of runtime names.
 func StartPeer(ctx context.Context, dir, name, peer string, status func() any, stop func()) (func(), error) {
-	ln, err := listenRuntime(filepath.Join(dir, "run"), name)
+	return ForStore(dir, false).StartPeer(ctx, name, peer, status, stop)
+}
+
+// StartPeer records peer identity explicitly, independent of runtime names.
+func (d Directory) StartPeer(ctx context.Context, name, peer string, status func() any, stop func()) (func(), error) {
+	ln, err := listenRuntime(d.path, name)
 	if err != nil {
 		return nil, err
 	}
@@ -61,10 +79,14 @@ func StartPeer(ctx context.Context, dir, name, peer string, status func() any, s
 }
 
 func Query(dir, name, command string) (map[string]json.RawMessage, error) {
+	return ForStore(dir, false).Query(name, command)
+}
+
+func (d Directory) Query(name, command string) (map[string]json.RawMessage, error) {
 	if name != "" && (strings.ContainsAny(name, "/\\") || name == "." || name == "..") {
 		return nil, errors.New("invalid runtime name")
 	}
-	entries, err := listRuntimes(filepath.Join(dir, "run"))
+	entries, err := listRuntimes(d.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]json.RawMessage{}, nil
 	}
@@ -87,7 +109,11 @@ func Query(dir, name, command string) (map[string]json.RawMessage, error) {
 			}
 			b, err := request(path, "info")
 			var info struct{ Peer string }
-			if err != nil || json.Unmarshal(b, &info) != nil || info.Peer != name {
+			if err != nil || json.Unmarshal(b, &info) != nil {
+				continue
+			}
+			// App aliases are case-insensitive, unlike standalone peer files.
+			if info.Peer != name && !(d.app && strings.EqualFold(info.Peer, name)) {
 				continue
 			}
 		}

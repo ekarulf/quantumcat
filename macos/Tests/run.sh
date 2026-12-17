@@ -13,7 +13,7 @@ trap 'rm -rf "$build"' EXIT
 xcrun --sdk macosx swiftc -D DEBUG -swift-version 5 -target arm64-apple-macosx26.0 \
     -module-cache-path "$build/Modules" -import-objc-header ios/Bridge/QCat.h \
     ios/Shared/*.swift ios/App/ServerReadiness.swift ios/App/PingHistory.swift \
-    ios/Tunnel/PeerDNS.swift ios/Tunnel/TunnelDNS.swift \
+    ios/Tunnel/PeerDNS.swift ios/Tunnel/TunnelDNS.swift macos/App/CLISharing.swift \
     macos/Tests/*.swift \
     -L macos/Build -lqcat -lresolv -framework Security -framework CoreFoundation \
     -framework Foundation -framework NetworkExtension -framework SystemConfiguration \

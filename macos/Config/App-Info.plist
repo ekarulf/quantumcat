@@ -34,6 +34,10 @@
     <string>$(QCAT_APP_GROUP)</string>
     <key>QCatKeychainGroup</key>
     <string>$(QCAT_KEYCHAIN_GROUP)</string>
+    <key>QCatCLIHelperVersion</key>
+    <string>1</string>
+    <key>QCatCLIDefaultVersion</key>
+    <string>1</string>
     <key>UTExportedTypeDeclarations</key>
     <array>
         <dict>

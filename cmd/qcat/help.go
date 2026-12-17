@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/ekarulf/quantumcat/internal/version"
@@ -39,7 +40,14 @@ func usageFor(topic string) string {
 		if topic != "" && form.name != topic && !strings.HasPrefix(form.name, topic+" ") {
 			continue
 		}
-		fmt.Fprintf(&b, "qcat [--config DIR] %s", form.name)
+		config := "--config DIR"
+		if runtime.GOOS == "darwin" {
+			switch form.name {
+			case "identity show", "peer list", "peer show", "connect", "forward", "socks", "status", "down":
+				config += " | --app"
+			}
+		}
+		fmt.Fprintf(&b, "qcat [%s] %s", config, form.name)
 		if form.args != "" {
 			fmt.Fprintf(&b, " %s", form.args)
 		}
@@ -47,6 +55,12 @@ func usageFor(topic string) string {
 	}
 	if topic == "" {
 		b.WriteString("\nUse qcat help COMMAND for its flags. Flags precede positional arguments.\n")
+		if runtime.GOOS == "darwin" {
+			b.WriteString("Choose the qcat default under This Mac > Command-Line Access in QuantumCat.\n")
+			b.WriteString("Use --app or QCAT_USE_APP=1 for the Mac identity, --app=false or QCAT_USE_APP=0 for standalone.\n")
+			b.WriteString("Manage app pairings in QuantumCat. --config DIR selects a standalone store.\n")
+			b.WriteString("Status and down apply only to CLI sessions for the selected store. They leave the VPN alone.\n")
+		}
 		b.WriteString("Pair identity show output out of band; serve --export includes public reachability.\n")
 		b.WriteString("Ctrl-C closes the tunnel.\n")
 	}

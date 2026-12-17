@@ -6,7 +6,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/ekarulf/quantumcat/internal/config"
 	"github.com/tailscale/tailcat"
 )
 
@@ -14,7 +13,7 @@ const clientTrustPollInterval = time.Second
 
 // guardClientTrust keeps the original server identity pinned for the lifetime
 // of the client, including subsequent bootstrap attempts.
-func guardClientTrust(ctx context.Context, cancel context.CancelFunc, c *tailcat.Client, store config.Store, name string, pinned []byte) {
+func guardClientTrust(ctx context.Context, cancel context.CancelFunc, c *tailcat.Client, store clientStore, name string, pinned []byte) {
 	pinned = bytes.Clone(pinned)
 	check := func() error {
 		peer, err := store.Peer(name)

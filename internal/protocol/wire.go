@@ -99,10 +99,15 @@ func Parse(b []byte) (byte, []byte, error) {
 	return b[5], b[8:], nil
 }
 
+func validHeader(b []byte) bool {
+	return len(b) >= 8 && len(b) <= MaxPacket && string(b[:4]) == "QCAT" &&
+		b[4] == Version && int(binary.BigEndian.Uint16(b[6:8])) == len(b)-8
+}
+
 // ValidFrame performs the allocation-free framing checks that are safe to run
 // before a packet enters the bounded bootstrap queue.
 func ValidFrame(b []byte) bool {
-	if len(b) < 8 || len(b) > MaxPacket || string(b[:4]) != "QCAT" || b[4] != Version || int(binary.BigEndian.Uint16(b[6:8])) != len(b)-8 {
+	if !validHeader(b) {
 		return false
 	}
 	var size int

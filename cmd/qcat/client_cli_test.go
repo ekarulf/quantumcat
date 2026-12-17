@@ -5,12 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ekarulf/quantumcat/internal/config"
 	"github.com/ekarulf/quantumcat/internal/proxy"
 )
 
 func TestClientValidatesArgumentsBeforePeerLookup(t *testing.T) {
-	s := config.Store{Dir: t.TempDir()}
+	s := storeOptions{dir: t.TempDir()}
 	for _, tc := range []struct{ command, arguments, want string }{
 		{"connect", "lab", "connect requires PEER PORT"},
 		{"connect", "lab 1", "connect port"},

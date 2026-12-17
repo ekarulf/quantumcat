@@ -40,7 +40,9 @@ func run(ctx context.Context, args []string) error {
 		if dir == "" {
 			return errors.New("missing directory")
 		}
-		env = append(env, "QCAT_CONFIG_DIR="+dir)
+		// An explicit directory selects the standalone identity for both
+		// the SSH proxy and UDP forward, even in a shared Mac CLI shell.
+		env = append(env, "QCAT_CONFIG_DIR="+dir, "QCAT_USE_APP=0")
 		return nil
 	})
 	verbose := f.Bool("verbose", false, "log transport and NAT traversal diagnostics to stderr")

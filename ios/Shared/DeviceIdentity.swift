@@ -31,12 +31,14 @@ private enum IdentityError: LocalizedError {
 final class DeviceIdentity: @unchecked Sendable {
     let mode: KeyMode
     let publicKey: Data
+    private let referenceDigest: SHA256.Digest
     private let signature: (Data, Data) throws -> Data
     private let lock = NSLock()
     private var unwrap: ((Data) throws -> SymmetricKey)?
 
-    private init(enclave key: SecureEnclave.MLDSA87.PrivateKey) {
+    private init(enclave key: SecureEnclave.MLDSA87.PrivateKey, reference: Data) {
         mode = .enclave
+        referenceDigest = SHA256.hash(data: reference)
         publicKey = key.publicKey.rawRepresentation
         signature = { try key.signature(for: $0, context: $1) }
     }
@@ -57,12 +59,36 @@ final class DeviceIdentity: @unchecked Sendable {
     }
 
     static func load(in directory: URL) throws -> DeviceIdentity? {
+        guard var stored = try savedIdentity(in: directory) else { return nil }
+        defer { stored.data.resetBytes(in: stored.data.indices) }
+        switch stored.mode {
+        case .enclave:
+            return try DeviceIdentity(enclave: .init(dataRepresentation: stored.data), reference: stored.data)
+        case .testFile:
+            #if DEBUG && (!os(macOS) || QCAT_BRIDGE_TEST)
+            return try DeviceIdentity(testKey: .init(integrityCheckedRepresentation: stored.data), reference: stored.data)
+            #else
+            throw IdentityError.testDisabled
+            #endif
+        }
+    }
+
+    #if os(macOS)
+    // A long-lived CLI helper must notice deletion or rotation even when
+    // the old grant survives. Avoid reopening an Enclave key on every poll.
+    func isCurrent(in directory: URL) throws -> Bool {
+        guard var stored = try Self.savedIdentity(in: directory) else { return false }
+        defer { stored.data.resetBytes(in: stored.data.indices) }
+        return mode == stored.mode && SHA256.hash(data: stored.data) == referenceDigest
+    }
+    #endif
+
+    private static func savedIdentity(in directory: URL) throws -> (mode: KeyMode, data: Data)? {
         #if os(macOS) && QCAT_BRIDGE_TEST && DEBUG
         // The host integration test must never query the user's Keychain.
         if BridgeSmoke.keyMode == .testFile { return try loadTestKey(in: directory) }
         do {
-            let reference = try Data(contentsOf: directory.appendingPathComponent("enclave.ref"))
-            return try DeviceIdentity(enclave: .init(dataRepresentation: reference))
+            return (.enclave, try Data(contentsOf: directory.appendingPathComponent("enclave.ref")))
         } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
             return nil
         }
@@ -82,7 +108,7 @@ final class DeviceIdentity: @unchecked Sendable {
         // trigger identity generation or a switch to a software key.
         guard status == errSecSuccess else { throw IdentityError.keychain(status) }
         guard let reference = result as? Data else { throw IdentityError.invalidReference }
-        return try DeviceIdentity(enclave: .init(dataRepresentation: reference))
+        return (.enclave, reference)
         #endif
     }
 
@@ -95,9 +121,9 @@ final class DeviceIdentity: @unchecked Sendable {
             let key = try SecureEnclave.MLDSA87.PrivateKey()
             // Only an opaque reference lives in the test's private temporary
             // directory. The actual tunnel callbacks create fresh KEM keys.
-            try key.dataRepresentation.write(to: directory.appendingPathComponent("enclave.ref"),
-                                             options: .withoutOverwriting)
-            return DeviceIdentity(enclave: key)
+            let reference = key.dataRepresentation
+            try reference.write(to: directory.appendingPathComponent("enclave.ref"), options: .withoutOverwriting)
+            return DeviceIdentity(enclave: key, reference: reference)
             #else
             guard SecureEnclave.isAvailable else { throw IdentityError.unavailable }
             // Probe both algorithms before persisting an identity for pairing.
@@ -106,10 +132,11 @@ final class DeviceIdentity: @unchecked Sendable {
             var item = try keychainQuery()
             // Allow renewal while locked after the first unlock since boot.
             item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            item[kSecValueData as String] = key.dataRepresentation
+            let reference = key.dataRepresentation
+            item[kSecValueData as String] = reference
             let status = SecItemAdd(item as CFDictionary, nil)
             guard status == errSecSuccess else { throw IdentityError.keychain(status) }
-            return DeviceIdentity(enclave: key)
+            return DeviceIdentity(enclave: key, reference: reference)
             #endif
         case .testFile:
             #if DEBUG && (!os(macOS) || QCAT_BRIDGE_TEST)
@@ -159,8 +186,9 @@ final class DeviceIdentity: @unchecked Sendable {
     }
 
     #if DEBUG && (!os(macOS) || QCAT_BRIDGE_TEST)
-    private init(testKey key: MLDSA87.PrivateKey) {
+    private init(testKey key: MLDSA87.PrivateKey, reference: Data) {
         mode = .testFile
+        referenceDigest = SHA256.hash(data: reference)
         publicKey = key.publicKey.rawRepresentation
         signature = { try key.signature(for: $0, context: $1) }
     }
@@ -170,11 +198,9 @@ final class DeviceIdentity: @unchecked Sendable {
             .appendingPathComponent("ml-dsa-87.key")
     }
 
-    private static func loadTestKey(in directory: URL) throws -> DeviceIdentity? {
+    private static func loadTestKey(in directory: URL) throws -> (mode: KeyMode, data: Data)? {
         do {
-            var bytes = try Data(contentsOf: testKeyURL(in: directory))
-            defer { bytes.resetBytes(in: bytes.indices) }
-            return try DeviceIdentity(testKey: .init(integrityCheckedRepresentation: bytes))
+            return (.testFile, try Data(contentsOf: testKeyURL(in: directory)))
         } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
             return nil
         }
@@ -200,7 +226,7 @@ final class DeviceIdentity: @unchecked Sendable {
         try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
         try temporary.setResourceValues(values)
         try files.moveItem(at: temporary, to: destination)
-        return DeviceIdentity(testKey: key)
+        return DeviceIdentity(testKey: key, reference: bytes)
     }
     #endif
 }

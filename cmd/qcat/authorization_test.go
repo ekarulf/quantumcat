@@ -13,7 +13,7 @@ import (
 )
 
 func TestServeSessionLimit(t *testing.T) {
-	store := config.Store{Dir: t.TempDir()}
+	store := storeOptions{dir: t.TempDir()}
 	const badLimit = "--max-sessions-per-identity must be between 16 and 4096"
 	const noService = "specify at least one"
 	for _, tc := range []struct{ value, want string }{

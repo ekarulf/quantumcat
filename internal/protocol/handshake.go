@@ -223,6 +223,33 @@ func allow(b bucket, now time.Time, max int) (bucket, bool) {
 	return b, true
 }
 
+// validHelloFields checks the fixed fields shared by the signer and server.
+// The caller has checked the frame size. Version 1 reserves bytes 160–191.
+func validHelloFields(b []byte, server PeerID, now time.Time) bool {
+	stamp := int64(binary.BigEndian.Uint64(b[192:200]))
+	return [32]byte(b[64:96]) != [32]byte{} && PeerID(b[128:160]) == server &&
+		[32]byte(b[160:192]) == [32]byte{} && stamp >= now.Unix()-120 && stamp <= now.Unix()+120
+}
+
+// ValidClientHelloForSigning restricts a client-only signer to the unsigned
+// frame produced by NewClient. The signer supplies the two pinned identities
+// and must use ClientContext. ValidFrame accepts only signed hellos on the wire.
+func ValidClientHelloForSigning(msg []byte, local, server PeerID, now time.Time) bool {
+	if len(msg) != 8+helloSize || !validHeader(msg) || msg[5] != ClientHello || local == server {
+		return false
+	}
+	b := msg[8:]
+	if !validHelloFields(b, server, now) || [32]byte(b[32:64]) == [32]byte{} || [32]byte(b[96:128]) == [32]byte{} {
+		return false
+	}
+	tag := peerTag(local, b[96:128])
+	if !hmac.Equal(b[:32], tag[:]) {
+		return false
+	}
+	_, err := mlkem.NewEncapsulationKey1024(b[200:])
+	return err == nil
+}
+
 // Handle is serialized and bounds all caches. Expire owns periodic cleanup.
 func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now time.Time) ([]byte, *Session) {
 	kind, b, err := Parse(packet)
@@ -296,13 +323,7 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 		}
 		return ack, &session
 	}
-	// Version 1 assigns no semantics to the reserved bytes. The complete hello
-	// is transcript-bound, but non-zero extensions still require a new version.
-	if source != [32]byte(b[32:64]) || [32]byte(b[64:96]) == [32]byte{} || PeerID(b[128:160]) != ID(s.Public) || [32]byte(b[160:192]) != [32]byte{} {
-		return nil, nil
-	}
-	stamp := int64(binary.BigEndian.Uint64(b[192:200]))
-	if stamp < now.Unix()-120 || stamp > now.Unix()+120 {
+	if source != [32]byte(b[32:64]) || !validHelloFields(b, ID(s.Public), now) {
 		return nil, nil
 	}
 	// Check source credit without allocating a record. Only hellos admitted by

@@ -57,35 +57,26 @@ func transportLogf(verbose bool) logger.Logf {
 	return logger.Discard
 }
 
-// Resolve after parsing each command's flags so help works even when the
-// default stores conflict. An explicit --config always skips discovery.
-func resolveStore(s *config.Store) error {
-	if s.Dir != "" {
-		return nil
-	}
-	dir, err := config.DefaultDir()
-	if err != nil {
-		return err
-	}
-	if dir == "" {
-		return errors.New("configuration directory unavailable; specify --config DIR")
-	}
-	s.Dir = dir
-	return nil
-}
-
 func run(ctx context.Context, args []string) error {
 	f := flags("qcat")
-	var s config.Store
+	var source storeOptions
+	f.BoolFunc("app", "use the macOS app identity and pairings", func(value string) error {
+		use, err := strconv.ParseBool(value)
+		source.app = &use
+		return err
+	})
 	f.Func("config", "configuration directory", func(dir string) error {
 		if dir == "" {
 			return errors.New("missing directory")
 		}
-		s.Dir = dir
+		source.dir = dir
 		return nil
 	})
 	if err := f.Parse(args); err != nil {
 		return err
+	}
+	if source.app != nil && *source.app && source.dir != "" {
+		return errors.New("--app and --config cannot be used together")
 	}
 	args = f.Args()
 	if len(args) == 0 {
@@ -114,11 +105,11 @@ func run(ctx context.Context, args []string) error {
 	}
 	switch name {
 	case "identity init":
-		return initIdentity(ctx, s, args)
+		return initIdentity(ctx, source, args)
 	case "serve":
-		return serve(ctx, s, args)
+		return serve(ctx, source, args)
 	case "forward", "socks", "connect":
-		return client(ctx, s, name, args)
+		return client(ctx, source, name, args)
 	}
 
 	// Commands with only positional arguments also support -h, --help and --.
@@ -130,11 +121,6 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	args = f.Args()
-	if name != "version" && name != "debug" {
-		if err := resolveStore(&s); err != nil {
-			return err
-		}
-	}
 	switch name {
 	case "version":
 		if len(args) != 0 {
@@ -142,27 +128,60 @@ func run(ctx context.Context, args []string) error {
 		}
 		fmt.Print(version.Current())
 		return nil
-	case "identity show":
-		if len(args) != 0 {
-			return errors.New("identity show takes no arguments")
+	case "identity show", "peer list", "peer show":
+		if name == "peer show" {
+			if len(args) != 1 {
+				return errors.New("peer show requires NAME")
+			}
+		} else if len(args) != 0 {
+			return fmt.Errorf("%s takes no arguments", name)
 		}
-		return showIdentity(ctx, s)
-	case "peer add", "peer remove", "peer show", "peer list":
-		return peers(s, name, args)
-	case "status":
-		if len(args) != 0 {
-			return errors.New("status takes no arguments")
-		}
-		status, err := control.Query(s.Dir, "", "status")
+		s, err := source.open(ctx)
 		if err != nil {
 			return err
 		}
-		sessions, err := summarizeStatus(status)
+		defer s.close()
+		switch name {
+		case "identity show":
+			return showIdentity(ctx, s)
+		case "peer show":
+			p, err := s.Peer(args[0])
+			if err != nil {
+				return err
+			}
+			return emit(p)
+		}
+		p, err := s.Peers()
 		if err != nil {
 			return err
 		}
-		return emit(sessions)
-	case "down":
+		return emit(p)
+	case "peer add", "peer remove":
+		s, err := source.standalone(ctx, false)
+		if err != nil {
+			return err
+		}
+		return editPeers(s, name, args)
+	case "status", "down":
+		dir, app, err := source.selection(ctx, false)
+		if err != nil {
+			return err
+		}
+		runtimes := control.ForStore(dir, app)
+		if name == "status" {
+			if len(args) != 0 {
+				return errors.New("status takes no arguments")
+			}
+			status, err := runtimes.Query("", "status")
+			if err != nil {
+				return err
+			}
+			sessions, err := summarizeStatus(status)
+			if err != nil {
+				return err
+			}
+			return emit(sessions)
+		}
 		if len(args) > 1 {
 			return errors.New("down takes an optional peer or runtime name")
 		}
@@ -170,7 +189,7 @@ func run(ctx context.Context, args []string) error {
 		if len(args) == 1 {
 			target = args[0]
 		}
-		result, err := control.Query(s.Dir, target, "stop")
+		result, err := runtimes.Query(target, "stop")
 		if err != nil {
 			return err
 		}
@@ -178,6 +197,9 @@ func run(ctx context.Context, args []string) error {
 	case "debug":
 		if len(args) != 0 {
 			return errors.New("debug takes no arguments")
+		}
+		if source.app != nil && *source.app {
+			return errors.New("debug checks the standalone Secure Enclave helper. Use qcat --app identity show to check app access")
 		}
 		h, err := se.Open()
 		if err != nil {
@@ -197,7 +219,7 @@ func run(ctx context.Context, args []string) error {
 	}
 }
 
-func initIdentity(ctx context.Context, s config.Store, args []string) error {
+func initIdentity(ctx context.Context, source storeOptions, args []string) error {
 	f := flags("identity init")
 	name := f.String("name", "default", "device name")
 	kind := f.String("provider", "", "key provider")
@@ -207,7 +229,8 @@ func initIdentity(ctx context.Context, s config.Store, args []string) error {
 	if f.NArg() != 0 {
 		return errors.New("identity init takes no positional arguments")
 	}
-	if err := resolveStore(&s); err != nil {
+	s, err := source.standalone(ctx, false)
+	if err != nil {
 		return err
 	}
 	if err := s.Init(ctx, *name, *kind); err != nil {
@@ -216,7 +239,7 @@ func initIdentity(ctx context.Context, s config.Store, args []string) error {
 	return showIdentity(ctx, s)
 }
 
-func showIdentity(ctx context.Context, s config.Store) error {
+func showIdentity(ctx context.Context, s clientStore) error {
 	i, _, meta, close, err := s.Identity(ctx)
 	if err != nil {
 		return err
@@ -229,7 +252,7 @@ func showIdentity(ctx context.Context, s config.Store) error {
 	return emit(config.Peer{Version: config.PeerVersion, Name: meta.Name, PeerID: protocol.ID(pub).String(), PublicKey: pub})
 }
 
-func peers(s config.Store, name string, args []string) error {
+func editPeers(s config.Store, name string, args []string) error {
 	switch {
 	case name == "peer add" && len(args) == 2:
 		return s.Add(args[0], args[1])
@@ -239,18 +262,6 @@ func peers(s config.Store, name string, args []string) error {
 		}
 		fmt.Println("Peer removed; recoverable from peers/" + args[0] + ".qpeer.revoked. Running servers revoke sessions within two seconds.")
 		return nil
-	case name == "peer show" && len(args) == 1:
-		p, err := s.Peer(args[0])
-		if err != nil {
-			return err
-		}
-		return emit(p)
-	case name == "peer list" && len(args) == 0:
-		p, err := s.Peers()
-		if err != nil {
-			return err
-		}
-		return emit(p)
 	default:
 		return fmt.Errorf("invalid arguments; see qcat %s --help", name)
 	}
@@ -260,7 +271,7 @@ type repeated []string
 
 func (r *repeated) String() string     { return strings.Join(*r, ",") }
 func (r *repeated) Set(v string) error { *r = append(*r, v); return nil }
-func serve(ctx context.Context, s config.Store, args []string) error {
+func serve(ctx context.Context, source storeOptions, args []string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	f := flags("serve")
@@ -287,7 +298,8 @@ func serve(ctx context.Context, s config.Store, args []string) error {
 	if *maxSessions < tailcat.MinSessionsPerIdentity || *maxSessions > tailcat.MaxSessions {
 		return fmt.Errorf("--max-sessions-per-identity must be between %d and %d", tailcat.MinSessionsPerIdentity, tailcat.MaxSessions)
 	}
-	if err := resolveStore(&s); err != nil {
+	s, err := source.standalone(ctx, true)
+	if err != nil {
 		return err
 	}
 	udpTargets, err := udpServiceSpecs(udp)
@@ -430,12 +442,9 @@ func serve(ctx context.Context, s config.Store, args []string) error {
 		}
 	}
 }
-func client(ctx context.Context, s config.Store, command string, args []string) error {
+func client(ctx context.Context, source storeOptions, command string, args []string) error {
 	opts, err := parseClientArgs(command, args)
 	if err != nil {
-		return err
-	}
-	if err := resolveStore(&s); err != nil {
 		return err
 	}
 	ctx, cancel := clientContext(ctx)
@@ -448,6 +457,11 @@ func client(ctx context.Context, s config.Store, command string, args []string) 
 			cancel()
 		}()
 	}
+	s, err := source.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer s.close()
 	p, err := s.Peer(opts.peer)
 	if err != nil {
 		return err
@@ -522,7 +536,7 @@ func client(ctx context.Context, s config.Store, command string, args []string) 
 		defer ln.Close()
 		addr = ln.Addr()
 	}
-	closeControl, err := control.StartPeer(ctx, s.Dir, name, opts.peer, func() any { return c.Status() }, cancel)
+	closeControl, err := s.sessions.StartPeer(ctx, name, opts.peer, func() any { return c.Status() }, cancel)
 	if err != nil {
 		return err
 	}

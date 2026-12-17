@@ -3,7 +3,7 @@
 Use a paired server by name from other apps. With **VPN On Demand** enabled,
 a compatible app connecting to `mini.qcat.internal` can start the VPN.
 The Mac app uses the same protocol as the CLI and iOS app. It keeps its
-own Secure Enclave identity and pairings.
+Secure Enclave identity and pairings separate by default.
 
 This is an experimental Apple Silicon preview for macOS 26 or later.
 Use test services and keep SSH host verification or application TLS enabled.
@@ -54,6 +54,78 @@ Apple limits distribution of this packaging to the Mac App Store. See
    Names are lowercased, runs of hyphens and underscores become one hyphen,
    and the first label is limited to 63 characters. If two names collide,
    give one public descriptor a distinct `Name` before importing it.
+
+## Share the Mac identity with the CLI
+
+1. Install a signed build of this project at `/Applications/QuantumCat.app`
+   and use a matching CLI build. The CLI checks the app signature and helper
+   version. Use a build you trust and compare the full Mac ID before granting
+   server access.
+2. In **This Mac**, enable **Command-Line Access** and choose **Allow**.
+   This lets programs running under your account list paired servers and
+   connect as this Mac, even when the VPN is off. It includes servers you
+   pair later. New commands now use the app by default. If you already
+   granted access in an earlier build, choose **Make Default**.
+3. Compare the `PeerID` from the first command with **This Mac → Mac ID**.
+   Use the server names from the second command in client commands.
+
+   ```sh
+   qcat identity show
+   qcat peer list
+   qcat peer show mini
+   ssh -o 'ProxyCommand=qcat connect mini %p' mini
+   mosh-qcat mini
+   ```
+
+The server only needs to authorize the Mac ID once. If the app is already
+paired, you can use it immediately. The app and shared CLI count against
+the same session limit and revoking that ID on the server affects both.
+An existing standalone CLI identity and its server authorizations stay
+unchanged.
+
+After the first successful authorization, the CLI saves the app's signing
+team and bundle ID in `~/Library/Application Support/QuantumCat/cli-signer`.
+Upgrades from the same team with the same bundle ID work automatically.
+If you intentionally switch developers or bundle IDs, verify the new build
+before removing that file and repeating the steps above. Changing the CLI
+configuration directory does not reset this trust decision.
+
+After granting access in the Keychain, QuantumCat atomically saves
+`{"UseApp":true}` in `cli.json` inside its App Group. The CLI asks the
+signed helper for this preference at startup. Reading it does not open
+the Keychain or grant access. A missing preference or an older app without
+this setting keeps the standalone default. If the preference is unreadable
+or the selected identity is unavailable, the command reports an error.
+
+Choose **Use Standalone** to change the default for future commands while
+keeping `qcat --app` available. **Make Default** switches it back. Neither
+button affects running connections. You can also override the setting.
+
+- Use `qcat --app` or `qcat --app=false` for one command.
+- Set `QCAT_USE_APP=1` or `QCAT_USE_APP=0` for commands launched by a shell
+  or a program such as `mosh-qcat`. Explicit flags take precedence.
+- `--config DIR` always selects a standalone store. A custom
+  `QCAT_CONFIG_DIR` or `XDG_CONFIG_HOME` also selects standalone unless you
+  explicitly request app access with `--app` or `QCAT_USE_APP=1`.
+
+Manage the shared server list in QuantumCat. The CLI reads the current
+pairings and asks the signed app to authenticate to a paired server.
+The Secure Enclave key reference stays in the app’s Keychain. Use
+`--app=false` to change standalone pairings or initialize a standalone
+identity. `qcat serve` ignores the saved client preference and uses the
+standalone store. The app's paired servers never become inbound authorizations.
+
+Each CLI client opens its own tunnel. Turning off **Command-Line Access**
+revokes the grant and resets the default to standalone. Shared CLI clients
+stop at their next trust check, normally within one second. Removing the
+Mac identity also stops these clients. A failed helper can restart only
+with the same public key and a current access grant.
+
+Use `qcat --app status` to see shared CLI sessions and `qcat --app down mini`
+to stop only the shared CLI sessions for mini. Use `qcat --app=false status`
+and `qcat --app=false down mini` for standalone sessions. This works even
+when both stores use the same server name. Neither command controls the
+Mac VPN.
 
 ## Connect individual servers
 
@@ -118,8 +190,8 @@ path. The WireGuard handshake and the verified lease renewal are separate events
 
 The Mac app and its packet extension use an App Group for paired server
 files and a shared Keychain for the Secure Enclave key reference. The CLI
-normally keeps its own identity and peers in `~/.config/qcat`. Each client
-can be authorized and revoked independently. [`qcat status`](../README.md#status-and-shutdown)
+normally keeps its own identity and peers in `~/.config/qcat`. With separate
+identities each client can be revoked independently. [`qcat status`](../README.md#status-and-shutdown)
 shows sessions managed by the CLI.
 
 ## Ping a paired server

@@ -83,34 +83,43 @@ func (i *Identity) PublicKey(ctx context.Context) ([]byte, error) {
 	return append([]byte(nil), i.public...), nil
 }
 
-func (i *Identity) Sign(ctx context.Context, label string, msg []byte) ([]byte, error) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
+// ensureHelper runs under mu and reloads only the original signing identity.
+func (i *Identity) ensureHelper(ctx context.Context) error {
 	if i.closed {
-		return nil, errors.New("Enclave identity closed")
+		return errors.New("Enclave identity closed")
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	if i.helper != nil {
 		select {
 		case <-i.helper.Done():
-			i.helper.Close()
-			i.helper = nil
+			i.discardHelper()
 		default:
+			return nil
 		}
 	}
-	if i.helper == nil {
-		if err := i.load(ctx); err != nil {
-			return nil, err
-		}
+	return i.load(ctx)
+}
+
+// Never reuse a possibly desynchronized pipe. The next operation reloads
+// the identity in a fresh helper. Ephemeral KEM helpers are never revived.
+func (i *Identity) discardHelper() {
+	if i.helper != nil {
+		i.helper.Close()
+		i.helper = nil
+	}
+}
+
+func (i *Identity) Sign(ctx context.Context, label string, msg []byte) ([]byte, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if err := i.ensureHelper(ctx); err != nil {
+		return nil, err
 	}
 	sig, err := i.helper.Sign(ctx, label, msg)
 	if err != nil {
-		// Never reuse a possibly desynchronized pipe. The next operation reloads
-		// the identity in a fresh helper; ephemeral KEM helpers are never revived.
-		i.helper.Close()
-		i.helper = nil
+		i.discardHelper()
 	}
 	return sig, err
 }
@@ -119,10 +128,7 @@ func (i *Identity) Close() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.closed = true
-	if i.helper != nil {
-		i.helper.Close()
-		i.helper = nil
-	}
+	i.discardHelper()
 	if i.idleKEM != nil {
 		i.idleKEM.Close()
 		i.idleKEM = nil

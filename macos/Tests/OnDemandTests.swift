@@ -15,6 +15,7 @@ struct OnDemandTests {
         let office = Peer(name: "My_Office-", peerID: "qpeer:" + String(repeating: "B", count: 52),
                           address: "fd7a:7163:6174::3", descriptor: Data())
         let local = "qpeer:" + String(repeating: "C", count: 52)
+        try checkCLISharing(local: local, other: mini.peerID)
         let servers = [office, mini]
         let policy = try OnDemand(servers: servers)
         try checkPeerChanges(local: local, mini: mini, office: office)

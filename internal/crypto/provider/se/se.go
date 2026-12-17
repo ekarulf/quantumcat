@@ -11,6 +11,10 @@ import (
 	"sync"
 )
 
+// Only pipe I/O failures carry this marker. A helper rejection or invalid
+// frame must never be mistaken for a transient transport failure.
+var errHelperIPC = errors.New("Secure Enclave helper unavailable")
+
 type Helper struct {
 	mu     sync.Mutex
 	cmd    *exec.Cmd
@@ -63,6 +67,10 @@ func startWithCleanup(cmd *exec.Cmd, cleanup func()) (*Helper, error) {
 // A daemon must not continue accepting work with this dead identity provider.
 func (h *Helper) Done() <-chan struct{} { return h.done }
 func (h *Helper) call(ctx context.Context, op byte, payload []byte) ([]byte, error) {
+	return h.callLimited(ctx, op, payload, 32768)
+}
+
+func (h *Helper) callLimited(ctx context.Context, op byte, payload []byte, limit uint32) ([]byte, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
@@ -86,19 +94,19 @@ func (h *Helper) call(ctx context.Context, op byte, payload []byte) ([]byte, err
 	b[4] = op
 	b = append(b, payload...)
 	if _, err := h.in.Write(b); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errHelperIPC, err)
 	}
 	var size [4]byte
 	if _, err := io.ReadFull(h.out, size[:]); err != nil {
-		return nil, fmt.Errorf("Secure Enclave helper unavailable: %w", err)
+		return nil, fmt.Errorf("%w: %w", errHelperIPC, err)
 	}
 	n := binary.BigEndian.Uint32(size[:])
-	if n < 1 || n > 32768 {
+	if n < 1 || n > limit {
 		return nil, errors.New("invalid helper response size")
 	}
 	reply := make([]byte, n)
 	if _, err := io.ReadFull(h.out, reply); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errHelperIPC, err)
 	}
 	if reply[0] != 0 {
 		return nil, fmt.Errorf("Secure Enclave: %s", reply[1:])

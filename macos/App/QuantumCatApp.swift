@@ -4,7 +4,17 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @main
-struct QuantumCatApp: App {
+enum QuantumCatMain {
+    @MainActor static func main() {
+        if CommandLine.arguments.dropFirst().elementsEqual(["--qcat-cli-helper-v1"]) {
+            CLIHelper.run()
+            return
+        }
+        QuantumCatApp.main()
+    }
+}
+
+private struct QuantumCatApp: App {
     var body: some Scene {
         Window("QuantumCat", id: "main") {
             HomeView().frame(minWidth: 760, minHeight: 540)
@@ -61,6 +71,9 @@ private struct HomeView: View {
     @State private var importing = false
     @State private var exporting = false
     @State private var approval: ConnectionApproval?
+    @State private var cliEnabled: Bool?
+    @State private var cliDefault: Bool?
+    @State private var cliRequest: String?
     @State private var removing: Peer?
     @State private var discarding = false
 
@@ -69,7 +82,7 @@ private struct HomeView: View {
     private var disconnected: [Peer] { servers.filter { !tunnel.activeIDs.contains($0.peerID) } }
     private var polling: Bool { phase == .active && tunnel.status == .connected }
 
-    var body: some View {
+    private var observedContent: some View {
         content
             .disabled(working || tunnel.busy)
             .overlay { if loaded && (working || tunnel.busy) { ProgressView().controlSize(.large) } }
@@ -86,6 +99,10 @@ private struct HomeView: View {
                     try? await Task.sleep(for: .seconds(5))
                 }
             }
+    }
+
+    var body: some View {
+        observedContent
             .fileExporter(isPresented: $exporting, document: local.map(PublicIdentity.init),
                           contentType: PublicIdentity.type, defaultFilename: "mac.qpeer") { result in
                 if case .failure(let error) = result { tunnel.errorMessage = error.localizedDescription }
@@ -151,6 +168,9 @@ private struct HomeView: View {
                 if !tunnel.idle { Button("Disconnect All") { tunnel.disconnect() } }
                 if tunnel.onDemandEnabled, let local {
                     Button("Turn Off VPN On Demand") { disableOnDemand(local) }
+                }
+                if cliEnabled != false, let local {
+                    Button("Turn Off Command-Line Access") { Task { await setCLISharing(.revoke, for: local.peerID) } }
                 }
                 if rejectedPin != nil {
                     Button("Remove Invalid Pairing", role: .destructive) { discarding = true }.disabled(!tunnel.idle)
@@ -316,10 +336,71 @@ private struct HomeView: View {
         } footer: {
             Text("Send mac.qpeer over a trusted channel. Compare the full Mac ID before granting access on the server.")
         }
+        commandLineAccess(local)
         Section("On the server") {
             CopyField("Authorize this Mac", "qcat peer add mac mac.qpeer")
             CopyField("Example for SSH", "qcat serve --tcp 22=127.0.0.1:22 --export server.qpeer")
             Button("Import Server File…", systemImage: "folder") { importing = true }
+        }
+    }
+
+    private func commandLineAccess(_ local: Peer) -> some View {
+        Section {
+            if cliEnabled != nil {
+                Toggle("Command-Line Access", isOn: Binding(
+                    get: { cliEnabled == true },
+                    set: { enabled in
+                        if enabled {
+                            cliRequest = local.peerID
+                        } else {
+                            Task { await setCLISharing(.revoke, for: local.peerID) }
+                        }
+                    }
+                ))
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("identity.cliAccess")
+            } else {
+                LabeledContent("Command-Line Access", value: "Unknown")
+                Button("Turn Off Command-Line Access") { Task { await setCLISharing(.revoke, for: local.peerID) } }
+            }
+            if cliEnabled == true || cliDefault != false {
+                HStack {
+                    Text("qcat default")
+                    Spacer()
+                    Text(cliDefault.map { $0 ? "This Mac" : "Standalone" } ?? "Unreadable")
+                        .foregroundStyle(.secondary)
+                    if cliEnabled == true && cliDefault != true {
+                        Button("Make Default") { Task { await setCLISharing(.makeDefault, for: local.peerID) } }
+                            .accessibilityIdentifier("identity.cliMakeDefault")
+                    }
+                    if cliDefault != false {
+                        Button("Use Standalone") { Task { await setCLISharing(.standalone, for: local.peerID) } }
+                            .accessibilityIdentifier("identity.cliStandalone")
+                    }
+                }
+                .accessibilityElement(children: .contain)
+            }
+            if cliEnabled == true {
+                CopyField("List paired servers", cliDefault == true ? "qcat peer list" : "qcat --app peer list")
+            }
+        } footer: {
+            if cliDefault == nil {
+                Text("Choose a default to repair the CLI settings. Use qcat --app=false for standalone commands.")
+            } else if cliEnabled == true {
+                Text("Changing the default affects new commands only. Turning off Command-Line Access stops shared CLI connections on their next check. The VPN and standalone sessions stay connected.")
+            } else if cliDefault == true {
+                Text("qcat is set to use this Mac. Choose Use Standalone to restore the standalone default.")
+            } else if cliEnabled == false {
+                Text("Make this Mac’s identity and paired servers the default for qcat, even when the VPN is off.")
+            }
+        }
+        .alert("Allow command-line access?", isPresented: Binding(get: { cliRequest != nil },
+                                                                 set: { if !$0 { cliRequest = nil } }),
+               presenting: cliRequest) { peerID in
+            Button("Allow") { Task { await setCLISharing(.allow, for: peerID) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("qcat and mosh-qcat will use this Mac’s identity and paired servers by default. Any program running under your account can list and connect to those servers, including servers you pair later, even when the VPN is off.\n\nUse qcat --app=false for standalone commands.")
         }
     }
 
@@ -348,6 +429,40 @@ private struct HomeView: View {
         }
     }
 
+    private enum CLIAction { case allow, revoke, makeDefault, standalone }
+
+    private func setCLISharing(_ action: CLIAction, for peerID: String) async {
+        guard !working, local?.peerID == peerID else { return }
+        if action == .allow && (loadError != nil || cliEnabled != false) { return }
+        if action == .makeDefault && (loadError != nil || cliEnabled != true) { return }
+        working = true
+        defer { working = false }
+        do {
+            try await Task.detached {
+                switch action {
+                case .allow, .revoke: try CLISharing.setEnabled(action == .allow, for: peerID)
+                case .makeDefault, .standalone: try CLISharing.setDefault(action == .makeDefault, for: peerID)
+                }
+            }.value
+            if action == .allow || action == .revoke { cliEnabled = action == .allow }
+            cliDefault = action == .allow || action == .makeDefault
+        } catch {
+            // Revocation can succeed even if the preference failed to save.
+            await refreshCLISharing(for: peerID)
+            tunnel.errorMessage = error.localizedDescription
+        }
+    }
+
+    private func refreshCLISharing(for peerID: String) async {
+        cliDefault = try? await Task.detached { try CLISharing.usesAppByDefault() }.value
+        do {
+            cliEnabled = try await Task.detached { try CLISharing.isEnabled(for: peerID) }.value
+        } catch {
+            cliEnabled = nil
+            tunnel.errorMessage = "Couldn’t check command-line access. \(error.localizedDescription)"
+        }
+    }
+
     private func reload(create: Bool = false) async {
         guard !working, !tunnel.busy else { return }
         working = true
@@ -359,6 +474,9 @@ private struct HomeView: View {
                                  : try DeviceIdentity.load(in: directory)
                 return try key.map(Pairing.descriptor)
             }.value
+            cliEnabled = nil
+            cliDefault = nil
+            if let local { await refreshCLISharing(for: local.peerID) }
             servers = try await Task.detached { try Pairing.loadServers() }.value
             if focusedID != local?.peerID, focused == nil {
                 focusedID = servers.first?.peerID ?? local?.peerID

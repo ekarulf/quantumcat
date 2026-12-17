@@ -6,11 +6,33 @@ import Network
 @main
 struct BridgeSmoke {
     static let keyMode: KeyMode = CommandLine.arguments.dropFirst().first == "--enclave" ? .enclave : .testFile
-    static let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    static let directory: URL = {
+        if let path = ProcessInfo.processInfo.environment["QCAT_TEST_APP_DIRECTORY"] {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    }()
 
     static func main() {
         do {
+            if ProcessInfo.processInfo.environment["QCAT_TEST_APP_DIRECTORY"] != nil {
+                // Only the Go integration test's temporary directory is
+                // shared between these short-lived test processes.
+                switch CommandLine.arguments.last {
+                case "--prepare":
+                    let key = try DeviceIdentity.create(in: directory, mode: keyMode)
+                    let server = try Pairing.parseServer(FileHandle.standardInput.readDataToEndOfFile())
+                    try Pairing.saveServer(server)
+                    print(try Pairing.descriptor(for: key).peerID)
+                case "--enable", "--disable":
+                    guard let key = try DeviceIdentity.load(in: directory) else { throw QCatError("No test identity") }
+                    try CLISharing.setEnabled(CommandLine.arguments.last == "--enable",
+                                              for: Pairing.descriptor(for: key).peerID)
+                case "--qcat-cli-helper-v1": CLIHelper.run()
+                default: throw QCatError("Unknown helper test command.")
+                }
+                return
+            }
             try run()
             print("PASS: Swift/Go bridge")
         } catch {

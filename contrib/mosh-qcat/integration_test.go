@@ -130,6 +130,7 @@ func TestMoshSessionWithMockExecutables(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("QCAT_MOSH_TEST_RESULT", resultPath)
 	t.Setenv("QCAT_CONFIG_DIR", t.TempDir()) // Require --config to reach the qcat child.
+	t.Setenv("QCAT_USE_APP", "1")            // --config must also override app mode.
 	if err := run(ctx, []string{"--config", configDir, "mini"}); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +153,9 @@ func TestMoshSessionWithMockExecutables(t *testing.T) {
 
 	// Check the reverse direction too. Stopping this peer with qcat down
 	// must cancel the interactive client without waiting for it to exit.
-	env := append(os.Environ(), "QCAT_CONFIG_DIR="+configDir)
+	t.Setenv("QCAT_USE_APP", "0") // These qcat children bypass the wrapper's --config override.
+	t.Setenv("QCAT_CONFIG_DIR", configDir)
+	env := os.Environ()
 	args := []string{"forward", "--udp", "--json", "--exit-on-stdin-close", "mini", "0:53"}
 	err = withForward(ctx, "qcat", env, args, 0, func(clientCtx context.Context, _ string) error {
 		down := exec.CommandContext(ctx, "qcat", "down", "mini")

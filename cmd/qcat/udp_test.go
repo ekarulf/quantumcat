@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"github.com/ekarulf/quantumcat/internal/config"
 	"strings"
 	"testing"
 )
@@ -67,7 +66,7 @@ func TestUDPServiceRanges(t *testing.T) {
 }
 
 func TestDuplicateTCPServiceRejectedBeforeIdentityLoad(t *testing.T) {
-	err := serve(context.Background(), config.Store{Dir: t.TempDir()}, []string{
+	err := serve(context.Background(), storeOptions{dir: t.TempDir()}, []string{
 		"--tcp", "22=127.0.0.1:2222", "--tcp", "22=127.0.0.1:22",
 	})
 	if err == nil || !strings.Contains(err.Error(), "duplicate TCP service port") {

@@ -13,6 +13,7 @@ func TestWindowsConfigCLI(t *testing.T) {
 	t.Setenv("USERPROFILE", profile)
 	t.Setenv("LOCALAPPDATA", local)
 	t.Setenv("QCAT_CONFIG_DIR", "")
+	t.Setenv("QCAT_USE_APP", "0")
 	runCLI := func(success bool, args ...string) string {
 		t.Helper()
 		cmd := exec.Command(os.Args[0], args...)

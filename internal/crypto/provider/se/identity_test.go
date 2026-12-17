@@ -11,6 +11,12 @@ import (
 	"time"
 )
 
+func startReloadHelper(mode, ref string) (*Helper, error) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestReloadHelperChild$")
+	cmd.Env = append(os.Environ(), "QCAT_TEST_RELOAD_HELPER="+mode, "QCAT_TEST_RELOAD_REF="+ref)
+	return start(cmd)
+}
+
 func TestReloadHelperChild(t *testing.T) {
 	mode := os.Getenv("QCAT_TEST_RELOAD_HELPER")
 	if mode == "" {
@@ -28,7 +34,7 @@ func TestReloadHelperChild(t *testing.T) {
 		reply := []byte{0}
 		switch b[0] {
 		case 2:
-			if !bytes.Equal(b[1:], []byte("opaque-reference")) {
+			if !bytes.Equal(b[1:], []byte(os.Getenv("QCAT_TEST_RELOAD_REF"))) {
 				os.Exit(2)
 			}
 		case 3:
@@ -41,6 +47,21 @@ func TestReloadHelperChild(t *testing.T) {
 				time.Sleep(time.Minute)
 			}
 			reply = append(reply, []byte("signature")...)
+		case 11:
+			switch mode {
+			case "dropped":
+				// Exit partway through a response.
+				os.Stdout.Write([]byte{0, 0, 0, 4, 0})
+				os.Exit(0)
+			case "refused":
+				reply = []byte{1, 'n', 'o'}
+			case "invalid":
+				reply = nil
+			case "slow":
+				time.Sleep(time.Minute)
+			default:
+				reply = append(reply, b[1:]...)
+			}
 		default:
 			os.Exit(3)
 		}
@@ -62,9 +83,7 @@ func TestIdentityReloadsAfterTimeout(t *testing.T) {
 					mode = "wrong-key"
 				}
 				opens++
-				cmd := exec.Command(os.Args[0], "-test.run=^TestReloadHelperChild$")
-				cmd.Env = append(os.Environ(), "QCAT_TEST_RELOAD_HELPER="+mode)
-				return start(cmd)
+				return startReloadHelper(mode, "opaque-reference")
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()

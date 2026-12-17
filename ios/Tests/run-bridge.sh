@@ -23,6 +23,7 @@ xcrun --sdk macosx swiftc -swift-version 5 -D DEBUG -D QCAT_BRIDGE_TEST \
     -module-cache-path "$build/SwiftModules" -import-objc-header ios/Tests/BridgeSmoke.h \
     ios/Shared/DeviceIdentity.swift ios/Shared/Pairing.swift ios/Shared/ConnectionReport.swift \
     ios/Tunnel/PacketSession.swift ios/Tests/BridgeSmoke.swift \
+    macos/App/CLIHelper.swift macos/App/CLISharing.swift \
     -L "$build" -lqcat -lresolv -framework Security -framework CoreFoundation \
     -framework Foundation -framework NetworkExtension -framework SystemConfiguration \
     -o "$build/bridge-smoke"
@@ -31,3 +32,6 @@ xcrun --sdk macosx swiftc -swift-version 5 -D DEBUG -D QCAT_BRIDGE_TEST \
 # creates a fresh identity under this temporary directory on every run.
 TMPDIR="$build/" IN_TS_TEST=true TS_DEBUG_ALWAYS_USE_DERP=true TS_DISABLE_PORTMAPPER=true \
     "$build/bridge-smoke" "$@"
+
+QCAT_TEST_APP_HELPER="$build/bridge-smoke" QCAT_TEST_APP_MODE="${1:-}" \
+    go test -mod=readonly -count=1 -run '^TestAppBridge$' ./internal/crypto/provider/se
