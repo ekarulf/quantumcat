@@ -7,3 +7,11 @@ dist/
 /macos/Build/
 /macos/Config/Local.xcconfig
 xcuserdata/
+
+# Local relay builds, operator configuration and peer exports
+/qrelay
+/cmd/qrelay/qrelay
+qrelay.yaml
+qrelay.yml
+*.qpeer
+derper.key

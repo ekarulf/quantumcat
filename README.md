@@ -12,6 +12,7 @@ server without opening a port on your router.
 
 QuantumCat looks for a fast, direct connection between the two computers. When
 the network blocks a direct connection, a relay carries the encrypted traffic.
+To host a relay for your own servers, see [qrelay](cmd/qrelay/README.md).
 
 QuantumCat uses modern post-quantum cryptography to verify both devices and
 protect their connection. On supported Macs, the Secure Enclave lets the Mac
