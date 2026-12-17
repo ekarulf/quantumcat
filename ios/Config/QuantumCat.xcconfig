@@ -3,6 +3,12 @@ QCAT_BUNDLE_ID = dev.quantumcat.ios
 QCAT_APP_GROUP = group.$(QCAT_BUNDLE_ID)
 QCAT_KEYCHAIN_GROUP = $(AppIdentifierPrefix)$(QCAT_BUNDLE_ID).shared
 
+// Only the app uses these entitlements. A blank container selects the plain
+// file. Any configured identifier falls through to the CloudKit variant.
+QCAT_ICLOUD_CONTAINER =
+QCAT_ENTITLEMENTS_ = Config/QuantumCat.entitlements
+QCAT_APP_ENTITLEMENTS = $(QCAT_ENTITLEMENTS_$(QCAT_ICLOUD_CONTAINER:identifier):default=Config/QuantumCatCloud.entitlements)
+
 CODE_SIGN_STYLE = Automatic
 CODE_SIGN_ENTITLEMENTS = Config/QuantumCat.entitlements
 MARKETING_VERSION = 0.1.0

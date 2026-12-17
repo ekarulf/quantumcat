@@ -51,6 +51,7 @@
 		F00000000000000000000004 /* logo-dark.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "logo-dark.png"; sourceTree = "<group>"; };
 		F00000000000000000000005 /* QuantumCat.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = QuantumCat.xcconfig; sourceTree = "<group>"; };
 		F00000000000000000000006 /* QuantumCat.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = QuantumCat.entitlements; sourceTree = "<group>"; };
+		F0000000000000000000000C /* QuantumCatCloud.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = QuantumCatCloud.entitlements; sourceTree = "<group>"; };
 		F00000000000000000000007 /* App-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "App-Info.plist"; sourceTree = "<group>"; };
 		F00000000000000000000008 /* PacketTunnel-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "PacketTunnel-Info.plist"; sourceTree = "<group>"; };
 		F00000000000000000000009 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -106,6 +107,7 @@
 			children = (
 				F00000000000000000000005 /* QuantumCat.xcconfig */,
 				F00000000000000000000006 /* QuantumCat.entitlements */,
+				F0000000000000000000000C /* QuantumCatCloud.entitlements */,
 				F00000000000000000000007 /* App-Info.plist */,
 				F00000000000000000000008 /* PacketTunnel-Info.plist */,
 				F00000000000000000000009 /* PrivacyInfo.xcprivacy */,
@@ -325,6 +327,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "$(QCAT_APP_ENTITLEMENTS)";
 				INFOPLIST_FILE = "Config/App-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(QCAT_BUNDLE_ID)";
@@ -336,6 +339,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "$(QCAT_APP_ENTITLEMENTS)";
 				INFOPLIST_FILE = "Config/App-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(QCAT_BUNDLE_ID)";

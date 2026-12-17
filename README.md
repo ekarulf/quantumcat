@@ -30,6 +30,10 @@ address, published TCP and UDP ports, and SOCKS5 proxy. With the VPN connected,
 use [`ping6`](macos/README.md#ping-a-paired-server) to check the round trip to
 a paired server. Build these previews in Xcode. Homebrew installs the command-line tools.
 
+With [iCloud peer sync](ios/README.md#optional-icloud-peer-sync) enabled, both
+apps can find servers paired on your other devices. Review each server before
+pairing and authorize each device separately. Private keys stay on the device.
+
 On macOS, enable [**This Mac → Command-Line Access**](macos/README.md#share-the-mac-identity-with-the-cli)
 in QuantumCat to make the app’s identity and paired servers the default for
 `qcat` and `mosh-qcat`. If access is already on, choose **Make Default**.

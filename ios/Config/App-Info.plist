@@ -28,6 +28,8 @@
     <string>QuantumCat connects directly to your paired computer when it is on the same network.</string>
     <key>QCatAppGroup</key>
     <string>$(QCAT_APP_GROUP)</string>
+    <key>QCatCloudContainer</key>
+    <string>$(QCAT_ICLOUD_CONTAINER)</string>
     <key>QCatKeychainGroup</key>
     <string>$(QCAT_KEYCHAIN_GROUP)</string>
     <key>UIApplicationSceneManifest</key>

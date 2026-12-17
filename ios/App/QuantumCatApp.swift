@@ -46,6 +46,7 @@ private struct HomeView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
     @StateObject private var tunnel = TunnelController()
+    @StateObject private var peerSync = PeerSync()
     @State private var mode = KeyMode.enclave
     @State private var local: Peer?
     @State private var servers: [Peer] = []
@@ -106,6 +107,13 @@ private struct HomeView: View {
                     }
                     setup
                 }
+                if loaded, loadError == nil, local != nil {
+                    PeerSyncView(sync: peerSync, servers: servers) { peer in
+                        do { try review(peer.descriptor) }
+                        catch { tunnel.errorMessage = error.localizedDescription }
+                    }
+                    .disabled(tunnel.busy)
+                }
                 Section("Privacy and testing") {
                     Text("QuantumCat routes traffic to the connected servers and resolves their private hostnames. Other traffic uses your usual connection. Any app on this device can try their published services. Servers see destinations and a relay can see connection metadata.")
                     Text("This protocol is experimental. Use test services and keep sensitive traffic off this tunnel.")
@@ -118,6 +126,7 @@ private struct HomeView: View {
             .toolbarVisibility(server == nil ? .hidden : .visible, for: .navigationBar)
             .disabled(working)
             .overlay { if working && loaded { ProgressView().controlSize(.large) } }
+            .modifier(PeerSyncLifecycle(sync: peerSync, servers: loaded && loadError == nil && local != nil ? servers : nil))
             .task(id: phase) {
                 guard phase == .active else { return }
                 await reload()

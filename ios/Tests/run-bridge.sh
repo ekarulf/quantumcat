@@ -22,6 +22,7 @@ CGO_ENABLED=1 go build -mod=readonly -tags qcat_bridge_test -buildmode=c-archive
 xcrun --sdk macosx swiftc -swift-version 5 -D DEBUG -D QCAT_BRIDGE_TEST \
     -module-cache-path "$build/SwiftModules" -import-objc-header ios/Tests/BridgeSmoke.h \
     ios/Shared/DeviceIdentity.swift ios/Shared/Pairing.swift ios/Shared/ConnectionReport.swift \
+    ios/App/PeerCloud.swift ios/App/PeerSync.swift ios/Tests/PeerSyncTests.swift \
     ios/Tunnel/PacketSession.swift ios/Tests/BridgeSmoke.swift \
     macos/App/CLIHelper.swift macos/App/CLISharing.swift \
     -L "$build" -lqcat -lresolv -framework Security -framework CoreFoundation \

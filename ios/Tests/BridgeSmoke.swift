@@ -13,7 +13,7 @@ struct BridgeSmoke {
         return FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     }()
 
-    static func main() {
+    static func main() async {
         do {
             if ProcessInfo.processInfo.environment["QCAT_TEST_APP_DIRECTORY"] != nil {
                 // Only the Go integration test's temporary directory is
@@ -33,7 +33,7 @@ struct BridgeSmoke {
                 }
                 return
             }
-            try run()
+            try await run()
             print("PASS: Swift/Go bridge")
         } catch {
             fputs("Bridge test failed: \(error.localizedDescription)\n", stderr)
@@ -135,7 +135,7 @@ struct BridgeSmoke {
         return try Pairing.parseServer(data)
     }
 
-    static func run() throws {
+    static func run() async throws {
         try checkPathChanges()
         try checkPacketDelivery()
         let files = FileManager.default
@@ -153,6 +153,7 @@ struct BridgeSmoke {
         defer { qc_test_stop() }
         let server = try startServer(for: client)
         let other = try startServer(for: client)
+        try await checkPeerSync(server, other, client: client)
         try checkPinRecovery(server)
         try checkPairings(server, other)
         let ids = [server.peerID, other.peerID]
@@ -235,7 +236,7 @@ struct BridgeSmoke {
                 print("Removing one pin stopped only its session. The second served TCP over renewal.")
                 return
             }
-            Thread.sleep(forTimeInterval: 0.1)
+            try await Task.sleep(for: .milliseconds(100))
         }
         throw QCatError("The tunnel stayed connected after unpairing.")
     }

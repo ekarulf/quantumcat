@@ -60,6 +60,7 @@ private struct PublicIdentity: FileDocument {
 private struct HomeView: View {
     @Environment(\.scenePhase) private var phase
     @StateObject private var tunnel = TunnelController()
+    @StateObject private var peerSync = PeerSync()
     @State private var local: Peer?
     @State private var servers: [Peer] = []
     @State private var focusedID: String?
@@ -86,6 +87,7 @@ private struct HomeView: View {
         content
             .disabled(working || tunnel.busy)
             .overlay { if loaded && (working || tunnel.busy) { ProgressView().controlSize(.large) } }
+            .modifier(PeerSyncLifecycle(sync: peerSync, servers: loaded && loadError == nil && local != nil ? servers : nil))
             .task(id: phase) {
                 guard phase == .active, candidate == nil, !importing, !exporting else { return }
                 await reload()
@@ -211,6 +213,7 @@ private struct HomeView: View {
     private func sidebar(_ local: Peer) -> some View {
         List(selection: $focusedID) {
             Label("This Mac", systemImage: "desktopcomputer").tag(local.peerID)
+                .badge(peerSync.available(excluding: servers).count)
             Section("Servers") {
                 ForEach(servers) { peer in
                     HStack(spacing: 9) {
@@ -337,6 +340,10 @@ private struct HomeView: View {
             Text("Send mac.qpeer over a trusted channel. Compare the full Mac ID before granting access on the server.")
         }
         commandLineAccess(local)
+        PeerSyncView(sync: peerSync, servers: servers) { peer in
+            do { try review(peer, local: local) }
+            catch { tunnel.errorMessage = error.localizedDescription }
+        }
         Section("On the server") {
             CopyField("Authorize this Mac", "qcat peer add mac mac.qpeer")
             CopyField("Example for SSH", "qcat serve --tcp 22=127.0.0.1:22 --export server.qpeer")
@@ -498,13 +505,17 @@ private struct HomeView: View {
         do {
             let url = try result.get()
             let peer = try await Task.detached { try PublicIdentity.readServer(url) }.value
-            guard peer.peerID != local.peerID else { throw QCatError("Choose a server file from another device.") }
-            guard !servers.contains(where: { $0.peerID == peer.peerID || $0.address == peer.address }) else {
-                throw QCatError("This server identity or IPv6 address is already paired.")
-            }
-            _ = try OnDemand(servers: servers + [peer])
-            candidate = peer
+            try review(peer, local: local)
         } catch { tunnel.errorMessage = "Couldn’t import this server. \(error.localizedDescription)" }
+    }
+
+    private func review(_ peer: Peer, local: Peer) throws {
+        guard peer.peerID != local.peerID else { throw QCatError("Choose a server file from another device.") }
+        guard !servers.contains(where: { $0.peerID == peer.peerID || $0.address == peer.address }) else {
+            throw QCatError("This server identity or IPv6 address is already paired.")
+        }
+        _ = try OnDemand(servers: servers + [peer])
+        candidate = peer
     }
 
     private func pair(_ peer: Peer) async {
@@ -531,6 +542,7 @@ private struct VerificationView: View {
             Label("Verify \(peer.name)", systemImage: "checkmark.shield").font(.title2.bold())
             Text("Run qcat identity show on the server. Compare every character of its PeerID over a separate trusted channel. Cancel if any character differs.")
             CopyField("Server ID", peer.peerID)
+            CopyField("IPv6 address", peer.address)
             CopyField("Hostname", peer.hostname)
             Toggle("I verified the entire server ID", isOn: $verified).toggleStyle(.checkbox)
             HStack {

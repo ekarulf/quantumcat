@@ -36,6 +36,14 @@ This project uses a user-context app extension for local development.
 Apple limits distribution of this packaging to the Mac App Store. See
 [Network Extension provider deployment](https://developer.apple.com/documentation/technotes/tn3134-network-extension-provider-deployment).
 
+For optional [iCloud peer sync](../ios/README.md#optional-icloud-peer-sync),
+provision the same CloudKit container for both apps and set
+`QCAT_ICLOUD_CONTAINER` in each app’s `Config/Local.xcconfig`. Leave it
+blank to build without iCloud. Enable **This Mac → iCloud → Sync Server List**
+on the Mac and **iCloud → Sync Server List** on the phone or tablet.
+Synced servers need local verification and each device still needs its own
+server authorization.
+
 ## Pair the Mac
 
 1. Choose **Create Secure Enclave Identity**, then **This Mac → Export Public

@@ -46,6 +46,55 @@ file. Check the provisioning profiles if either target cannot read the group.
 Pair and unlock the phone, [enable Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
 for development installs, select the device in Xcode and run the scheme.
 
+### Optional iCloud peer sync
+
+After creating an identity, go to **iCloud → Sync Server List** on iOS or
+**This Mac → iCloud → Sync Server List** on macOS. Turn it on separately in
+each app using the same Apple Account. QuantumCat uploads public server
+descriptors (name, ID, public key and network endpoint) for existing and
+new pairings. Device keys, VPN configuration and CLI permissions stay local.
+
+The list refreshes when the app becomes active, when pairings change and
+every two minutes while active. Use **Refresh** to check immediately.
+Choose **Review** to compare the full server ID over an independent channel
+before pairing. The server must authorize each device’s own public identity.
+See [Pair and connect](#pair-and-connect) for the steps.
+
+- Removing a local pairing leaves its iCloud copy available for review.
+  **Remove from iCloud** removes only the shared copy. Neither operation
+  revokes a device on the server.
+- Under **Paired on This Device**, use **Add to iCloud** to restore a copy or
+  **Details Differ** to replace it with your verified local version. To
+  accept a changed iCloud copy, remove the local pairing and review it again.
+- Turning sync off leaves existing copies in iCloud. Enabling it again
+  offers all local pairings for upload again. After an account change,
+  enable sync explicitly for the new account.
+
+#### Build with CloudKit
+
+For iOS and macOS, [configure CloudKit](https://developer.apple.com/documentation/xcode/configuring-icloud-services)
+for both **app** IDs on the same team. Associate one shared iCloud container
+with both IDs and refresh the apps’ provisioning profiles. Keep the packet
+tunnel extensions on their existing profiles. Set the same container in
+`ios/Config/Local.xcconfig` and `macos/Config/Local.xcconfig`, replacing the example.
+
+```xcconfig
+QCAT_ICLOUD_CONTAINER = iCloud.com.example.quantumcat
+```
+
+This setting selects `Config/QuantumCatCloud.entitlements` for the app and
+sets its `QCatCloudContainer` Info.plist key. Leave it blank to build without
+iCloud. In [CloudKit Console](https://icloud.developer.apple.com/), create the
+`PeerCatalog` record type with a `catalog` field of type **Bytes** in the
+development schema. The app reads a single record named `servers-v1` in the
+default zone of the user’s private database. It needs no query indexes or
+push subscriptions. Deploy the schema to production before distributing the
+app through TestFlight or the App Store.
+
+Use the same CloudKit environment on both devices. The encoded list has a
+900 KiB limit. If an upload would exceed that limit, the existing list
+remains available for review and removal.
+
 ## Pair and connect
 
 1. On the phone, choose **Create Secure Enclave identity**. Use **Share public
@@ -282,6 +331,9 @@ go vet ./...
 The macOS tests exercise two servers with local relays and fresh identities.
 They check path changes, packet write failures, recovery from a missing pin,
 saved selections, TCP echoes over renewal and isolation after unpairing.
+The bridge suite also uses an in-memory store to test two devices syncing
+real server descriptors, conflicting changes, capacity limits, interrupted
+sync and account changes without accessing iCloud.
 The Go tests ping two servers over IPv6, run two TCP streams and reuse one
 UDP socket across both servers on identical service ports. The tests leave
 the user's qcat identity, Keychain and VPN preferences alone.
