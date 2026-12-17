@@ -107,8 +107,11 @@ private struct HomeView: View {
                     }
                     setup
                 }
-                if loaded, loadError == nil, local != nil {
-                    PeerSyncView(sync: peerSync, servers: servers) { peer in
+                if loaded, loadError == nil, let local {
+                    PeerSyncView(sync: peerSync, servers: servers, useCloud: { pin, copy in
+                        let pins = try await tunnel.edit(pin, change: .useCloud(copy), servers: servers, local: local)
+                        updateServers(pins)
+                    }) { peer in
                         do { try review(peer.descriptor) }
                         catch { tunnel.errorMessage = error.localizedDescription }
                     }
@@ -312,7 +315,7 @@ private struct HomeView: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text(peer.name).font(.headline)
+                                Text(peer.effectiveName).font(.headline)
                                 Text(String(peer.peerID.suffix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
                             }
                             Text(tunnel.label(for: peer.peerID)).font(.subheadline).foregroundStyle(.secondary)
@@ -455,8 +458,15 @@ private struct HomeView: View {
                 identityDetails(local)
                 CopyValue(title: "Server ID", value: server.peerID)
                     .accessibilityIdentifier("server.peerID")
+                RenamePeerButton(peer: server) { alias in
+                    updateServers(try await tunnel.edit(server, change: .rename(alias), servers: servers, local: local))
+                }
+                .disabled(tunnel.busy)
                 Button("Remove this server", role: .destructive) { removing = true }
-                    .disabled(selectionLocked || tunnel.busy)
+                    .disabled(tunnel.removalRestriction(server) != nil || tunnel.busy)
+                if let reason = tunnel.removalRestriction(server) {
+                    Text(reason).font(.footnote).foregroundStyle(.secondary)
+                }
             }
         } header: {
             Text(server.displayName)
@@ -470,12 +480,16 @@ private struct HomeView: View {
     }
 
     private func updateServers(_ pins: [Peer]) {
+        // A rename can change the first row while it is the implicit selection.
+        if let current = server, pins.contains(where: { $0.id == current.id }) {
+            focusID = current.id
+        }
         let key = "server.hostnameSuffixes"
         let saved = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
         let named = OnDemand.distinguish(pins, suffixed: saved)
         let assigned = Set(named.filter(\.needsHostnameSuffix).map(\.peerID))
         if assigned != saved { UserDefaults.standard.set(assigned.sorted(), forKey: key) }
-        servers = named.sorted { ($0.name, $0.peerID) < ($1.name, $1.peerID) }
+        servers = named.sorted { ($0.effectiveName, $0.peerID) < ($1.effectiveName, $1.peerID) }
     }
 
     private func reload() async {

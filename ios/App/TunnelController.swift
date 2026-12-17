@@ -14,7 +14,7 @@ struct ConnectionApproval {
 
     var title: String {
         if action == .onDemand { return "Enable VPN On Demand?" }
-        if let only = targets.first, targets.count == 1 { return "Connect to \(only.name)?" }
+        if let only = targets.first, targets.count == 1 { return "Connect to \(only.effectiveName)?" }
         return "Connect to \(targets.count) servers?"
     }
 
@@ -239,7 +239,7 @@ final class TunnelController: ObservableObject {
         profile.protocolConfiguration = config
         policy.apply(to: profile, enabled: enableRules)
         profile.localizedDescription = servers.count == 1
-            ? "QuantumCat · \(first.name)" : "QuantumCat · \(servers.count) servers"
+            ? "QuantumCat · \(first.effectiveName)" : "QuantumCat · \(servers.count) servers"
         // Editing a disabled profile must not displace another VPN.
         if enable { profile.isEnabled = true }
         try await persist(profile, verifying: enableRules ? policy : nil, identity: local.peerID)
@@ -400,6 +400,23 @@ final class TunnelController: ObservableObject {
         await changePeers(.disconnect(identity: local, peer: peerID))
     }
 
+    private func providerReply(to message: Data, via session: NETunnelProviderSession,
+                               until deadline: ContinuousClock.Instant) async throws -> Data? {
+        let (stream, response) = AsyncStream<Data>.makeStream()
+        try session.sendProviderMessage(message) { data in
+            if let data { response.yield(data) }
+            response.finish()
+        }
+        let watchdog = Task {
+            try await Task.sleep(until: deadline, clock: .continuous)
+            response.finish()
+        }
+        defer { watchdog.cancel() }
+        var iterator = stream.makeAsyncIterator()
+        let data = await iterator.next()
+        return ContinuousClock.now < deadline ? data : nil
+    }
+
     // Only the provider can decide that the requested peer is the last one.
     // A stale snapshot in the app must never tear down another live session.
     private func changePeers(_ change: PeerChange, until limit: ContinuousClock.Instant? = nil) async {
@@ -410,28 +427,17 @@ final class TunnelController: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            let (stream, response) = AsyncStream<Data>.makeStream()
             let timeout = ContinuousClock.now + .seconds(8)
             let deadline = min(limit ?? timeout, timeout)
             guard ContinuousClock.now < deadline, !Task.isCancelled else { return }
-            try session.sendProviderMessage(JSONEncoder().encode(change)) { data in
-                if let data { response.yield(data) }
-                response.finish()
-            }
-            let watchdog = Task {
-                try await Task.sleep(until: deadline, clock: .continuous)
-                response.finish()
-            }
-            defer { watchdog.cancel() }
-            var iterator = stream.makeAsyncIterator()
-            let data = await iterator.next()
+            let data = try await providerReply(to: JSONEncoder().encode(change), via: session, until: deadline)
             guard !Task.isCancelled, manager?.connection === session, status == .connected,
                   session.status == .connected, connectionGeneration == generation,
                   session.connectedDate == connectedDate else { return }
             // Invalidate a status request sent before or during this edit.
             pathRequest += 1
             pathRequestStarted = nil
-            guard ContinuousClock.now < deadline, let data,
+            guard let data,
                   let reply = try? JSONDecoder().decode(PeerChangeReply.self, from: data) else {
                 pollPath()
                 throw QCatError("The VPN didn’t confirm the change. Check the server status and try again.")
@@ -468,14 +474,108 @@ final class TunnelController: ObservableObject {
         pendingRepairIdentity = local?.peerID
     }
 
+    enum PairingEdit {
+        case useCloud(Peer)
+        case rename(String?)
+    }
+
+    func removalRestriction(_ pin: Peer) -> String? {
+        PairingPolicy.editRestriction(pin, changesSelection: true, idle: idle,
+                                      active: liveSelectionKnown ? activeIDs : nil,
+                                      saved: configuredIDs, onDemand: onDemandEnabled)
+    }
+
+    // Re-read preferences before editing, including when the user confirmed
+    // a dialog that was open across a connection or On Demand change.
+    private func editableProfile(for pin: Peer, local: Peer,
+                                 changesSelection: Bool) async throws -> NETunnelProviderManager? {
+        let profile = try await loadProfile(for: local)
+        try Task.checkCancellation()
+        let inactive = idle && profile?.connection.status.idle != false
+        var members: Set<String>?
+        // A Shortcut can add a peer between polls without restarting the VPN.
+        // Never authorize a file change from the UI's cached membership.
+        if !inactive, status == .connected, let session = manager?.connection as? NETunnelProviderSession,
+           session.status == .connected, profile?.connection.status == .connected,
+           let started = session.connectedDate, profile?.connection.connectedDate == started {
+            let generation = connectionGeneration
+            let data = try await providerReply(to: Data("status".utf8), via: session, until: .now + .seconds(3))
+            try Task.checkCancellation()
+            if manager?.connection === session, generation == connectionGeneration,
+               status == .connected, session.status == .connected, session.connectedDate == started,
+               let current = PairingPolicy.liveReports(data) {
+                pathRequest += 1
+                pathRequestStarted = nil
+                reports = current
+                members = current.memberIDs
+            }
+        }
+        if let reason = PairingPolicy.editRestriction(
+            pin, changesSelection: changesSelection, idle: inactive,
+            active: members, saved: profile.flatMap(selection)?.peers ?? [],
+            onDemand: profile?.isOnDemandEnabled == true
+        ) { throw QCatError(reason) }
+        return profile
+    }
+
+    func edit(_ pin: Peer, change: PairingEdit, servers: [Peer], local: Peer) async throws -> [Peer] {
+        guard !busy, pin.id != local.id else {
+            throw QCatError("Check the server and VPN status, then try again.")
+        }
+        var candidate = pin
+        switch change {
+        case .useCloud(let copy):
+            guard copy.id == pin.id else { throw QCatError("Verify the new server separately.") }
+            candidate = copy
+            candidate.localName = pin.localName
+        case .rename(let alias):
+            candidate.localName = try Pairing.normalizedLocalName(alias ?? "")
+        }
+        #if os(iOS)
+        // Preserve other servers' names even if the replacement sorts first.
+        let suffixes = Set(servers.filter(\.needsHostnameSuffix).map(\.id))
+        candidate = OnDemand.distinguish(servers.filter { $0.id != pin.id } + [candidate],
+                                         suffixed: suffixes).last ?? candidate
+        #endif
+        busy = true
+        defer { busy = false }
+        let profile = try await editableProfile(for: pin, local: local, changesSelection: pin.hostname != candidate.hostname)
+        let saved = profile.flatMap(selection)?.peers ?? []
+        let rename = saved.contains(pin.id) && pin.hostname != candidate.hostname
+        var updated: [Peer]
+        switch change {
+        case .useCloud(let copy): updated = try Pairing.replaceServer(pin, with: copy)
+        case .rename: updated = try Pairing.renameServer(pin, to: candidate.localName)
+        }
+        #if os(iOS)
+        updated = OnDemand.distinguish(updated.filter { $0.id != pin.id } + [candidate],
+                                       suffixed: suffixes)
+        #endif
+        if rename, let profile {
+            // Refresh the saved manual start too. A stale hostname would
+            // prevent the extension from starting via System Settings.
+            let chosen = saved.compactMap { id in updated.first { $0.id == id } }
+            do {
+                try await save(profile, servers: chosen, local: local, enable: false, onDemand: false)
+                adopt(profile)
+            } catch {
+                errorMessage = "The pairing was updated. Connect from QuantumCat to refresh the saved VPN hostname. \(error.localizedDescription)"
+            }
+        }
+        return updated
+    }
+
     func remove(server: Peer, servers: [Peer], local: Peer) async -> Bool {
-        guard idle, !busy else { return false }
+        guard !busy else { return false }
         busy = true
         defer { busy = false }
         do {
-            let remaining = servers.filter { $0.peerID != server.peerID }
-            adopt(try await loadProfile(for: local, pruningTo: remaining))
-            guard idle else { throw QCatError("Disconnect the VPN before removing a pairing.") }
+            let profile = try await editableProfile(for: server, local: local, changesSelection: true)
+            if profile.flatMap(selection)?.peers.contains(server.id) == true {
+                let remaining = servers.filter { $0.peerID != server.peerID }
+                adopt(try await loadProfile(for: local, pruningTo: remaining))
+                guard idle else { throw QCatError("Disconnect the VPN before removing a pairing.") }
+            }
             try Pairing.removeServer(server)
             return true
         } catch {
@@ -561,7 +661,7 @@ final class TunnelController: ObservableObject {
                 Task { @MainActor in
                     guard let self, self.pathRequest == request, self.status == .connected else { return }
                     self.pathRequestStarted = nil
-                    guard let data, let reports = try? JSONDecoder().decode([String: ConnectionReport].self, from: data) else {
+                    guard let reports = PairingPolicy.liveReports(data) else {
                         self.reports = [:]
                         return
                     }

@@ -81,9 +81,9 @@ final class CLIHelper {
             guard let pin = pins?[name.lowercased()] else {
                 throw QCatError("Choose a unique paired server name from qcat --app peer list.")
             }
-            let server = try readPin(pin)
+            let descriptor = try cliDescriptor(for: readPin(pin))
             selected = pin
-            return server.descriptor
+            return descriptor
         default: throw Self.invalid
         }
     }
@@ -95,22 +95,40 @@ final class CLIHelper {
         let servers = try Pairing.loadServerPins()
         var index: [String: Pin] = [:]
         for (peer, url) in servers {
-            let name = peer.name.lowercased()
+            let name = peer.effectiveName.lowercased()
             guard index[name] == nil else {
                 throw QCatError("Paired Mac servers must have unique names for command-line access.")
             }
             index[name] = (name, peer.peerID, url)
         }
         pins = index
-        return servers.map { $0.peer.name }
+        return servers.map { $0.peer.effectiveName }
     }
 
     private func readPin(_ pin: Pin) throws -> Peer {
         guard let server = try Pairing.loadPin(at: pin.url),
-              server.peerID == pin.id, server.name.lowercased() == pin.name else {
+              server.peerID == pin.id, server.effectiveName.lowercased() == pin.name else {
             throw QCatError("The paired Mac server was removed or replaced.")
         }
         return server
+    }
+
+    // The CLI validates the descriptor's Name against the lookup. Apply a
+    // local alias only to this response, never to the pin or its cloud copy.
+    private func cliDescriptor(for server: Peer) throws -> Data {
+        guard server.effectiveName != server.name else { return server.descriptor }
+        // Canonicalize legacy spellings before replacing Name so a second
+        // case-insensitive JSON key cannot override the alias.
+        let canonical = try Pairing.parseServer(server.descriptor)
+        guard var fields = try JSONSerialization.jsonObject(with: canonical.descriptor) as? [String: Any] else {
+            throw Self.invalid
+        }
+        fields["Name"] = server.effectiveName
+        let data = try JSONSerialization.data(withJSONObject: fields, options: .withoutEscapingSlashes)
+        let peer = try Pairing.parseServer(data)
+        guard peer.name == server.effectiveName, peer.peerID == server.peerID,
+              peer.address == server.address else { throw Self.invalid }
+        return peer.descriptor
     }
 
     private static func read(_ size: Int) throws -> Data {

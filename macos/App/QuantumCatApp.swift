@@ -21,6 +21,7 @@ private struct QuantumCatApp: App {
         }
         .defaultSize(width: 860, height: 600)
         .windowResizability(.contentMinSize)
+        .commands { SidebarCommands() }
     }
 }
 
@@ -64,6 +65,7 @@ private struct HomeView: View {
     @State private var local: Peer?
     @State private var servers: [Peer] = []
     @State private var focusedID: String?
+    @State private var columns: NavigationSplitViewVisibility = .all
     @State private var loaded = false
     @State private var working = false
     @State private var loadError: String?
@@ -130,7 +132,7 @@ private struct HomeView: View {
                                                          set: { if !$0 { removing = nil } }), presenting: removing) { peer in
                 Button("Remove", role: .destructive) {
                     Task {
-                        guard let local, !locked,
+                        guard let local,
                               await tunnel.remove(server: peer, servers: servers, local: local) else { return }
                         servers.removeAll { $0.peerID == peer.peerID }
                         focusedID = servers.first?.peerID ?? local.peerID
@@ -179,21 +181,34 @@ private struct HomeView: View {
                 }
             }
         } else if loaded, let local {
-            NavigationSplitView {
+            NavigationSplitView(columnVisibility: $columns) {
                 sidebar(local)
+                    .toolbar(removing: .sidebarToggle)
                     .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 300)
             } detail: {
                 Form {
                     if let focused {
                         serverConnection(focused)
-                        serverDetails(focused)
+                        serverDetails(focused, local: local)
                     } else {
                         if !servers.isEmpty || locked { connection(local) }
                         identity(local)
                     }
                 }
                 .formStyle(.grouped)
-                .navigationTitle(focused?.name ?? "This Mac")
+                .navigationTitle(focused?.effectiveName ?? "This Mac")
+                // The default toggle briefly overflows into the » menu while
+                // the sidebar grows. Keep it beside the title at every width.
+                .toolbar {
+                    ToolbarItem(id: "toggleSidebar", placement: .navigation) {
+                        let label = columns == .detailOnly ? "Show Sidebar" : "Hide Sidebar"
+                        Button(label, systemImage: "sidebar.left") {
+                            withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+                        }
+                        .help(label)
+                    }
+                    .customizationBehavior(.disabled)
+                }
             }
         } else if loaded {
             ContentUnavailableView {
@@ -212,14 +227,16 @@ private struct HomeView: View {
 
     private func sidebar(_ local: Peer) -> some View {
         List(selection: $focusedID) {
-            Label("This Mac", systemImage: "desktopcomputer").tag(local.peerID)
+            Label("This Mac", systemImage: "desktopcomputer")
+                // The selection tag must wrap the badge for sidebar clicks to work.
                 .badge(peerSync.available(excluding: servers).count)
+                .tag(local.peerID)
             Section("Servers") {
                 ForEach(servers) { peer in
                     HStack(spacing: 9) {
                         statusDot(peer)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(peer.name).fontWeight(.medium).lineLimit(1)
+                            Text(peer.effectiveName).fontWeight(.medium).lineLimit(1)
                             Text(tunnel.label(for: peer.peerID)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
@@ -340,7 +357,9 @@ private struct HomeView: View {
             Text("Send mac.qpeer over a trusted channel. Compare the full Mac ID before granting access on the server.")
         }
         commandLineAccess(local)
-        PeerSyncView(sync: peerSync, servers: servers) { peer in
+        PeerSyncView(sync: peerSync, servers: servers, useCloud: { pin, copy in
+            servers = try await tunnel.edit(pin, change: .useCloud(copy), servers: servers, local: local)
+        }) { peer in
             do { try review(peer, local: local) }
             catch { tunnel.errorMessage = error.localizedDescription }
         }
@@ -411,7 +430,7 @@ private struct HomeView: View {
         }
     }
 
-    @ViewBuilder private func serverDetails(_ peer: Peer) -> some View {
+    @ViewBuilder private func serverDetails(_ peer: Peer, local: Peer) -> some View {
         Section {
             CopyField("Hostname", peer.hostname)
             CopyField("IPv6 address", peer.address)
@@ -431,8 +450,14 @@ private struct HomeView: View {
         }
         Section("Pairing") {
             CopyField("Server ID", peer.peerID)
+            RenamePeerButton(peer: peer) { alias in
+                servers = try await tunnel.edit(peer, change: .rename(alias), servers: servers, local: local)
+            }
             Button("Remove Server…", role: .destructive) { removing = peer }
-                .disabled(locked)
+                .disabled(tunnel.removalRestriction(peer) != nil)
+            if let reason = tunnel.removalRestriction(peer) {
+                Text(reason).font(.callout).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -525,7 +550,7 @@ private struct HomeView: View {
         do {
             try await Task.detached { try Pairing.saveServer(peer) }.value
             servers.append(peer)
-            servers.sort { ($0.name, $0.peerID) < ($1.name, $1.peerID) }
+            servers.sort { ($0.effectiveName, $0.peerID) < ($1.effectiveName, $1.peerID) }
             focusedID = peer.peerID
         } catch { tunnel.errorMessage = "Couldn’t pair this server. \(error.localizedDescription)" }
     }

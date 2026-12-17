@@ -1,8 +1,33 @@
 import Foundation
 import NetworkExtension
 
+enum PairingPolicy {
+    static func liveReports(_ data: Data?) -> [String: ConnectionReport]? {
+        guard let data, let reports = try? JSONDecoder().decode([String: ConnectionReport].self, from: data),
+              !reports.isEmpty else { return nil }
+        return reports
+    }
+
+    // A file edit for an unselected server needs no VPN preference changes.
+    // nil membership means a live tunnel has not yet confirmed its selection.
+    static func editRestriction(_ pin: Peer, changesSelection: Bool, idle: Bool,
+                                active: Set<String>?, saved: [String], onDemand: Bool) -> String? {
+        if !idle {
+            guard let active else { return "Wait for the VPN to finish checking connected servers." }
+            if active.contains(pin.id) { return "Disconnect \(pin.effectiveName) before editing its pairing." }
+        }
+        if changesSelection && saved.contains(pin.id) {
+            if onDemand { return "Turn off VPN On Demand before changing its saved list of hostnames." }
+            if !idle { return "Disconnect the VPN before changing its saved list of hostnames." }
+        }
+        return nil
+    }
+}
+
 extension Peer {
-    var hostname: String { OnDemand.hostname(for: name, suffixFor: needsHostnameSuffix ? peerID : nil) }
+    var hostname: String {
+        OnDemand.hostname(for: effectiveName, suffixFor: localName == nil && needsHostnameSuffix ? peerID : nil)
+    }
 }
 
 // The pinned peer name is ASCII and begins with an alphanumeric character.
@@ -23,7 +48,8 @@ struct OnDemand {
         var used = Set<String>()
         return servers.map { server in
             var peer = server
-            peer.needsHostnameSuffix = suffixed.contains(server.peerID) || !used.insert(hostname(for: peer.name)).inserted
+            let sticky = server.localName == nil && suffixed.contains(server.peerID)
+            peer.needsHostnameSuffix = sticky || !used.insert(hostname(for: peer.effectiveName)).inserted
             return peer
         }
     }

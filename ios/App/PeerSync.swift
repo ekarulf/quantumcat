@@ -52,14 +52,15 @@ private struct PeerCatalog: Codable {
     }
 }
 
-/// Discovery only. A verified local pairing is the sole source of uploads,
-/// and only the normal verification sheet can turn a download into a pin.
+/// New identities always go through the verification sheet. An existing
+/// identity can adopt changed details only after an explicit choice.
 @MainActor
 final class PeerSync: ObservableObject {
     enum Change {
         case refresh
         case remove(Peer)
         case publish(Peer, replacing: Peer?)
+        case useCloud(Peer, replacing: Peer, apply: @MainActor (Peer, Peer) async throws -> Void)
     }
 
     private struct Settings: Codable {
@@ -154,6 +155,16 @@ final class PeerSync: ObservableObject {
                     state.knownLocal = full ? localIDs.intersection(state.knownLocal.union(catalog.keys)) : localIDs
                 case .remove(let peer), .publish(let peer, _):
                     if !full, localIDs.contains(peer.id) { state.knownLocal.insert(peer.id) }
+                case .useCloud(let reviewed, let expected, let apply):
+                    // Run once, outside the store's replayable merge. Never use
+                    // a different version from the one in the confirmation.
+                    guard expected.id == reviewed.id,
+                          let fresh = catalog[expected.id], fresh.descriptor == reviewed.descriptor,
+                          servers.contains(where: { $0.id == expected.id && $0.descriptor == expected.descriptor })
+                    else { throw PeerSyncError.changed }
+                    try await apply(expected, fresh)
+                    try Task.checkCancellation()
+                    state.knownLocal.insert(fresh.id)
                 }
                 defaults.set(try JSONEncoder().encode(state), forKey: Self.settingsKey)
                 settings = state
@@ -185,6 +196,9 @@ final class PeerSync: ObservableObject {
                   pin.descriptor == (try Pairing.parseServer(peer.descriptor)).descriptor,
                   remote[pin.id]?.descriptor == expected?.descriptor else { throw PeerSyncError.changed }
             remote[pin.id] = pin
+        case .useCloud:
+            // A download is read-only, even if other pins await upload.
+            return nil
         }
         return try PeerCatalog.encode(remote)
     }

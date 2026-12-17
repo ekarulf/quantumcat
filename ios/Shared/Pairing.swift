@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 struct Peer: Decodable, Identifiable {
@@ -8,11 +9,13 @@ struct Peer: Decodable, Identifiable {
     let descriptor: Data
 
     // Local DNS naming is independent of the public descriptor.
+    var localName: String?
     var needsHostnameSuffix = false
     private enum CodingKeys: String, CodingKey { case name, peerID, address, descriptor }
 
     var id: String { peerID }
-    var displayName: String { "\(name) · \(peerID.suffix(8))" }
+    var effectiveName: String { localName ?? name }
+    var displayName: String { "\(effectiveName) · \(peerID.suffix(8))" }
 }
 
 struct QCatError: LocalizedError {
@@ -73,6 +76,47 @@ enum Pairing {
         return "server-" + hash.map { String(format: "%02x", $0) }.joined() + ".qpeer"
     }
 
+    static func normalizedLocalName(_ input: String) throws -> String? {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { return nil }
+        guard name.utf8.count <= 63, name.utf8.allSatisfy({ $0 < 128 }),
+              name.wholeMatch(of: #/[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*/#) != nil else {
+            throw QCatError("Use 1–63 letters (A–Z) or digits, with single hyphens between groups.")
+        }
+        return name.lowercased()
+    }
+
+    // A legacy pin and a modern pin for the same ID use the same local name.
+    private static func localNameURL(for peerID: String) throws -> URL {
+        try directory().appendingPathComponent(filename(for: peerID))
+            .deletingPathExtension().appendingPathExtension("local-name")
+    }
+
+    static func localName(for peerID: String) throws -> String? {
+        let url = try localNameURL(for: peerID)
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                throw QCatError("The local server name is not a regular file.")
+            }
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            // A malformed optional label must never supply a hostname or invalidate a trusted pin.
+            guard let bytes = try file.read(upToCount: 64), let name = String(data: bytes, encoding: .ascii),
+                  (try? normalizedLocalName(name)) == name else { return nil }
+            return name
+        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+            return nil
+        }
+    }
+
+    private static func clearLocalName(for peerID: String) throws {
+        let url = try localNameURL(for: peerID)
+        if unlink(url.path) != 0 && errno != ENOENT {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
     static func serverURL(for peerID: String) throws -> URL {
         // Keep the legacy path stable for a running extension and old profiles.
         do {
@@ -124,8 +168,9 @@ enum Pairing {
             guard url.lastPathComponent == "server.qpeer" || url.lastPathComponent == filename(for: peer.peerID) else {
                 throw BridgeFailure(error: "The server identity does not match its saved pairing.")
             }
-            // Preserve the exact bytes shown for removal, including any legacy formatting.
-            return Peer(name: peer.name, peerID: peer.peerID, address: peer.address, descriptor: data)
+            // Preserve the exact bytes reviewed for removal or replacement, including legacy formatting.
+            return Peer(name: peer.name, peerID: peer.peerID, address: peer.address, descriptor: data,
+                        localName: try localName(for: peer.id))
         } catch let failure as BridgeFailure {
             throw RejectedServerPin(url: url, digest: hash.finalize(), reason: failure.error)
         }
@@ -134,12 +179,19 @@ enum Pairing {
     private static func checkUnique(_ peers: [Peer]) throws {
         var ids = Set<String>()
         var addresses = Set<String>()
+        var hosts = [String: Bool]()
         for peer in peers {
             guard ids.insert(peer.peerID).inserted else {
                 throw QCatError("This server identity is already paired.")
             }
             guard addresses.insert(peer.address).inserted else {
                 throw QCatError("Another server already uses this tunnel address.")
+            }
+            // iOS can suffix duplicate public names. Explicit local names must be unique.
+            let host = OnDemand.hostname(for: peer.effectiveName)
+            let aliased = peer.localName != nil
+            if let previousAlias = hosts.updateValue(aliased, forKey: host), previousAlias || aliased {
+                throw QCatError("Another server already uses \(host). Choose a different local name.")
             }
         }
     }
@@ -160,7 +212,7 @@ enum Pairing {
             if let peer = try loadPin(at: url) { pins.append((peer, url)) }
         }
         try checkUnique(pins.map(\.peer))
-        return pins.sorted { ($0.peer.name, $0.peer.peerID) < ($1.peer.name, $1.peer.peerID) }
+        return pins.sorted { ($0.peer.effectiveName, $0.peer.id) < ($1.peer.effectiveName, $1.peer.id) }
     }
 
     static func discardRejectedServer(_ expected: RejectedServerPin) throws {
@@ -177,35 +229,91 @@ enum Pairing {
         }
     }
 
-    static func saveServer(_ server: Peer) throws {
+    private static func verifiedServer(_ server: Peer) throws -> Peer {
         let peer = try parseServer(server.descriptor)
         guard peer.peerID == server.peerID, peer.address == server.address, peer.name == server.name else {
             throw QCatError("Server details do not match the descriptor.")
         }
+        return peer
+    }
+
+    private static func validateUpdate(_ peers: [Peer]) throws {
+        try checkUnique(peers)
+        #if os(macOS) && !QCAT_BRIDGE_TEST
+        // Reject collisions before writing a pin, including case-only differences.
+        _ = try OnDemand(servers: peers)
+        #endif
+    }
+
+    static func saveServer(_ server: Peer) throws {
+        let peer = try verifiedServer(server)
         try writer.withLock {
-            let updated = try loadServers() + [peer]
-            try checkUnique(updated)
-            #if os(macOS) && !QCAT_BRIDGE_TEST
-            // Reject collisions before writing a pin, including case-only differences.
-            _ = try OnDemand(servers: updated)
-            #endif
+            try validateUpdate(loadServers() + [peer])
             let root = try directory()
             let dest = root.appendingPathComponent(filename(for: peer.peerID))
             let temp = root.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: temp) }
             try peer.descriptor.write(to: temp, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
+            // An interrupted removal or a missing pin can leave an orphaned alias.
+            try clearLocalName(for: peer.id)
             try FileManager.default.moveItem(at: temp, to: dest)
+        }
+    }
+
+    private static func matches(_ saved: Peer, _ expected: Peer) -> Bool {
+        saved.id == expected.id && saved.descriptor == expected.descriptor &&
+            saved.name == expected.name && saved.address == expected.address && saved.localName == expected.localName
+    }
+
+    private static func updateServer(_ expected: Peer, to peer: Peer, write: (URL) throws -> Void) throws -> [Peer] {
+        try writer.withLock {
+            let pins = try loadServerPins()
+            guard let index = pins.firstIndex(where: { matches($0.peer, expected) }) else {
+                throw QCatError("The saved pairing changed. Try again to reload it.")
+            }
+            var updated = pins.map(\.peer)
+            updated[index] = peer
+            try validateUpdate(updated)
+            try write(pins[index].url)
+            return updated.sorted { ($0.effectiveName, $0.id) < ($1.effectiveName, $1.id) }
+        }
+    }
+
+    static func renameServer(_ expected: Peer, to name: String?) throws -> [Peer] {
+        var peer = expected
+        peer.localName = try normalizedLocalName(name ?? "")
+        peer.needsHostnameSuffix = false
+        return try updateServer(expected, to: peer) { _ in
+            if let alias = peer.localName {
+                try Data(alias.utf8).write(to: localNameURL(for: peer.id),
+                                           options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            } else {
+                try clearLocalName(for: peer.id)
+            }
+        }
+    }
+
+    static func replaceServer(_ expected: Peer, with replacement: Peer) throws -> [Peer] {
+        var peer = try verifiedServer(replacement)
+        guard peer.peerID == expected.peerID else {
+            throw QCatError("A different server identity must be paired separately.")
+        }
+        peer.localName = expected.localName
+        return try updateServer(expected, to: peer) { url in
+            // Readers must see a complete pin at the original URL, including a legacy server.qpeer.
+            try peer.descriptor.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
     }
 
     static func removeServer(_ server: Peer) throws {
         try writer.withLock {
             let url = try serverURL(for: server.peerID)
-            guard let saved = try loadPin(at: url), saved.peerID == server.peerID,
-                  saved.descriptor == server.descriptor else {
+            guard let saved = try loadPin(at: url), matches(saved, server) else {
                 throw QCatError("The saved pairing changed. Try again to reload it.")
             }
             try FileManager.default.removeItem(at: url)
+            // The pin is already gone. A fresh import will also clear the alias before publication.
+            try? clearLocalName(for: server.id)
         }
     }
 }

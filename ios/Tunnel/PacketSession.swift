@@ -110,6 +110,9 @@ final class PacketSession: @unchecked Sendable {
         }
         self.peerID = peerID
         self.identityID = identityID
+        // The app and provider resolve the same local alias from the App
+        // Group. A VPN profile alone cannot assign an arbitrary DNS name.
+        let localName = try Pairing.localName(for: peerID)
         let path = try Pairing.serverURL(for: peerID).path
         let token = UInt(bitPattern: Unmanaged.passUnretained(keys).toOpaque())
         let opened: OpenResult = try keys.publicKey.withUnsafeBytes { bytes in
@@ -125,7 +128,7 @@ final class PacketSession: @unchecked Sendable {
         local = opened.local
         remote = opened.remote
         destinationKey = address.rawValue
-        name = opened.name
+        name = localName ?? opened.name
     }
 
     func setSystemAddress(_ address: String) throws {

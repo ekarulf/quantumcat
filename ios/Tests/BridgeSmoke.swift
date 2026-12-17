@@ -24,6 +24,12 @@ struct BridgeSmoke {
                     let server = try Pairing.parseServer(FileHandle.standardInput.readDataToEndOfFile())
                     try Pairing.saveServer(server)
                     print(try Pairing.descriptor(for: key).peerID)
+                case "--set-alias":
+                    let pins = try Pairing.loadServers()
+                    guard pins.count == 1, let peer = pins.first,
+                          let name = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8)
+                    else { throw QCatError("Expected one test pin and a local name.") }
+                    _ = try Pairing.renameServer(peer, to: Pairing.normalizedLocalName(name))
                 case "--enable", "--disable":
                     guard let key = try DeviceIdentity.load(in: directory) else { throw QCatError("No test identity") }
                     try CLISharing.setEnabled(CommandLine.arguments.last == "--enable",
@@ -172,6 +178,13 @@ struct BridgeSmoke {
             throw QCatError("The bridge accepted a mismatched server pin.")
         }
         try checkPartialStartup(client, server, other)
+        let pins = try Pairing.renameServer(server, to: "alias-test")
+        let named = try PacketSession(peerID: server.peerID, identityID: client.peerID)
+        named.close()
+        guard named.name == "alias-test", let renamed = pins.first(where: { $0.id == server.id }) else {
+            throw QCatError("The tunnel did not use the local hostname.")
+        }
+        _ = try Pairing.renameServer(renamed, to: nil)
         let group = try PacketGroup(peerIDs: [server.peerID, other.peerID], identityID: client.peerID)
         defer { group.close() }
         let session = group.sessions[0]
@@ -321,6 +334,103 @@ struct BridgeSmoke {
         print("Verified uninterrupted TCP streams across live add, disconnect and reconnect.")
     }
 
+    static func checkPinReplacement(_ server: Peer, _ other: Peer, collision: Peer) throws {
+        let legacy = try Pairing.serverURL()
+        let second = try Pairing.serverURL(for: other.peerID)
+        let formatted = server.descriptor + Data("\n".utf8)
+        try formatted.write(to: legacy)
+        guard let saved = try Pairing.loadServer(),
+              var fields = try JSONSerialization.jsonObject(with: server.descriptor) as? [String: Any] else {
+            throw QCatError("Missing replacement fixture.")
+        }
+        fields["Name"] = "renamed"
+        let renamed = try Pairing.parseServer(JSONSerialization.data(withJSONObject: fields))
+        let forged = Peer(name: server.name, peerID: server.peerID, address: server.address, descriptor: renamed.descriptor)
+        let invalid = Peer(name: server.name, peerID: server.peerID, address: server.address, descriptor: Data())
+        guard (try? Pairing.replaceServer(server, with: renamed)) == nil, // Same ID, different file bytes.
+              (try? Pairing.replaceServer(saved, with: other)) == nil,
+              (try? Pairing.replaceServer(saved, with: forged)) == nil,
+              (try? Pairing.replaceServer(saved, with: invalid)) == nil,
+              (try? Pairing.replaceServer(other, with: collision)) == nil,
+              try Data(contentsOf: legacy) == formatted, try Data(contentsOf: second) == other.descriptor else {
+            throw QCatError("A stale, invalid or conflicting replacement changed a pairing.")
+        }
+
+        // A reader with the original file open must still see its complete contents.
+        let reader = try FileHandle(forReadingFrom: legacy)
+        defer { try? reader.close() }
+        let updated = try Pairing.replaceServer(saved, with: renamed)
+        guard try reader.readToEnd() == formatted, try Data(contentsOf: legacy) == renamed.descriptor,
+              try Pairing.serverURL(for: renamed.peerID) == legacy, try Data(contentsOf: second) == other.descriptor,
+              updated.map(\.descriptor) == (try Pairing.loadServers()).map(\.descriptor),
+              (try? Pairing.replaceServer(saved, with: server)) == nil else {
+            throw QCatError("Replacement lost the legacy path, changed another pin or accepted a stale review.")
+        }
+        _ = try Pairing.replaceServer(renamed, with: server)
+        print("Verified atomic pin replacement, stale reviews, identity and address checks.")
+    }
+
+    static func checkLocalNames(_ server: Peer, _ other: Peer) throws {
+        let longest = String(repeating: "a", count: 63)
+        guard try Pairing.normalizedLocalName(" \n") == nil,
+              try Pairing.normalizedLocalName(" 9 ") == "9",
+              try Pairing.normalizedLocalName(longest) == longest else {
+            throw QCatError("Local name validation rejected valid input.")
+        }
+        for bad in ["-a", "a-", "a--b", "a_b", "a b", "host.qcat.internal", "../name", "é", "K", longest + "a"] {
+            if (try? Pairing.renameServer(server, to: bad)) != nil {
+                throw QCatError("Accepted an invalid local name.")
+            }
+        }
+        let legacy = try Pairing.serverURL()
+        let files = FileManager.default
+        let before = try files.attributesOfItem(atPath: legacy.path)[.systemFileNumber] as? NSNumber
+        let updated = try Pairing.renameServer(server, to: "  Rack-A \n")
+        guard let alias = try Pairing.loadServer(), alias.name == server.name, alias.localName == "rack-a",
+              alias.hostname == "rack-a.qcat.internal", alias.displayName.hasPrefix("rack-a · "),
+              updated.first(where: { $0.id == server.id })?.localName == "rack-a",
+              try Pairing.localName(for: server.id) == "rack-a", try Pairing.localName(for: other.id) == nil,
+              try Data(contentsOf: legacy) == server.descriptor, before != nil,
+              try files.attributesOfItem(atPath: legacy.path)[.systemFileNumber] as? NSNumber == before,
+              (try? Pairing.renameServer(server, to: "stale")) == nil,
+              (try? Pairing.removeServer(server)) == nil,
+              (try? Pairing.replaceServer(server, with: server)) == nil,
+              (try? Pairing.renameServer(other, to: "RACK-A")) == nil,
+              (try? Pairing.renameServer(alias, to: other.name)) == nil else {
+            throw QCatError("A local rename altered a pin, accepted a stale operation or collided with another server.")
+        }
+        guard var fields = try JSONSerialization.jsonObject(with: server.descriptor) as? [String: Any] else {
+            throw QCatError("Missing descriptor for local name test.")
+        }
+        fields["Name"] = "Cloud_Name"
+        let copy = try Pairing.parseServer(JSONSerialization.data(withJSONObject: fields))
+        _ = try Pairing.replaceServer(alias, with: copy)
+        guard let replaced = try Pairing.loadServer(), replaced.localName == "rack-a", replaced.name == copy.name,
+              replaced.descriptor == copy.descriptor, (try? Pairing.renameServer(alias, to: nil)) == nil else {
+            throw QCatError("An updated public descriptor lost its local name or allowed a stale rename.")
+        }
+        _ = try Pairing.renameServer(replaced, to: nil)
+        guard try Pairing.loadServer()?.hostname == "cloud-name.qcat.internal",
+              try Pairing.localName(for: server.id) == nil,
+              (try? Pairing.renameServer(other, to: "cloud-name")) == nil else {
+            throw QCatError("Resetting a local name failed to restore the normalized public hostname.")
+        }
+        _ = try Pairing.replaceServer(copy, with: server)
+        let second = try Pairing.serverURL(for: other.id)
+        _ = try Pairing.renameServer(other, to: "second")
+        guard let named = try Pairing.loadPin(at: second), named.localName == "second" else {
+            throw QCatError("A local name failed to persist on a non-legacy pairing.")
+        }
+        try Pairing.removeServer(named)
+        guard try Pairing.localName(for: other.id) == nil else { throw QCatError("Unpairing left a local name.") }
+        try Pairing.saveServer(other)
+        _ = try Pairing.renameServer(other, to: "orphan")
+        try files.removeItem(at: second) // Simulate a missing pin with its old sidecar still present.
+        try Pairing.saveServer(other)
+        guard try Pairing.localName(for: other.id) == nil else { throw QCatError("Reimport revived a stale alias.") }
+        print("Verified local DNS names, persistence, conflicts, stale actions, public updates, resets and reimport.")
+    }
+
     static func checkPairings(_ server: Peer, _ other: Peer) throws {
         // Simulate an existing installation. An upgrade must leave this path
         // usable for a running provider, even after a second server is added.
@@ -354,6 +464,8 @@ struct BridgeSmoke {
         guard (try? Pairing.saveServer(forged)) == nil else { throw QCatError("Accepted inconsistent metadata.") }
 
         try Pairing.saveServer(other)
+        try checkPinReplacement(server, other, collision: collision)
+        try checkLocalNames(server, other)
         try server.descriptor.write(to: second)
         do {
             _ = try Pairing.loadServers()

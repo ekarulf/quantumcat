@@ -63,9 +63,13 @@ See [Pair and connect](#pair-and-connect) for the steps.
 - Removing a local pairing leaves its iCloud copy available for review.
   **Remove from iCloud** removes only the shared copy. Neither operation
   revokes a device on the server.
-- Under **Paired on This Device**, use **Add to iCloud** to restore a copy or
-  **Details Differ** to replace it with your verified local version. To
-  accept a changed iCloud copy, remove the local pairing and review it again.
+- Under **Paired on This Device**, choose **Details Differ** to compare two
+  copies of the same server. **Use iCloud Copy** replaces the local details
+  while keeping your pairing. **Use This Device’s Copy** replaces the shared
+  copy. Use **Add to iCloud** to restore a missing shared copy.
+- Disconnect the affected server before changing its local details. Changing
+  a hostname in the saved VPN profile also requires turning off VPN On Demand
+  and disconnecting the VPN. You can enable it again after the change.
 - Turning sync off leaves existing copies in iCloud. Enabling it again
   offers all local pairings for upload again. After an account change,
   enable sync explicitly for the new account.
@@ -221,10 +225,19 @@ If a saved pairing is damaged, disconnect and confirm **Remove invalid
 server file**. Once the remaining pairings load, QuantumCat updates its
 inactive profiles for this device. Verify the server again to restore access.
 
-With On Demand off and the VPN disconnected, open **Pairing details** and tap **Remove this server**
-to remove its pairing and update the saved VPN configuration. The phone
-identity and other pairings remain. To revoke access, run
-`qcat peer remove phone` on that server, using the correct alias.
+Open a server’s **Pairing details** and tap **Rename Locally**. For example,
+`desk` changes the name and hostname to `desk.qcat.internal` on this device.
+The name stays local even when you choose **Use iCloud Copy**. Clear the
+field and save to restore the server’s name.
+
+Tap **Remove this server** in the same section to forget a pairing on this
+device. The phone identity, other pairings and iCloud copy remain. To revoke
+access, run `qcat peer remove phone` on that server, using the correct alias.
+
+An inactive server outside the saved VPN list can be renamed or removed
+while others stay connected. For a server in the saved list, turn off VPN
+On Demand and disconnect the VPN before changing its hostname or removing
+it. You can enable On Demand again afterward.
 
 ## Keys and traffic
 

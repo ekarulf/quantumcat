@@ -31,6 +31,7 @@ struct PeerSyncLifecycle: ViewModifier {
 struct PeerSyncView: View {
     @ObservedObject var sync: PeerSync
     let servers: [Peer]
+    let useCloud: @MainActor (Peer, Peer) async throws -> Void
     let review: (Peer) -> Void
 
     private enum Prompt {
@@ -42,7 +43,7 @@ struct PeerSyncView: View {
             switch self {
             case .enable: "Sync servers with iCloud?"
             case .remove: "Remove this server from iCloud?"
-            case .replace: "Replace server details in iCloud?"
+            case .replace: "Which copy do you want to keep?"
             }
         }
     }
@@ -121,6 +122,7 @@ struct PeerSyncView: View {
             case .remove(let peer):
                 Button("Remove from iCloud", role: .destructive) { update(.remove(peer)) }
             case .replace(let local, let remote):
+                Button("Use iCloud Copy") { update(.useCloud(remote, replacing: local, apply: useCloud)) }
                 Button("Use This Device’s Copy") { update(.publish(local, replacing: remote)) }
             }
             Button("Cancel", role: .cancel) {}
@@ -131,7 +133,10 @@ struct PeerSyncView: View {
             case .remove(let peer):
                 Text("Remove \(peer.displayName) from the shared list? This keeps every device’s pairing and access unchanged.")
             case .replace(let local, let remote):
-                Text("Replace \(remote.displayName) at \(remote.address) with \(local.displayName) at \(local.address)? To use the iCloud copy here, cancel, remove the local pairing, then review the server again.")
+                let difference = local.name == remote.name && local.address == remote.address
+                    ? "The network endpoints differ. The server ID and IPv6 address match."
+                    : "Both copies have the same server ID."
+                Text("This device\n\(local.name) · \(local.address)\n\niCloud\n\(remote.name) · \(remote.address)\n\n\(difference) Choose iCloud to update only this device, or this device to replace the shared copy. Local names stay private.")
             }
         }
     }
@@ -144,6 +149,7 @@ struct PeerSyncView: View {
                 if copy.descriptor != peer.descriptor,
                    copy.descriptor != (try? Pairing.parseServer(peer.descriptor))?.descriptor {
                     Button("Details Differ…") { prompt = .replace(peer, copy) }
+                        .accessibilityIdentifier("icloud.resolve.\(peer.id)")
                 } else {
                     Image(systemName: "checkmark.icloud").accessibilityLabel("In iCloud")
                 }
@@ -165,5 +171,88 @@ struct PeerSyncView: View {
 
     private func update(_ change: PeerSync.Change) {
         Task { await sync.sync(servers: servers, change: change) }
+    }
+}
+
+struct RenamePeerButton: View {
+    let peer: Peer
+    let rename: @MainActor (String?) async throws -> Void
+    @State private var editing = false
+    @State private var draft = ""
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        Button("Rename Locally…", systemImage: "pencil") {
+            draft = peer.localName ?? ""
+            error = nil
+            editing = true
+        }
+        .accessibilityIdentifier("server.rename")
+        .sheet(isPresented: $editing) {
+            NavigationStack {
+                Form {
+                    Section {
+                        LabeledContent("Server name", value: peer.name)
+                        TextField("Local name", text: $draft, prompt: Text("Use server name"))
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.asciiCapable)
+                            #endif
+                            .accessibilityIdentifier("server.localName")
+                            .onChange(of: draft) { error = nil }
+                        if let label = try? Pairing.normalizedLocalName(draft) {
+                            Text("\(label).qcat.internal").font(.body.monospaced()).textSelection(.enabled)
+                        } else if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text("Use 1–63 letters or digits with single hyphens between them.")
+                                .foregroundStyle(.orange)
+                        }
+                        if peer.localName != nil {
+                            Button("Use Server Name") { draft = "" }
+                        }
+                    } footer: {
+                        Text("Changes the name and .qcat.internal hostname on this device only. Leave the name blank to remove the local override.")
+                        #if os(macOS)
+                        Text("Shared qcat sessions using the old name may disconnect. Command-line exports will use the new name.")
+                        #endif
+                    }
+                    if let error { Text(error).foregroundStyle(.orange) }
+                }
+                .formStyle(.grouped)
+                .navigationTitle("Rename Locally")
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { editing = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") {
+                            saving = true
+                            Task {
+                                defer { saving = false }
+                                do {
+                                    try await rename(Pairing.normalizedLocalName(draft))
+                                    editing = false
+                                } catch { self.error = error.localizedDescription }
+                            }
+                        }
+                        .disabled(!canSave)
+                    }
+                }
+            }
+            .disabled(saving)
+            .interactiveDismissDisabled(saving)
+            #if os(macOS)
+            .frame(width: 460, height: 360)
+            #endif
+        }
+    }
+
+    private var canSave: Bool {
+        do { return try Pairing.normalizedLocalName(draft) != peer.localName }
+        catch { return false }
     }
 }

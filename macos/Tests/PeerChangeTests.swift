@@ -100,6 +100,17 @@ extension OnDemandTests {
         precondition(!final.shouldStop(after: .disconnect(identity: local, peer: mini.peerID)))
         precondition(!PeerChangeReply(reports: [:], stop: true).shouldStop(after: removal))
         let both = [mini.peerID: report, office.peerID: report]
+        // The app last saw a failed mini, but a Shortcut has since added it.
+        // Only the fresh response can authorize a pairing edit.
+        func canReplaceMini(_ data: Data?) -> Bool {
+            PairingPolicy.editRestriction(mini, changesSelection: false, idle: false,
+                                          active: PairingPolicy.liveReports(data)?.memberIDs,
+                                          saved: [mini.id], onDemand: true) == nil
+        }
+        let before = try encoder.encode(final.reports)
+        let after = try encoder.encode(both)
+        precondition(canReplaceMini(before) && !canReplaceMini(after))
+        precondition(!canReplaceMini(nil) && !canReplaceMini(Data("{}".utf8)) && !canReplaceMini(Data("bad".utf8)))
         precondition(!PeerChangeReply(reports: both, stop: true).shouldStop(after: removal))
         precondition(!PeerChangeReply(reports: final.reports).shouldStop(after: removal))
         precondition(!PeerChangeReply(reports: final.reports, stop: true, error: "Busy").shouldStop(after: removal))

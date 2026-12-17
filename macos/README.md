@@ -41,6 +41,9 @@ provision the same CloudKit container for both apps and set
 `QCAT_ICLOUD_CONTAINER` in each app’s `Config/Local.xcconfig`. Leave it
 blank to build without iCloud. Enable **This Mac → iCloud → Sync Server List**
 on the Mac and **iCloud → Sync Server List** on the phone or tablet.
+If details differ for the same server, open **Paired on This Device → Details
+Differ**. Choose **Use iCloud Copy** to update this Mac, or **Use This
+Device’s Copy** to update iCloud.
 Synced servers need local verification and each device still needs its own
 server authorization.
 
@@ -134,6 +137,25 @@ to stop only the shared CLI sessions for mini. Use `qcat --app=false status`
 and `qcat --app=false down mini` for standalone sessions. This works even
 when both stores use the same server name. Neither command controls the
 Mac VPN.
+
+## Rename or remove a server on this Mac
+
+Select the server in the sidebar. Under **Pairing**, choose **Rename Locally**.
+For example, `desk` gives this Mac the hostname `desk.qcat.internal` and
+lets you use `desk` with `qcat --app`. The public server name and iCloud
+copy stay unchanged. Clear the field and save to use the public name again.
+
+Shared CLI sessions using the old name can stop on their next pairing check.
+Reconnect with the new name. A descriptor exported with
+`qcat --app peer show desk` contains the local name.
+
+**Remove Server** forgets the Mac pairing and leaves the iCloud copy and
+server authorization in place.
+
+An inactive server outside the saved VPN list can be renamed or removed
+while others stay connected. For a server in the saved list, turn off VPN
+On Demand and disconnect the VPN before changing its hostname or removing
+it. You can enable On Demand again afterward.
 
 ## Connect individual servers
 
@@ -239,6 +261,11 @@ After building the bridge, run `./macos/Tests/run.sh`. This tests the real
 Network Extension rule objects and DNS packets in memory without saving VPN
 settings. Run `./ios/Tests/run-bridge.sh --enclave` for the shared hardware
 identity, authenticated sessions, and renewal against temporary local servers.
+
+On **This Mac** and on a server page, hide and show the sidebar with the
+toolbar button and Control-Command-S. The button should stay beside the title
+throughout the animation, with no overflow chevrons at the right edge.
+Check that the selected page and the sidebar width are preserved.
 
 For an end-to-end check on a signed Mac, start disconnected with On Demand
 enabled. Open an unrelated website and confirm the VPN stays idle. Then open

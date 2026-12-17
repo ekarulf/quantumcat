@@ -17,6 +17,24 @@ struct OnDemandTests {
         let local = "qpeer:" + String(repeating: "C", count: 52)
         try checkCLISharing(local: local, other: mini.peerID)
         let servers = [office, mini]
+        // An unrelated pairing can be edited without stopping a live VPN.
+        func restriction(_ peer: Peer, selection: Bool = true, idle: Bool = false,
+                         active: Set<String>? = [mini.id], onDemand: Bool = true) -> String? {
+            PairingPolicy.editRestriction(peer, changesSelection: selection, idle: idle,
+                                          active: active, saved: [mini.id], onDemand: onDemand)
+        }
+        precondition(restriction(office) == nil)
+        precondition(restriction(office, active: nil) != nil)
+        precondition(restriction(office, active: [office.id]) != nil)
+        precondition(restriction(mini, selection: false) != nil)
+        precondition(restriction(mini, selection: false, active: [office.id]) == nil)
+        precondition(restriction(mini, active: [office.id], onDemand: false) != nil)
+        precondition(restriction(mini, idle: true) != nil)
+        precondition(restriction(mini, idle: true, onDemand: false) == nil)
+        var aliased = office
+        aliased.localName = "desk"
+        let localNames = OnDemand.distinguish([aliased], suffixed: [office.id])
+        precondition(localNames[0].hostname == "desk.qcat.internal")
         let policy = try OnDemand(servers: servers)
         try checkPeerChanges(local: local, mini: mini, office: office)
         precondition(policy.domains == ["mini.qcat.internal", "my-office.qcat.internal"])

@@ -50,7 +50,7 @@ extension BridgeSmoke {
         // Legacy pins may retain arbitrary JSON formatting. Only send the
         // canonical public descriptor returned by the same parser as imports.
         let legacy = Peer(name: server.name, peerID: server.peerID, address: server.address,
-                          descriptor: server.descriptor + Data("\n".utf8))
+                          descriptor: server.descriptor + Data("\n".utf8), localName: "private-alias")
         await first.enable(servers: [legacy])
         guard first.enabled, first.error == nil, let initial = cloud.data,
               let catalog = try JSONSerialization.jsonObject(with: initial) as? [String: Any],
@@ -104,6 +104,39 @@ extension BridgeSmoke {
         guard cloud.data == updated else { throw QCatError("A stale removal deleted a replacement descriptor.") }
 
         let writes = cloud.writes
+        // The other device changed the record after the first device opened
+        // the comparison. Applying that stale choice must not touch the file.
+        try Pairing.saveServer(server)
+        let apply: @MainActor (Peer, Peer) async throws -> Void = { expected, copy in
+            _ = try Pairing.replaceServer(expected, with: copy)
+        }
+        await first.sync(servers: [server], change: .useCloud(server, replacing: server, apply: apply))
+        guard first.error != nil, try Pairing.loadServers().map(\.descriptor) == [server.descriptor] else {
+            throw QCatError("Applied an iCloud copy that changed after review.")
+        }
+        await first.sync(servers: [server], change: .useCloud(other, replacing: server, apply: apply))
+        guard first.error != nil, try Pairing.loadServers().map(\.descriptor) == [server.descriptor] else {
+            throw QCatError("Replaced a local server with another identity.")
+        }
+        cloud.offline = true
+        await first.sync(servers: [server], change: .useCloud(changed, replacing: server, apply: apply))
+        guard first.error != nil, try Pairing.loadServers().map(\.descriptor) == [server.descriptor] else {
+            throw QCatError("An offline replacement accepted a stale cached descriptor.")
+        }
+        cloud.offline = false
+        let named = try Pairing.renameServer(server, to: "home").first!
+        await first.sync(servers: [named], change: .useCloud(changed, replacing: named, apply: apply))
+        let downloaded = try Pairing.loadServers()
+        guard first.error == nil, downloaded.map(\.descriptor) == [changed.descriptor],
+              downloaded.first?.hostname == "home.qcat.internal" else {
+            throw QCatError("The reviewed iCloud copy did not replace the local pairing.")
+        }
+        await first.sync(servers: downloaded)
+        guard first.error == nil, cloud.writes == writes, cloud.data == updated else {
+            throw QCatError("Using the iCloud copy or refreshing afterward rewrote the catalog.")
+        }
+        try Pairing.removeServer(downloaded[0])
+        print("Verified local-only adoption of a reviewed iCloud copy, stale checks and no write-back.")
         let invalid: [Data] = [
             Data("broken".utf8),
             Data(#"{"version":2,"servers":[]}"#.utf8),
