@@ -143,3 +143,57 @@ func TestFilterBoundsDeniedWork(t *testing.T) {
 		t.Fatalf("failed to bound denied reads: %d bytes, %v", len(got), err)
 	}
 }
+
+func TestMeshFrameBoundaries(t *testing.T) {
+	src, dst := key.NewNode().Public(), key.NewNode().Public()
+	login := filterTestLogin(key.NewNode().Public())
+	watch := filterTestFrame(derp.FrameWatchConns, nil)
+	body := dst.AppendTo(src.AppendTo(nil))
+	packet := filterTestFrame(derp.FrameForwardPacket, append(body, make([]byte, derp.MaxPacketSize)...))
+	header := func(n uint32) []byte { return binary.BigEndian.AppendUint32([]byte{byte(derp.FrameForwardPacket)}, n) }
+	for _, tc := range []struct {
+		name     string
+		frames   [][]byte
+		accepted int
+	}{
+		{"full", [][]byte{login, watch, packet}, 3},
+		{"no watch", [][]byte{login, packet}, 1},
+		{"watch twice", [][]byte{login, watch, watch}, 2},
+		{"short", [][]byte{login, watch, header(2*derp.KeyLen - 1)}, 2},
+		{"long", [][]byte{login, watch, header(2*derp.KeyLen + derp.MaxPacketSize + 1)}, 2},
+		{"partial", [][]byte{login, watch, packet[:len(packet)-1]}, 2},
+		{"close", [][]byte{login, watch, filterTestFrame(derp.FrameClosePeer, src.AppendTo(nil))}, 2},
+		{"send", [][]byte{login, watch, filterTestFrame(derp.FrameSendPacket, body)}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := 0
+			f := &frameFilter{r: bufio.NewReader(bytes.NewReader(bytes.Join(tc.frames, nil))), mesh: true, allowed: func(a, b key.NodePublic, size int) bool {
+				n++
+				if a != src || b != dst || size != derp.MaxPacketSize {
+					t.Fatal("wrong original endpoints or size")
+				}
+				return true
+			}}
+			got, err := io.ReadAll(f)
+			if (err == nil) != (tc.accepted == len(tc.frames)) || !bytes.Equal(got, bytes.Join(tc.frames[:tc.accepted], nil)) || n != max(0, tc.accepted-2) {
+				t.Fatalf("read %d bytes with %d callbacks, error %v", len(got), n, err)
+			}
+		})
+	}
+}
+
+func TestMeshRegistryRevocation(t *testing.T) {
+	p := newPolicy(nil)
+	server, client := key.NewNode().Public(), key.NewNode().Public()
+	p.registry.Store(&map[key.NodePublic]bool{server: true})
+	if !p.allowForward(server, client, 12) || !p.allowForward(client, server, 12) {
+		t.Fatal("missing registry grant")
+	}
+	p.registry.Store(nil)
+	if p.allowForward(client, server, 12) || p.allowForward(server, client, 12) {
+		t.Fatal("stale registry grant")
+	}
+	if p.registered.in.Load()+p.registered.out.Load() != 0 || p.forwarded.Load() != 2 || p.denied.Load() != 2 {
+		t.Fatal("incorrect forwarding counters")
+	}
+}

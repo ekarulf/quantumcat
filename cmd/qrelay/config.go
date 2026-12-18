@@ -23,16 +23,19 @@ import (
 )
 
 type config struct {
+	RegistryURL       string
+	RegistryTokenFile string
+	registryToken     string
 	Hostname          string
 	Listen            string
 	STUN              string
 	StateDir          string
 	PeersDir          string
 	MapFile           string
-	RegistryURL       string
-	RegistryTokenFile string
-	registryToken     string
 	publicMap         []byte
+	MeshPeers         []string
+	MeshKey           string `json:"-" yaml:"-"`
+	meshPSKFile       string
 	Servers           []string
 	Nodes             map[key.NodePublic]string
 }
@@ -87,11 +90,17 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf("derp_map: %w", err)
 		}
 	}
+	if err := cfg.loadMesh(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
 	if err := cfg.loadNodes(); err != nil {
 		return nil, err
 	}
 	if err := cfg.loadRegistry(filepath.Dir(path)); err != nil {
 		return nil, err
+	}
+	if cfg.MeshKey != "" && strings.EqualFold(cfg.registryToken, cfg.MeshKey) {
+		return nil, errors.New("mesh and registry require distinct keys")
 	}
 	return cfg, nil
 }
@@ -101,7 +110,7 @@ func validHostname(host string) bool {
 	return err != nil && host != "" && strings.Trim(host, ".") == host && dnsname.ValidHostname(host) == nil
 }
 
-// Read a single mapping of strings and a list of literal IDs. Inspecting
+// Read a single mapping of strings and lists of literal strings. Inspecting
 // the nodes avoids YAML's implicit conversion of numbers or nulls to strings.
 func (c *config) decode(r io.Reader) error {
 	dec := yaml.NewDecoder(r)
@@ -119,7 +128,8 @@ func (c *config) decode(r io.Reader) error {
 	fields := map[string]*string{
 		"hostname": &c.Hostname, "listen": &c.Listen, "stun": &c.STUN,
 		"state_dir": &c.StateDir, "peers_dir": &c.PeersDir, "derp_map": &c.MapFile,
-		"registry_url": &c.RegistryURL, "registry_token_file": &c.RegistryTokenFile,
+		"mesh_psk_file": &c.meshPSKFile,
+		"registry_url":  &c.RegistryURL, "registry_token_file": &c.RegistryTokenFile,
 	}
 	seen := make(map[string]bool)
 	for i := 0; i < len(root.Content); i += 2 {
@@ -131,15 +141,19 @@ func (c *config) decode(r io.Reader) error {
 			return fmt.Errorf("line %d: duplicate field %q", k.Line, k.Value)
 		}
 		seen[k.Value] = true
-		if k.Value == "servers" {
-			if v.Kind != yaml.SequenceNode {
-				return errors.New("servers must be a list of qpeer IDs")
+		if k.Value == "servers" || k.Value == "mesh_peers" {
+			dest := &c.Servers
+			if k.Value == "mesh_peers" {
+				dest = &c.MeshPeers
 			}
-			for _, id := range v.Content {
-				if id.Kind != yaml.ScalarNode || id.ShortTag() != "!!str" {
-					return fmt.Errorf("line %d: expected a qpeer ID", id.Line)
+			if v.Kind != yaml.SequenceNode || len(v.Content) == 0 {
+				return fmt.Errorf("%s must be a nonempty list of strings", k.Value)
+			}
+			for _, item := range v.Content {
+				if item.Kind != yaml.ScalarNode || item.ShortTag() != "!!str" {
+					return fmt.Errorf("line %d: expected a string in %s", item.Line, k.Value)
 				}
-				c.Servers = append(c.Servers, id.Value)
+				*dest = append(*dest, item.Value)
 			}
 			continue
 		}
@@ -150,8 +164,11 @@ func (c *config) decode(r io.Reader) error {
 		if v.Kind != yaml.ScalarNode || v.ShortTag() != "!!str" {
 			return fmt.Errorf("line %d: %s must be a string", v.Line, k.Value)
 		}
+		if k.Value == "mesh_psk_file" && (strings.TrimSpace(v.Value) == "" || strings.ContainsRune(v.Value, 0)) {
+			return errors.New("mesh_psk_file requires a file path")
+		}
 		if (k.Value == "registry_url" || k.Value == "registry_token_file") && strings.TrimSpace(v.Value) == "" {
-			return fmt.Errorf("line %d: empty %s", v.Line, k.Value)
+			return fmt.Errorf("line %d: empty %s", k.Line, k.Value)
 		}
 		*dest = v.Value
 	}

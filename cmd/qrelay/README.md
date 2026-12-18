@@ -142,6 +142,49 @@ For the example above, pass
 `--derp-map https://relay.example.com/derpmap.json --region 901`
 to `qcat serve`. A server starting with this setting needs access to that URL.
 
+## Mesh two or more relays
+
+An optional mesh delivers packets when the two endpoints connect to different
+relays. Each relay watches its neighbors' live client registrations. A forwarded
+packet can go one hop, so list every other member on each relay. Give all
+members the same trusted server exports and registry policy. Each member
+checks its own policy on every packet, including packets from another relay.
+
+Add these top-level settings to the first relay, and use the first relay's
+hostname in the second relay's list.
+
+```yaml
+mesh_peers: [second.example.com]
+mesh_psk_file: mesh.psk
+```
+
+Use DNS names with an optional port (default 443). Both settings are required
+to enable the mesh. Omit both to disable it. The relay connects over HTTPS to
+`/derp/mesh` on the existing listener. The remote TLS certificate must match
+the configured name. Native DERP authenticates the watch and forwarded packets
+with a separate shared secret.
+
+Generate 32 random bytes once with `openssl rand -hex 32` under a restrictive
+umask and redirect the result straight into a new private file. Securely
+install the same file on each member. On Unix the service user must own the
+file with mode 0400 or 0600. Relative paths resolve beside the YAML. Keep the
+key out of the public map, logs, registry, and peer exports. Every key holder
+can observe client presence and assert original packet addresses. Rotate the
+key on every member if a member leaves or the secret is exposed.
+
+Run `-check` as the service user, then restart one relay at a time. A peer
+that is temporarily unavailable does not prevent local service. Watchers
+retry and rebuild routes when it returns. Check for `watch=ready` on both
+sides. Test a paired session with the server and client constrained to
+opposite relays, then reverse the direction. A successful HTTPS probe alone
+does not verify forwarding.
+
+For opposite preferences, list the same hosts in two regions, reversing the
+node order and giving each entry a unique node name and the correct region
+ID. Clients use the ordered list embedded in the server export. Distribute a
+fresh verified export after changing that list. A server fetching a map from
+its local relay needs that listener available at startup.
+
 ## Use and monitor
 
 Configure the approved qcat server separately with `--derp-map` and
@@ -158,9 +201,13 @@ grants share one `server=registry` counter pair to keep their identities out
 of the log. Counters include packets for offline destinations and exclude transport
 overhead. Use them for diagnostics. They do not measure delivery or billed
 network traffic. `denied_packets` counts policy drops across all clients.
+The receiving relay counts `mesh_admitted_packets` separately so per-server
+payload totals only accrue at the originating relay.
 
 The policy restricts forwarding. Unpaired clients can still connect and
 send traffic toward approved servers, so monitor resource use. The current
 implementation caps simultaneous TCP connections at 512, closes streams
-after 64 consecutive policy drops, and rejects mesh commands and unknown
-client frame types. Run `go test -race ./cmd/qrelay` when upgrading Tailscale.
+after 64 consecutive policy drops, and rejects mesh commands on public client
+streams. The mesh endpoint only accepts native watches, forwarding, and
+bounded keepalive controls. Neither endpoint accepts remote client eviction
+or unknown frames. Run `go test -race ./cmd/qrelay` when upgrading Tailscale.

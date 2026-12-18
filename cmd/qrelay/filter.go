@@ -21,10 +21,12 @@ func filterFrames(r *bufio.Reader, allowed func(src, dst key.NodePublic, size in
 }
 
 type frameFilter struct {
-	r       *bufio.Reader
-	allowed func(key.NodePublic, key.NodePublic, int) bool
-	src     key.NodePublic
-	started bool
+	r        *bufio.Reader
+	allowed  func(key.NodePublic, key.NodePublic, int) bool
+	src      key.NodePublic
+	started  bool
+	mesh     bool // separate native mesh endpoint only
+	watching bool
 
 	header  [derp.FrameHeaderLen]byte
 	frame   []byte // reusable storage for one length-checked frame
@@ -62,7 +64,7 @@ func (f *frameFilter) nextFrame() ([]byte, error) {
 	}
 	typ := derp.FrameType(f.header[0])
 	size := binary.BigEndian.Uint32(f.header[1:])
-	if !validClientFrame(typ, size, f.started) {
+	if !f.validFrame(typ, size) {
 		return nil, fmt.Errorf("invalid DERP client frame type %d length %d", typ, size)
 	}
 
@@ -86,21 +88,36 @@ func (f *frameFilter) nextFrame() ([]byte, error) {
 		if f.allowed == nil || !f.allowed(f.src, dst, len(body)-derp.KeyLen) {
 			return nil, nil
 		}
+	case derp.FrameWatchConns:
+		// One frame per read ensures derpserver checks the mesh key on
+		// WatchConns before a subsequent ForwardPacket can be consumed.
+		f.watching = true
+	case derp.FrameForwardPacket:
+		src := key.NodePublicFromRaw32(mem.B(body[:derp.KeyLen]))
+		dst := key.NodePublicFromRaw32(mem.B(body[derp.KeyLen : 2*derp.KeyLen]))
+		if f.allowed == nil || !f.allowed(src, dst, len(body)-2*derp.KeyLen) {
+			return nil, nil
+		}
 	}
 	return f.frame, nil
 }
 
-// Match the pinned derpserver's recvClientKey, recvPacket and control frame
-// bounds. Mesh commands, a second identity, and unknown types fail closed.
-func validClientFrame(typ derp.FrameType, size uint32, started bool) bool {
-	if !started {
+// Control frames are deliberately restricted on both endpoints. In
+// particular a mesh peer cannot issue ClosePeer or a normal SendPacket.
+func (f *frameFilter) validFrame(typ derp.FrameType, size uint32) bool {
+	if !f.started {
 		return typ == derp.FrameClientInfo && size >= derp.KeyLen+derp.NonceLen && size <= 256<<10
 	}
+	if f.mesh && !f.watching {
+		return typ == derp.FrameWatchConns && size == 0
+	}
 	switch typ {
+	case derp.FrameForwardPacket:
+		return f.mesh && size >= 2*derp.KeyLen && size <= 2*derp.KeyLen+derp.MaxPacketSize
 	case derp.FrameSendPacket:
-		return size >= derp.KeyLen && size <= derp.KeyLen+derp.MaxPacketSize
+		return !f.mesh && size >= derp.KeyLen && size <= derp.KeyLen+derp.MaxPacketSize
 	case derp.FrameNotePreferred:
-		return size == 1
+		return !f.mesh && size == 1
 	case derp.FramePing:
 		return size >= 8 && size <= 1000
 	case derp.FramePong:

@@ -21,12 +21,18 @@ import (
 	"golang.org/x/crypto/acme/autocert"
 	"golang.org/x/net/netutil"
 	"tailscale.com/derp/derpserver"
+	"tailscale.com/envknob"
 	"tailscale.com/net/stunserver"
 	"tailscale.com/types/key"
 	"tailscale.com/types/logger"
 )
 
 func main() {
+	// Disable inherited debug settings before initiating mesh connections.
+	envknob.Setenv("TS_DEBUG_USE_DERP_HTTP", "false")
+	if err := os.Unsetenv("SSLKEYLOGFILE"); err != nil {
+		log.Fatal(err)
+	}
 	path := flag.String("config", "qrelay.yaml", "path to the relay YAML file")
 	check := flag.Bool("check", false, "validate configuration and trusted exports without starting listeners")
 	flag.Parse()
@@ -90,6 +96,12 @@ func serve(ctx context.Context, cfg *config) error {
 	defer s.Close()
 	s.SetTCPWriteTimeout(2 * time.Second)
 	mux := http.NewServeMux()
+	if len(cfg.MeshPeers) != 0 {
+		if err := s.SetMeshKey(cfg.MeshKey); err != nil || !s.HasMeshKey() {
+			return errors.New("invalid mesh key")
+		}
+		mux.Handle(meshPath, meshHandler(s, p))
+	}
 	registerMap(mux, cfg.publicMap)
 	mux.Handle("/derp", relayHandler(s, p.allow))
 	mux.HandleFunc("/derp/probe", derpserver.ProbeHandler)
@@ -131,6 +143,11 @@ func serve(ctx context.Context, cfg *config) error {
 	errs := make(chan error, 2)
 	go func() { errs <- stun.Serve() }()
 	go func() { errs <- web.ServeTLS(netutil.LimitListener(ln, 512), "", "") }()
+	stopMesh, err := startMesh(ctx, s, cfg.MeshPeers)
+	if err != nil {
+		return err
+	}
+	defer stopMesh()
 	log.Printf("serving DERP on %s with %d authorized servers", ln.Addr(), len(cfg.Nodes))
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()

@@ -14,6 +14,7 @@ type policy struct {
 	registry   atomic.Pointer[map[key.NodePublic]bool]
 	registered usage
 	denied     atomic.Uint64
+	forwarded  atomic.Uint64
 }
 
 type usage struct {
@@ -33,6 +34,16 @@ func newPolicy(nodes map[key.NodePublic]string) *policy {
 // Check each complete SendPacket after upstream DERP authentication.
 // Count admitted payload bytes, even if the destination is offline.
 func (p *policy) allow(src, dst key.NodePublic, size int) bool {
+	return p.admit(src, dst, size, false)
+}
+
+// Recheck the original endpoints against the receiving relay's current
+// snapshot. Only the originating relay accounts per-server payload bytes.
+func (p *policy) allowForward(src, dst key.NodePublic, size int) bool {
+	return p.admit(src, dst, size, true)
+}
+
+func (p *policy) admit(src, dst key.NodePublic, size int, forwarded bool) bool {
 	from, to := p.servers[src], p.servers[dst]
 	if nodes := p.registry.Load(); nodes != nil {
 		if from == nil && (*nodes)[src] {
@@ -45,6 +56,10 @@ func (p *policy) allow(src, dst key.NodePublic, size int) bool {
 	if from == nil && to == nil {
 		p.denied.Add(1)
 		return false
+	}
+	if forwarded {
+		p.forwarded.Add(1)
+		return true
 	}
 	if from != nil {
 		from.out.Add(uint64(size))
@@ -64,6 +79,9 @@ func (u *usage) report() {
 }
 
 func (p *policy) report() {
+	if n := p.forwarded.Swap(0); n != 0 {
+		log.Printf("mesh_admitted_packets=%d", n)
+	}
 	p.registered.report()
 	for _, u := range p.servers {
 		u.report()

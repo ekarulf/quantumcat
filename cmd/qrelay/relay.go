@@ -20,6 +20,7 @@ type allowPacket = func(src, dst key.NodePublic, size int) bool
 type filteredUpgrade struct {
 	http.ResponseWriter
 	allow allowPacket
+	mesh  bool
 }
 
 type filteredConn struct {
@@ -36,7 +37,8 @@ func (w filteredUpgrade) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	}
 	// Feed *all* pre-read data through the same filter. A fast-start
 	// ClientInfo and the first SendPacket may already be in the HTTP buffer.
-	fc := &filteredConn{Conn: c, input: filterFrames(rw.Reader, w.allow)}
+	input := &frameFilter{r: rw.Reader, allowed: w.allow, mesh: w.mesh}
+	fc := &filteredConn{Conn: c, input: input}
 	return fc, bufio.NewReadWriter(bufio.NewReader(fc), rw.Writer), nil
 }
 
@@ -44,7 +46,7 @@ func relayHandler(s *derpserver.Server, allow allowPacket) http.Handler {
 	native := derpserver.Handler(s)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-			native.ServeHTTP(filteredUpgrade{w, allow}, r)
+			native.ServeHTTP(filteredUpgrade{ResponseWriter: w, allow: allow}, r)
 			return
 		}
 		// A WebSocket carries DERP *inside* its message stream, so apply
