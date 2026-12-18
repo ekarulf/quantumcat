@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -76,7 +77,8 @@ func (r *testMeshRelay) watch(t *testing.T, dst *testMeshRelay, want int) {
 func (r *testMeshRelay) waitRoutes(t *testing.T, want int) {
 	t.Helper()
 	n := r.s.ExpVar(false).(*metrics.Set).Get("gauge_clients_remote")
-	for deadline := time.Now().Add(3 * time.Second); ; {
+	// Include the upstream watcher's retry interval after transport loss.
+	for deadline := time.Now().Add(10 * time.Second); ; {
 		if n.String() == strconv.Itoa(want) {
 			return
 		}
@@ -84,6 +86,63 @@ func (r *testMeshRelay) waitRoutes(t *testing.T, want int) {
 			t.Fatalf("remote clients = %s, want %d", n, want)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestMeshWatchRecovery(t *testing.T) {
+	server := key.NewNode()
+	pins := map[key.NodePublic]string{server.Public(): "server"}
+	a, b := newTestMeshRelay(t, pins), newTestMeshRelay(t, pins)
+	// Advertise the production DERP metadata certificate. Require fast
+	// start on both the initial watch and the replacement connection.
+	handler := meshHandler(b.s, b.p)
+	fast := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != meshPath || r.Header.Get(derp.FastStartHeader) != "1" {
+			t.Error("expected native DERP fast start on the mesh path")
+			http.Error(w, "expected fast start", http.StatusBadRequest)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	cert := b.mesh.TLS.Certificates[0]
+	cert.Certificate = [][]byte{cert.Certificate[0], b.s.MetaCert()}
+	fast.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	first := make(chan net.Conn, 1)
+	fast.Config.ConnState = func(c net.Conn, state http.ConnState) {
+		if state == http.StateHijacked {
+			select {
+			case first <- c:
+			default:
+			}
+		}
+	}
+	fast.StartTLS()
+	t.Cleanup(fast.Close)
+	b.mesh = fast
+
+	left := relayTestPeer(t, a.public, server, false)
+	right := relayTestPeer(t, b.public, key.NewNode(), false)
+	a.watch(t, b, 1)
+	b.watch(t, a, 1)
+	select {
+	case conn := <-first:
+		conn.Close()
+	default:
+		t.Fatal("no active mesh transport")
+	}
+	a.waitRoutes(t, 0)
+	a.waitRoutes(t, 1)
+	// Both original clients must still be able to reach each other.
+	for range 2 {
+		if err := left.Send(right.PublicKey(), []byte("recovered")); err != nil {
+			t.Fatal(err)
+		}
+		m, err := right.Recv()
+		p, ok := m.(derp.ReceivedPacket)
+		if err != nil || !ok || p.Source != left.PublicKey() || string(p.Data) != "recovered" {
+			t.Fatalf("after watch recovery, got %T, %v", m, err)
+		}
+		left, right = right, left
 	}
 }
 
@@ -124,12 +183,20 @@ func TestMeshRelayPacketPolicy(t *testing.T) {
 	// Synchronize each sender with host before sending the marker over the
 	// same mesh connection so any leaked packet arrives before that marker.
 	for _, src := range []*derp.Client{left, removed} {
-		send(src, right, "blocked")
+		// Only one sender is stale. Its rejected traffic must not take
+		// down the shared link carrying the other server's marker.
+		count := 1
+		if src == removed {
+			count = maxConsecutiveDrops + 1
+		}
+		for range count {
+			send(src, right, "blocked")
+		}
 		check(src, host, "barrier")
 		check(host, right, "marker")
 	}
-	if a.p.denied.Load() != 1 || b.p.denied.Load() != 1 {
-		t.Fatalf("expected one policy drop at each relay, got %d and %d", a.p.denied.Load(), b.p.denied.Load())
+	if a.p.denied.Load() != 1 || b.p.denied.Load() != maxConsecutiveDrops+1 {
+		t.Fatalf("unexpected policy drop counts: %d and %d", a.p.denied.Load(), b.p.denied.Load())
 	}
 	if b.p.servers[server.Public()].out.Load() != 0 || a.p.forwarded.Load() != 1 || b.p.forwarded.Load() != 3 {
 		t.Fatal("mesh packets must be counted on receipt without charging the same payload twice")

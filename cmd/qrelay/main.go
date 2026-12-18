@@ -45,7 +45,7 @@ func main() {
 		log.Fatal(err)
 	}
 	if *check {
-		log.Printf("configuration valid, %d authorized servers", len(cfg.Nodes))
+		log.Printf("configuration valid, static_pins=%d registry_configured=%t mesh_peers=%d", len(cfg.Nodes), cfg.RegistryURL != "", len(cfg.MeshPeers))
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -148,7 +148,7 @@ func serve(ctx context.Context, cfg *config) error {
 		return err
 	}
 	defer stopMesh()
-	log.Printf("serving DERP on %s with %d authorized servers", ln.Addr(), len(cfg.Nodes))
+	log.Printf("serving DERP on %s with %d static pins", ln.Addr(), len(cfg.Nodes))
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {

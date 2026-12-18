@@ -32,6 +32,12 @@ func (c *config) loadRegistry(base string) error {
 			return errors.New("registry_url requires a valid HTTPS port")
 		}
 	}
+	// A token pasted into the file field must not reach a path error.
+	if raw := strings.TrimSpace(c.RegistryTokenFile); len(raw) == 64 {
+		if _, err := hex.DecodeString(raw); err == nil {
+			return errors.New("registry_token_file requires a path to a separate token file")
+		}
+	}
 	if !filepath.IsAbs(c.RegistryTokenFile) {
 		c.RegistryTokenFile = filepath.Join(base, c.RegistryTokenFile)
 	}

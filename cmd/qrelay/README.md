@@ -206,8 +206,10 @@ payload totals only accrue at the originating relay.
 
 The policy restricts forwarding. Unpaired clients can still connect and
 send traffic toward approved servers, so monitor resource use. The current
-implementation caps simultaneous TCP connections at 512, closes streams
-after 64 consecutive policy drops, and rejects mesh commands on public client
-streams. The mesh endpoint only accepts native watches, forwarding, and
+implementation caps simultaneous TCP connections at 512 and closes ordinary
+client streams after 64 consecutive policy drops. During a registry mismatch,
+the receiving relay drops denied packets while keeping shared mesh routes
+available. Public client streams reject mesh commands.
+The mesh endpoint only accepts native watches, forwarding, and
 bounded keepalive controls. Neither endpoint accepts remote client eviction
 or unknown frames. Run `go test -race ./cmd/qrelay` when upgrading Tailscale.

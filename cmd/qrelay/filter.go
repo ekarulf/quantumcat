@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"slices"
 
 	"go4.org/mem"
@@ -34,8 +35,8 @@ type frameFilter struct {
 	err     error  // a failed parse must never resume in the middle of a frame
 }
 
-// Discarded packets never enter derpserver's rate limiter. Bound the work of
-// a single Read even when a sender continuously sends to blocked destinations.
+// Discarded packets never enter derpserver's rate limiter. Disconnect an
+// ordinary client that continuously sends to blocked destinations.
 const maxConsecutiveDrops = 64
 
 func (f *frameFilter) Read(p []byte) (int, error) {
@@ -44,8 +45,15 @@ func (f *frameFilter) Read(p []byte) (int, error) {
 	}
 	for drops := 0; len(f.pending) == 0; drops++ {
 		if drops == maxConsecutiveDrops {
-			f.err = errors.New("too many consecutive denied DERP packets")
-			return 0, f.err
+			if !f.mesh || !f.watching {
+				f.err = errors.New("too many consecutive denied DERP packets")
+				return 0, f.err
+			}
+			// Independent registry refreshes can briefly disagree about a
+			// server. Yield between batches without disconnecting every
+			// other route sharing this authenticated watch.
+			runtime.Gosched()
+			drops = 0
 		}
 		f.pending, f.err = f.nextFrame()
 		if f.err != nil {

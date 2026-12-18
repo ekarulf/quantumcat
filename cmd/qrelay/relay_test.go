@@ -20,7 +20,8 @@ import (
 
 func nativeRelayRequest(t *testing.T, addr string) (net.Conn, *http.Request) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	// A client must survive the mesh watcher's five-second retry interval.
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	t.Cleanup(cancel)
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	if err != nil {

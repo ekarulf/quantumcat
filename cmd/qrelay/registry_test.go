@@ -19,6 +19,14 @@ import (
 	"tailscale.com/types/key"
 )
 
+func TestRegistryRejectsInlineToken(t *testing.T) {
+	token := strings.Repeat("ab", 32)
+	cfg := config{RegistryURL: "https://registry.example.test/feed", RegistryTokenFile: token}
+	if err := cfg.loadRegistry(t.TempDir()); err == nil || strings.Contains(err.Error(), token) {
+		t.Fatal("inline registry token was accepted or exposed in the error")
+	}
+}
+
 func TestRegistryConfig(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix mode and ownership checks")
