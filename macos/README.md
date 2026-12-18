@@ -264,10 +264,12 @@ After building the bridge, run `./macos/Tests/run.sh`. This tests the real
 Network Extension rule objects and DNS packets in memory without saving VPN
 settings. Run `./ios/Tests/run-bridge.sh --enclave` for the shared hardware
 identity, authenticated sessions, and renewal against temporary local servers.
-The native renewal stream test uses IPv6 loopback. On a signed VPN, check
-that renewal uses the paired server's tunnel interface while an app keeps
-its own SOCKS connection open. Repeat after disconnecting and reconnecting
-one peer in a multi-server tunnel.
+The native renewal stream test uses IPv6 loopback. The opt-in
+[signed Mac regression](../docs/direct-rekey.md#signed-mac-regression)
+checks automatic renewal, DERP fallback and relay loss on a real packet
+tunnel. It temporarily replaces the installed app and interrupts the VPN.
+Also check renewal after disconnecting and reconnecting one peer in a
+multi-server tunnel.
 
 On **This Mac** and on a server page, hide and show the sidebar with the
 toolbar button and Control-Command-S. The button should stay beside the title

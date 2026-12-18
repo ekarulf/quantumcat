@@ -48,6 +48,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
             do {
+                #if QCAT_SIGNED_REKEY
+                let group = try SignedRekey.open()
+                SignedRekey.observe(on: self.control, group: group) { [weak provider = self, weak group] in
+                    guard let provider, let group, provider.active === group else { return nil }
+                    return (provider.virtualInterface?.name, provider.reports(for: group).values.first)
+                }
+                #else
                 var peers = selection.peers
                 var policy = try OnDemand.saved(configuration: proto.providerConfiguration, selection: selection)
                 if let option = options?[PeerChange.startOption] {
@@ -63,6 +70,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         ($0.peerID, $0.name, $0.remote)
                     })
                 }
+                #endif
                 self.active = group
                 self.pending = completionHandler
                 for session in group.sessions { self.beginAttempt(session, in: group) }
@@ -502,6 +510,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)? = nil) {
+        #if QCAT_SIGNED_REKEY
+        // The installed host must not edit the fixture or trigger a manual renewal.
+        completionHandler?(nil)
+        #else
         control.async { [self] in
             guard self.pending == nil, let group = self.active else {
                 completionHandler?(nil)
@@ -536,6 +548,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             completionHandler?(try? JSONEncoder().encode(reports(for: group)))
         }
+        #endif
     }
 
     private func reports(for group: PacketGroup) -> [String: ConnectionReport] {

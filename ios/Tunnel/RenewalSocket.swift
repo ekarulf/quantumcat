@@ -84,6 +84,9 @@ final class RenewalSocket: @unchecked Sendable {
                 connection.requestEstablishmentReport(queue: Self.queue) { [weak self] report in
                     guard let self, Self.sockets[self.handle] === self else { return }
                     guard report?.usedProxy == false else { self.finish(); return }
+                    #if QCAT_SIGNED_REKEY
+                    SignedRekey.connected(on: self.connection.parameters.requiredInterface?.name)
+                    #endif
                     qc_renewal_result(self.handle, self.id, Int32(QCRenewalOpen), nil, 0)
                 }
             // Don't wait for a disappearing route. Go can try DERP now.

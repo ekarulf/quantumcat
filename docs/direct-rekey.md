@@ -48,3 +48,78 @@ fixture and loopback test cannot verify VPN routing. Use the
 [signed-device checks](../ios/README.md) to exercise a real packet tunnel
 while an application uses the same SOCKS listener. Check route replacement,
 multiple peers, interface loss and cancellation during shutdown.
+
+## Signed Mac regression
+
+**This temporarily replaces `/Applications/QuantumCat.app` and interrupts
+the selected VPN.** Use a Mac where losing existing sessions is acceptable.
+Run locally so a dropped VPN cannot disconnect you from the test machine.
+Leave the app, VPN and Xcode project alone during the run.
+
+First check the server fixture and rollback logic without installing an app
+or touching a VPN. The Go test uses local network sockets.
+
+```sh
+go test -mod=readonly -race -count=1 ./internal/transport -run '^TestSignedRekeyFixture$'
+python3 -B macos/Tests/SignedRekey/test_run.py
+```
+
+The live test needs Apple Silicon, a Secure Enclave, macOS and Xcode 26 or
+later, Python 3, Go from `go.mod`, and permission to replace the app in
+`/Applications`. Start with a signed QuantumCat installation and an existing
+VPN profile for that app. Have local Apple Development signing credentials
+and profiles for the installed app and its packet extension. See
+[Mac signing](../macos/README.md#build-and-sign). The runner obtains the
+team and bundle ID from the installed signatures.
+
+Run `scutil --nc list` and use the UUID on the QuantumCat row. Choose one
+of these commands from the repository root, replacing `SERVICE_UUID`.
+
+```sh
+./macos/Tests/SignedRekey/run.py --service SERVICE_UUID
+./macos/Tests/SignedRekey/run.py --service SERVICE_UUID --long
+```
+
+The default run takes about two minutes plus build time. The long run takes
+about five to six minutes plus build time. The runner builds in a private
+directory, verifies both signatures, runs the fixture preflight and exchanges
+the two app directories atomically. The test host and extension share a fresh
+App Group subdirectory. They use a temporary Secure Enclave key reference
+and one local server. They leave saved pairings, the normal Keychain
+identity and the VPN profile unchanged.
+
+The staged Debug build uses a 20-second renewal interval, the normal
+five-second maintenance tick, and the existing loopback-only TLS exception
+for the test relay. The server uses a 35-second lease. No command triggers
+renewal. One application socket carries random echo traffic throughout.
+
+| Phase | Expected result |
+| --- | --- |
+| Refuse the reserved SOCKS CONNECT | The shared worker completes the exchange over DERP. |
+| Close the stream after installation | DERP recovers the identical finish and cached acknowledgement without reinstalling the key. |
+| Restore SOCKS | Both requests use the native tunnel socket. |
+| Close DERP and STUN | Direct renewal continues past the prior lease. Both the original and a fresh application socket work. |
+
+The fixture records SOCKS submissions and compares them with requests seen
+by the shared worker, whose only other input is DERP. The client must report
+a verified renewal after its encrypted probe. The test checks the running
+provider, kernel route, direct path, SYNs and native connections that passed
+the system proxy check. Long mode requires another renewal and a later
+WireGuard handshake beyond the 180-second key rejection interval measured
+from the first verified renewal during the outage.
+
+### Restoration
+
+The runner checks the original app and extension signatures and restores
+the initial connection state. For a connected profile it checks the running
+provider, IPv6 routes and split DNS domains. Use Control-C to interrupt a
+test and let restoration finish.
+
+After a hard kill or power loss, check `~/.quantumcat-signed-rekey` before
+another run. **Do not delete this directory until the original app is back.**
+During the swap, `saved.bundle` holds the original app. Before and after
+the swap it can hold the test build. Compare `codesign -dvvv` output for each
+copy with the app and extension CDHash values in `recovery.txt`. If necessary,
+stop the VPN, preserve the installed copy, restore the verified original
+as `/Applications/QuantumCat.app`, reopen it and reconnect. Check
+`scutil --nc status SERVICE_UUID` and the running PacketTunnel executable.
