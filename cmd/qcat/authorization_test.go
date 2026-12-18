@@ -12,6 +12,19 @@ import (
 	"github.com/ekarulf/quantumcat/internal/protocol"
 )
 
+func TestServeReservedRenewalTarget(t *testing.T) {
+	for _, args := range [][]string{
+		{"--allow-target", "rekey.qcat.invalid:1"},
+		{"--tcp", "2222=rekey.qcat.invalid:1"},
+		{"--allow-target", "REKEY.qcat.invalid.:01"},
+	} {
+		err := serve(t.Context(), storeOptions{dir: t.TempDir()}, args)
+		if err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Errorf("serve %v: %v", args, err)
+		}
+	}
+}
+
 func TestServeSessionLimit(t *testing.T) {
 	store := storeOptions{dir: t.TempDir()}
 	const badLimit = "--max-sessions-per-identity must be between 16 and 4096"

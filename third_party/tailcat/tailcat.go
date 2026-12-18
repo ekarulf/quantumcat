@@ -337,29 +337,33 @@ type locoBackend struct {
 
 	// peerLifecycleMu serializes installation, disconnection, eviction, and expiry.
 	// Admission hooks never hold it.
-	peerLifecycleMu  sync.Mutex
-	admissions       map[key.NodePublic]*bootstrapAdmission // guarded by peerLifecycleMu
-	bootstrapStopped chan struct{}
-	bootstrapClose   func()
-	peerValid        map[key.NodePublic]func() bool
-	peerOwners       map[key.NodePublic][32]byte
-	peerInstalled    map[key.NodePublic]uint64
-	installSequence  uint64
-	bootstrapDone    chan struct{}
-	authenticated    bool
-	peerPSKs         map[key.NodePublic]PresharedKey
-	sys              tsd.System
-	priv             key.NodePrivate
-	pub              key.NodePublic
-	addr             netip.Addr
-	addrPrefix       netip.Prefix
-	ns               *netstack.Impl
-	dm               *tailcfg.DERPMap
-	logf             logger.Logf
-	serverPub        key.NodePublic  // non-zero if we're a client (server's public key)
-	serverDiscoPub   key.DiscoPublic // non-zero if we're a client (server's disco key)
-	presharedKey     PresharedKey
-	isServer         bool
+	peerLifecycleMu     sync.Mutex
+	admissions          map[key.NodePublic]*bootstrapAdmission // guarded by peerLifecycleMu
+	bootstrapStopped    chan struct{}
+	bootstrapClose      func()
+	bootstrapInvalidate func(key.NodePublic)
+	enqueueBootstrap    func(bootstrapPacket) bool
+	renewalStreams      map[key.NodePublic]int // guarded by mu
+	renewalCount        int                    // guarded by mu
+	peerValid           map[key.NodePublic]func() bool
+	peerOwners          map[key.NodePublic][32]byte
+	peerInstalled       map[key.NodePublic]uint64
+	installSequence     uint64
+	bootstrapDone       chan struct{}
+	authenticated       bool
+	peerPSKs            map[key.NodePublic]PresharedKey
+	sys                 tsd.System
+	priv                key.NodePrivate
+	pub                 key.NodePublic
+	addr                netip.Addr
+	addrPrefix          netip.Prefix
+	ns                  *netstack.Impl
+	dm                  *tailcfg.DERPMap
+	logf                logger.Logf
+	serverPub           key.NodePublic  // non-zero if we're a client (server's public key)
+	serverDiscoPub      key.DiscoPublic // non-zero if we're a client (server's disco key)
+	presharedKey        PresharedKey
+	isServer            bool
 
 	maxSessionsPerIdentity int
 
@@ -483,6 +487,10 @@ func (b *locoBackend) Close() error {
 type Server struct {
 	BootstrapCleanup func()
 	BootstrapClose   func()
+	// BootstrapInvalidate erases pending and cached exchanges for a removed
+	// session. It must be safe to call repeatedly and concurrently with
+	// Bootstrap, and must not call Server methods.
+	BootstrapInvalidate func(key.NodePublic)
 	// Bootstrap replaces legacy Meow authorization when non-nil.
 	// The callback runs on a bounded, serialized worker.
 	Bootstrap func(key.NodePublic, []byte) ([]byte, *AuthenticatedPeer)
@@ -759,136 +767,12 @@ func (s *Server) startLocked(ctx context.Context) error {
 		lb.peerValid = make(map[key.NodePublic]func() bool)
 		lb.peerOwners = make(map[key.NodePublic][32]byte)
 		lb.peerInstalled = make(map[key.NodePublic]uint64)
-	}
-	type incoming struct {
-		region tailcfg.DERPRegionID
-		src    key.NodePublic
-		packet []byte
-	}
-	inbox := make(chan incoming, 64)
-	type admissionResult struct {
-		job     *bootstrapAdmission
-		allowed bool
-	}
-	admitted := make(chan admissionResult, maxPendingAdmissions)
-	var inboxMu sync.Mutex
-	queuedBySource := make(map[key.NodePublic]int)
-	if s.Bootstrap != nil {
-		lb.bootstrapDone = make(chan struct{})
-		lb.bootstrapStopped = make(chan struct{})
-		go func() {
-			defer close(lb.bootstrapStopped)
-			defer func() {
-				lb.peerLifecycleMu.Lock()
-				defer lb.peerLifecycleMu.Unlock()
-				for k, job := range lb.admissions {
-					job.finish(false)
-					delete(lb.admissions, k)
-				}
-			}()
-			ticker := time.NewTicker(time.Second)
-			defer ticker.Stop()
-			for {
-				var p incoming
-				select {
-				case <-lb.bootstrapDone:
-					return
-				case <-ticker.C:
-					if s.BootstrapCleanup != nil {
-						s.BootstrapCleanup()
-					}
-					lb.peerLifecycleMu.Lock()
-					lb.mu.Lock()
-					var removed []key.NodePublic
-					for k, valid := range lb.peerValid {
-						if valid == nil || !valid() {
-							lb.deleteClientLocked(k)
-							removed = append(removed, k)
-						}
-					}
-					if len(removed) > 0 && lb.nm != nil {
-						lb.setNetworkMapLocked()
-					}
-					lb.mu.Unlock()
-					for _, k := range removed {
-						lb.sys.Engine.Get().SyncDevicePeer(k)
-					}
-					lb.peerLifecycleMu.Unlock()
-					continue
-				case result := <-admitted:
-					lb.peerLifecycleMu.Lock()
-					job := result.job
-					delete(lb.admissions, job.src)
-					if result.allowed && !job.cancelled {
-						lb.completeBootstrapLocked(job)
-					} else {
-						job.finish(false)
-					}
-					lb.peerLifecycleMu.Unlock()
-					continue
-				case p = <-inbox:
-					inboxMu.Lock()
-					queuedBySource[p.src]--
-					if queuedBySource[p.src] == 0 {
-						delete(queuedBySource, p.src)
-					}
-					inboxMu.Unlock()
-				}
-				// Drop retries while this key's admission hook is in flight. The
-				// protocol callback stays serialized, and no second hook for the key
-				// can race the first one or change its installation callback.
-				lb.peerLifecycleMu.Lock()
-				pending := lb.admissions[p.src] != nil
-				lb.peerLifecycleMu.Unlock()
-				if pending {
-					continue
-				}
-				reply, peer := s.Bootstrap(p.src, p.packet)
-				job := &bootstrapAdmission{src: p.src, region: p.region, reply: reply, peer: peer}
-				lb.peerLifecycleMu.Lock()
-				lb.mu.Lock()
-				_, connected := lb.clients[p.src]
-				lb.mu.Unlock()
-				if peer != nil && !connected && lb.allowClient != nil {
-					if peer.PSK.IsZero() || peer.Valid == nil || !peer.Valid() || len(lb.admissions) >= maxPendingAdmissions {
-						job.finish(false)
-					} else {
-						mak.Set(&lb.admissions, p.src, job)
-						go func() {
-							allowed := lb.allowClient(job.src)
-							select {
-							case admitted <- admissionResult{job, allowed}:
-							case <-lb.bootstrapDone:
-							}
-						}()
-					}
-				} else {
-					lb.completeBootstrapLocked(job)
-				}
-				lb.peerLifecycleMu.Unlock()
-			}
-		}()
+		lb.startBootstrap(s)
 	}
 	lb.onDERPRecv = func(regionID tailcfg.DERPRegionID, src key.NodePublic, pkt []byte) bool {
 		if s.Bootstrap != nil {
 			if len(pkt) >= 4 && string(pkt[:4]) == "QCAT" {
-				if s.ValidBootstrapFrame == nil || s.ValidBootstrapFrame(pkt) {
-					inboxMu.Lock()
-					if queuedBySource[src] >= 4 {
-						inboxMu.Unlock()
-						return true
-					}
-					queuedBySource[src]++
-					select {
-					case inbox <- incoming{regionID, src, append([]byte(nil), pkt...)}:
-					default:
-						queuedBySource[src]--
-						if queuedBySource[src] == 0 {
-							delete(queuedBySource, src)
-						}
-					}
-					inboxMu.Unlock()
-				}
+				lb.enqueueBootstrap(bootstrapPacket{region: regionID, src: src, packet: pkt})
 				return true
 			}
 			if IsMeowPacket(pkt) {
@@ -2170,6 +2054,9 @@ func (b *locoBackend) removeAuthenticatedPeer(k key.NodePublic) bool {
 		b.setNetworkMapLocked()
 	}
 	b.mu.Unlock()
+	if removed && b.bootstrapInvalidate != nil {
+		b.bootstrapInvalidate(k)
+	}
 	b.sys.Engine.Get().SyncDevicePeer(k)
 	return removed
 }
@@ -2365,7 +2252,16 @@ type Client struct {
 	// batches of at least two for the current DERP bootstrap frame size.
 	PacketDevice tun.Device
 
-	Bootstrap      func(context.Context, func([]byte) error, <-chan []byte) (PresharedKey, error)
+	// DialRenewal opens a raw TCP stream to the paired peer on port 1.
+	// Set before startup to use the packet provider's tunnel-bound stack.
+	// It must honor context cancellation. A nil hook in packet mode
+	// disables stream renewal. Public Dial methods remain unavailable.
+	DialRenewal func(context.Context) (net.Conn, error)
+
+	Bootstrap func(context.Context, func([]byte) error, <-chan []byte) (PresharedKey, error)
+	// Renewal optionally wraps Bootstrap with additional transports for Renew.
+	// Initial authentication always calls Bootstrap with DERP alone.
+	Renewal        func(context.Context, func([]byte) error, <-chan []byte) (PresharedKey, error)
 	bootstrapInbox chan []byte
 	// Server is the tailcat address identifying the server to connect to.
 	// It is required and must be set before the client's first use.
@@ -2397,11 +2293,12 @@ type Client struct {
 
 	serverAddr netip.Addr
 
-	startMu sync.Mutex      // guards key, started, and the one-time startup work
-	renewMu sync.Mutex      // serializes renewal and Close without blocking status
-	key     key.NodePrivate // the effective node identity; Key or generated
-	started bool
-	closed  bool
+	startMu       sync.Mutex         // guards key, started, and the one-time startup work
+	renewMu       sync.Mutex         // serializes renewal and Close without blocking status
+	cancelRenewal context.CancelFunc // guarded by startMu
+	key           key.NodePrivate    // the effective node identity; Key or generated
+	started       bool
+	closed        bool
 
 	upDone atomic.Bool // whether the server has meowed us at least once
 }
@@ -2582,14 +2479,16 @@ func (c *Client) DERPRegion() *tailcfg.DERPRegion {
 
 // Close shuts down the client, closing the WireGuard engine and DERP connections.
 func (c *Client) Close() error {
-	c.renewMu.Lock()
-	defer c.renewMu.Unlock()
 	c.startMu.Lock()
 	c.closed = true
+	if c.cancelRenewal != nil {
+		c.cancelRenewal()
+	}
 	lb := c.lb
-	// Backend teardown can take time. The closed flag prevents new work,
-	// and renewMu keeps renewal serialized with teardown.
 	c.startMu.Unlock()
+	// Interrupt pending stream I/O before waiting for renewal to finish.
+	c.renewMu.Lock()
+	defer c.renewMu.Unlock()
 	if lb == nil {
 		return nil // never used
 	}

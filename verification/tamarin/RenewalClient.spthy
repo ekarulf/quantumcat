@@ -1,0 +1,182 @@
+theory RenewalClient
+begin
+
+/*
+ * Signed v1 renewal from a paired client with an existing tunnel.
+ * a labels one attempt, d its deadline, h the exact signed ClientHello
+ * (including nonce and KEM key), and <h,t> the exact ClientFinish for
+ * transcript t. Assume authentic responses, a fresh trust check at each
+ * send and correct routing via Tailcat or the packet interface.
+ * Failures can stutter. No numeric clocks or progress assumptions.
+ */
+
+// Atomic register semantics for the shared client state. A load returns
+// the most recent value stored at its address. Only the rules below pick
+// which values to read and write, and when. The phase at a selects an
+// immutable frame. The I/O flag at <a,'io'> allows asynchronous dials
+// in either phase. A transition and its state checks are atomic.
+restriction Register:
+  "All x v #i. Load(x,v)@i ==>
+     (Ex #j. Store(x,v)@j & #j < #i &
+        not (Ex w #k. Store(x,w)@k & #j < #k & #k < #i))"
+
+rule Begin:
+  [ Fr(~a), Fr(~d), Fr(~h) ]
+  --[ Started(~a,~d,~h), Store(~a,'hello'), Store(<~a,'io'>,'live') ]->
+  [ Open(~a), !Budget(~a,~d), !Frame(~a,'hello',~d,~h), !Carrier(~a,'derp','none') ]
+
+// Dial through the tunnel, negotiate no-auth, then request SOCKS5 CONNECT.
+// A delayed completion cannot itself send a frame or advance the handshake.
+rule Dial:
+  [ !Budget(a,d), Fr(~s) ]
+  --[ Load(<a,'io'>,'live'), Connect(a,~s,d,'rekey.qcat.invalid','1') ]->
+  [ Opening(a,~s) ]
+
+rule Success:
+  [ Opening(a,s) ] --[ Connected(a,s) ]-> [ !Carrier(a,'tunnel',s) ]
+
+rule Send:
+  [ !Frame(a,k,d,p), !Carrier(a,c,s) ]
+  --[ Load(a,k), Sent(a,d,k,p,c,s) ]-> [ Flight(k,p,c) ]
+
+// Even distinct valid offers for the same hello may race.
+rule ServerHello:
+  [ Flight('hello',h,c), Fr(~t) ]
+  --[ Offered(h,~t,c) ]-> [ Offer(h,~t,c) ]
+
+rule CheckOffer:
+  [ !Frame(a,'hello',d,h), Offer(h,t,c) ]
+  --[ Load(a,'hello'), Chosen(a,d,h,t,c), Store(a,'finish') ]->
+  [ !Frame(a,'finish',d,<h,t>) ]
+
+// Abstract a successful initial or cached server response. The scheduler
+// can withhold any response or deliver it after other requests or replies.
+rule ServerAccepted:
+  [ Flight('finish',f,c) ] --[ Released(f,c) ]-> [ Ack(f,c) ]
+
+rule LoseAck:
+  [ Ack(f,c) ] --[ Lost(f,c) ]-> [ ]
+
+rule CheckAck:
+  [ Open(a), !Frame(a,'finish',d,f), Ack(f,c) ]
+  --[ Load(a,'finish'), Accepted(a,d,f,c), Ended(a,'accepted'),
+      Store(a,'closed'), Store(<a,'io'>,'closed') ]-> [ ]
+
+rule Expire:
+  [ Open(a) ]
+  --[ Ended(a,'expired'), Store(a,'closed'), Store(<a,'io'>,'closed') ]-> [ ]
+
+rule Cancel:
+  [ Open(a) ]
+  --[ Ended(a,'cancelled'), Store(a,'closed'), Store(<a,'io'>,'closed') ]-> [ ]
+
+lemma tunnel_requires_connect [heuristic=C]:
+  "All a d k p s #j. Sent(a,d,k,p,'tunnel',s)@j ==>
+     (Ex #b #i. Connect(a,s,d,'rekey.qcat.invalid','1')@b &
+      Connected(a,s)@i & #b < #i & #i < #j)"
+
+lemma original_hello [reuse]:
+  "All a d h c s #j. Sent(a,d,'hello',h,c,s)@j ==>
+     (Ex #i. Started(a,d,h)@i & #i < #j)"
+
+lemma original_finish [reuse]:
+  "All a d f c s #j. Sent(a,d,'finish',f,c,s)@j ==>
+     (Ex h t r #i. Chosen(a,d,h,t,r)@i & f = <h,t> & #i < #j)"
+
+lemma choice_requires_matching_offer [heuristic=C]:
+  "All a d h t c #j. Chosen(a,d,h,t,c)@j ==>
+     (Ex s #i #b. Sent(a,d,'hello',h,c,s)@i & Offered(h,t,c)@b &
+        #i < #b & #b < #j)"
+
+lemma single_choice [reuse]:
+  "All a d h t c e g u r #i #j.
+     Chosen(a,d,h,t,c)@i & Chosen(a,e,g,u,r)@j ==> #i = #j"
+
+lemma same_frame_across_retries:
+  "All a d e k p q c s r w #i #j.
+     Sent(a,d,k,p,c,s)@i & Sent(a,e,k,q,r,w)@j ==> p = q & d = e"
+
+lemma unique_packet_owner [reuse]:
+  "All a b d e h t c r #i #j.
+     Chosen(a,d,h,t,c)@i & Chosen(b,e,h,t,r)@j ==> #i = #j"
+
+lemma acceptance_requires_finish_and_ack:
+  "All a d f c #j. Accepted(a,d,f,c)@j ==>
+     (Ex s #i #b. Sent(a,d,'finish',f,c,s)@i & Released(f,c)@b &
+        #i < #b & #b < #j)"
+
+lemma choice_before_end [reuse]:
+  "All a r d h t c #i #j.
+     Ended(a,r)@i & Chosen(a,d,h,t,c)@j ==> #j < #i"
+
+lemma no_reverting_to_hello [heuristic=C]:
+  "All a d h t c e g r s #i #j.
+     Chosen(a,d,h,t,c)@i & Sent(a,e,'hello',g,r,s)@j ==> #j < #i"
+
+lemma ends_once [heuristic=C]:
+  "All a r t #i #j. Ended(a,r)@i & Ended(a,t)@j ==> #i = #j"
+
+lemma no_dial_after_end [heuristic=C]:
+  "All a r s d #i #j.
+     Ended(a,r)@i & Connect(a,s,d,'rekey.qcat.invalid','1')@j ==> #j < #i"
+
+lemma no_send_after_end [heuristic=C]:
+  "All a d k p c s r #i #j.
+     Ended(a,r)@i & Sent(a,d,k,p,c,s)@j ==> #j < #i"
+
+// A delayed callback or reply may race with cancellation or expiry.
+lemma late_connect_after_cancel [heuristic=C]:
+  exists-trace
+  "Ex a s d #i #j #k. Connect(a,s,d,'rekey.qcat.invalid','1')@i &
+     Ended(a,'cancelled')@j & Connected(a,s)@k & #i < #j & #j < #k"
+
+lemma late_ack_after_expiry [heuristic=C]:
+  exists-trace
+  "Ex a d f s #i #j #k. Sent(a,d,'finish',f,'tunnel',s)@i &
+     Ended(a,'expired')@j & Released(f,'tunnel')@k & #i < #j & #j < #k"
+
+// Only the following witnesses constrain the number of sends.
+lemma hello_fallback [heuristic=C]:
+  exists-trace
+  "Ex a d h t s #i #j #k #l.
+     Sent(a,d,'hello',h,'tunnel',s)@i &
+     Sent(a,d,'hello',h,'derp','none')@j &
+     Sent(a,d,'finish',<h,t>,'derp','none')@k &
+     Accepted(a,d,<h,t>,'derp')@l & #i < #j & #j < #k & #k < #l &
+     (All e b p c w #n. Sent(a,e,b,p,c,w)@n ==>
+       #n = #i | #n = #j | #n = #k)"
+
+lemma tunnel_only [heuristic=C]:
+  exists-trace
+  "Ex a d h t s #i #j #k.
+     Sent(a,d,'hello',h,'tunnel',s)@i &
+     Sent(a,d,'finish',<h,t>,'tunnel',s)@j &
+     Accepted(a,d,<h,t>,'tunnel')@k & #i < #j & #j < #k &
+     (All e b p c w #l. Sent(a,e,b,p,c,w)@l ==> #l = #i | #l = #j)"
+
+lemma recover_over_derp [heuristic=C]:
+  exists-trace
+  "Ex a d h t s #i #j #k #l #m.
+     Sent(a,d,'hello',h,'tunnel',s)@i &
+     Sent(a,d,'finish',<h,t>,'tunnel',s)@j &
+     Lost(<h,t>,'tunnel')@k &
+     Sent(a,d,'finish',<h,t>,'derp','none')@l &
+     Accepted(a,d,<h,t>,'derp')@m &
+     #i < #j & #j < #k & #k < #l & #l < #m &
+     (All e b p c w #n. Sent(a,e,b,p,c,w)@n ==>
+       #n = #i | #n = #j | #n = #l)"
+
+lemma replacement_stream [heuristic=C]:
+  exists-trace
+  "Ex a d h t s w #i #j #k #l #m #n.
+     Sent(a,d,'hello',h,'tunnel',s)@i &
+     Sent(a,d,'finish',<h,t>,'tunnel',s)@j &
+     Lost(<h,t>,'tunnel')@k &
+     Connected(a,w)@l &
+     Sent(a,d,'finish',<h,t>,'tunnel',w)@m &
+     Accepted(a,d,<h,t>,'tunnel')@n &
+     not (s = w) & #i < #j & #j < #k & #k < #l & #l < #m & #m < #n &
+     (All e b p c x #z. Sent(a,e,b,p,c,x)@z ==>
+       #z = #i | #z = #j | #z = #m)"
+
+end

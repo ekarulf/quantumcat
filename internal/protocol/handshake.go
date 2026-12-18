@@ -147,6 +147,7 @@ type pending struct {
 	expires    time.Time
 	accepted   bool
 	installing bool
+	renewal    bool // A finish for an existing node can never create a new one.
 	helloHash  [hashSize]byte
 	response   []byte
 }
@@ -172,15 +173,32 @@ type Server struct {
 	resolution bucket
 }
 
+// InvalidateSource runs on removal of a live transport instance. Drop both
+// offers and cached receipts, but keep the nonce reservations. The transport
+// orders this with admission, including re-admission under the same WG key.
+func (s *Server) InvalidateSource(source [32]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for h, p := range s.pending {
+		if p.source == source {
+			s.forget(h, p)
+		}
+	}
+}
+
+func (s *Server) forget(h [hashSize]byte, p *pending) {
+	clear(p.hk[:])
+	clear(p.session.PSK[:])
+	delete(s.pending, h)
+}
+
 // Expire erases pending secrets even when the server receives no traffic.
 func (s *Server) Expire(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for h, p := range s.pending {
 		if !now.Before(p.expires) {
-			clear(p.hk[:])
-			clear(p.session.PSK[:])
-			delete(s.pending, h)
+			s.forget(h, p)
 		}
 	}
 	for h, t := range s.replay {
@@ -200,9 +218,7 @@ func (s *Server) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for h, p := range s.pending {
-		clear(p.hk[:])
-		clear(p.session.PSK[:])
-		delete(s.pending, h)
+		s.forget(h, p)
 	}
 	clear(s.replay)
 	clear(s.limits)
@@ -250,8 +266,24 @@ func ValidClientHelloForSigning(msg []byte, local, server PeerID, now time.Time)
 	return err == nil
 }
 
-// Handle is serialized and bounds all caches. Expire owns periodic cleanup.
+// Handle is the protocol-only entry point, without a transport lifecycle.
 func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now time.Time) ([]byte, *Session) {
+	return s.handle(ctx, source, packet, now, nil)
+}
+
+// Binding is a snapshot of the source's installed transport state. The worker
+// checks the actual node instance before and after the protocol callback.
+type Binding struct {
+	Active bool
+	Peer   PeerID
+	Disco  [32]byte
+}
+
+func (s *Server) HandleBound(ctx context.Context, source [32]byte, packet []byte, now time.Time, binding Binding) ([]byte, *Session) {
+	return s.handle(ctx, source, packet, now, &binding)
+}
+
+func (s *Server) handle(ctx context.Context, source [32]byte, packet []byte, now time.Time, binding *Binding) ([]byte, *Session) {
 	kind, b, err := Parse(packet)
 	if err != nil || (kind != ClientHello && kind != ClientFinish) {
 		return nil, nil
@@ -263,6 +295,17 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 		p := s.pending[h]
 		if p == nil || !now.Before(p.expires) || p.source != source || !hmac.Equal(proof(p.hk, "client-finished", h), b[hashSize:]) || len(Lookup(s.Authorized, p.session.Peer)) == 0 {
 			return nil, nil
+		}
+		// Check ownership before a competing finish can erase another
+		// transcript or its receipt. A cached ACK also requires a live node.
+		if binding != nil {
+			if binding.Active {
+				if p.session.Peer != binding.Peer || p.session.Keys.Disco != binding.Disco {
+					return nil, nil
+				}
+			} else if p.renewal || p.accepted {
+				return nil, nil
+			}
 		}
 		ack := frame(ServerAccepted, join(h[:], proof(p.hk, "server-accepted", h)))
 		if p.accepted {
@@ -281,9 +324,7 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 		}
 		for key, other := range s.pending {
 			if other != p && other.source == source {
-				clear(other.hk[:])
-				clear(other.session.PSK[:])
-				delete(s.pending, key)
+				s.forget(key, other)
 			}
 		}
 		session := p.session
@@ -421,7 +462,11 @@ func (s *Server) Handle(ctx context.Context, source [32]byte, packet []byte, now
 		s.replay = make(map[[hashSize]byte]time.Time)
 	}
 	response := frame(ServerHello, join(sid[:], s.Keys.WG[:], s.Keys.Disco[:], nonce, ct, sig, proof(hk, "server-finished", hash)))
-	s.pending[hash] = &pending{session: Session{Peer: id, Keys: Keys{[32]byte(b[32:64]), [32]byte(b[64:96])}, PSK: psk}, hash: hash, hk: hk, source: source, expires: now.Add(30 * time.Second), helloHash: sha512.Sum384(packet), response: response}
+	s.pending[hash] = &pending{
+		session: Session{Peer: id, Keys: Keys{[32]byte(b[32:64]), [32]byte(b[64:96])}, PSK: psk},
+		hash:    hash, hk: hk, source: source, expires: now.Add(30 * time.Second),
+		helloHash: sha512.Sum384(packet), response: response, renewal: binding != nil && binding.Active,
+	}
 	s.replay[replay] = now.Add(5 * time.Minute)
 	return response, nil
 }

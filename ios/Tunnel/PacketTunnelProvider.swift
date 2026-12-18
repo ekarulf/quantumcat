@@ -6,6 +6,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     // Only control modifies state, delivers packets to the system or completes a start.
     private let control = DispatchQueue(label: "qcat.control")
     private let readers = DispatchQueue(label: "qcat.receive", attributes: .concurrent)
+    private let closing = DispatchGroup()
     private var active: PacketGroup?
     private var dns: TunnelDNS?
     private var pending: ((Error?) -> Void)?
@@ -118,13 +119,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         if starting.isEmpty && ready.isEmpty {
             fail(error)
         } else {
-            readers.async { session.close() }
+            close(session)
         }
     }
 
     private func cancelStarting(_ group: PacketGroup) {
         for session in group.sessions where attempts[session.peerID] != nil {
-            readers.async { session.close() }
+            close(session)
         }
     }
 
@@ -172,6 +173,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     self.pending = nil
                     self.readFromSystem(group)
                     done(nil)
+                }
+                // Both forwarding directions must be running before a
+                // renewal can open a socket on this peer's installed /128.
+                for session in sessions where group.contains(session) && self.installed.contains(session.peerID) {
+                    RenewalSocket.install(session, provider: self)
                 }
                 self.updateRoutes(group)
             }
@@ -263,7 +269,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 if self.ready.isEmpty && self.starting.isEmpty {
                     self.fail(QCatError("No servers remain connected. Check the pairings and reconnect."))
                 } else {
-                    self.readers.async { session.close() }
+                    self.close(session)
                     self.updateRoutes(group)
                 }
             }
@@ -482,8 +488,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         installed.remove(id)
         dns?.remove(id: id)
         if let session = group.remove(peerID: id) {
-            readers.async { session.close() }
+            close(session)
         }
+    }
+
+    // Withdraw the route before a replacement can be installed. Waiting
+    // for Go to release the crypto callbacks must never block control.
+    private func close(_ session: PacketSession) {
+        // Wake blocking receives before scheduling teardown on their queue.
+        qc_cancel(session.handle)
+        RenewalSocket.remove(session.handle, group: closing)
+        readers.async(group: closing) { session.close() }
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)? = nil) {
@@ -586,7 +601,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         published = Routes()
         retryingRoutes = false
         edit = nil
-        old?.close()
+        old?.sessions.forEach(close)
     }
 
     private func fail(_ error: Error) {
@@ -605,7 +620,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let done = self.pending
             self.pending = nil
             done?(CancellationError())
-            completionHandler()
+            self.closing.notify(queue: self.control, execute: completionHandler)
         }
     }
 }

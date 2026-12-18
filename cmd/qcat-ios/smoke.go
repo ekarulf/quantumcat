@@ -42,6 +42,53 @@ const echoPort = 2222
 // closing its client, including on partial setup failure.
 var smokeCleanup []func()
 
+// The host test has no Network Extension interface. Feed a one-shot IPv6
+// echo server to the test-only Swift connection factory instead.
+//
+//export qc_test_renewal_port
+func qc_test_renewal_port() C.uint16_t {
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		return 0
+	}
+	smokeCleanup = append(smokeCleanup, func() { ln.Close() })
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		io.Copy(conn, conn)
+	}()
+	return C.uint16_t(ln.Addr().(*net.TCPAddr).Port)
+}
+
+//export qc_test_renewal_stream
+func qc_test_renewal_stream(handle C.uint64_t, routed C.int32_t) *C.char {
+	s := lookup(handle)
+	if s == nil {
+		return C.CString("missing renewal session")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, err := s.DialRenewalForBridgeTest(ctx)
+	if err != nil {
+		if routed == 0 && ctx.Err() == nil {
+			return nil
+		}
+		return C.CString(err.Error())
+	}
+	defer conn.Close()
+	if routed == 0 {
+		return C.CString("missing route allowed renewal")
+	}
+	if err := echoBlock(conn, 3); err != nil {
+		return C.CString(err.Error())
+	}
+	return nil
+}
+
 //export qc_test_stop
 func qc_test_stop() {
 	for i := len(smokeCleanup) - 1; i >= 0; i-- {

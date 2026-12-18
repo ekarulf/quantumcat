@@ -9,10 +9,16 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/ekarulf/quantumcat/internal/protocol"
 	"github.com/tailscale/tailcat"
 )
+
+// RenewalTarget names a local service on the authenticated tunnel listener.
+// It must never be handed to the system resolver or the forwarding policy.
+const RenewalTarget = "rekey.qcat.invalid:1"
 
 func Dial(ctx context.Context, c net.Conn, target string) (net.Conn, error) {
 	fail := func(err error) (net.Conn, error) { c.Close(); return nil, err }
@@ -95,6 +101,15 @@ func readAddress(r io.Reader, kind byte) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(port[:])))), nil
 }
 func Serve(c net.Conn, allowed func(string) bool) {
+	ServeWithRenewal(c, allowed, nil)
+}
+
+// OpenRenewal captures the live peer and reserves a bounded stream slot
+// before the SOCKS success reply. The returned exchange runs on the shared
+// bootstrap worker. Only this connection handler performs stream I/O.
+type OpenRenewal func(net.Addr) (exchange func([]byte) []byte, release func(), ok bool)
+
+func ServeWithRenewal(c net.Conn, allowed func(string) bool, open OpenRenewal) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(15 * time.Second))
 	var h [2]byte
@@ -120,7 +135,10 @@ func Serve(c net.Conn, allowed func(string) bool) {
 	if _, err := io.ReadFull(c, request[:]); err != nil {
 		return
 	}
-	reply := func(code byte) { c.Write([]byte{5, code, 0, 1, 0, 0, 0, 0, 0, 0}) }
+	reply := func(code byte) error {
+		_, err := c.Write([]byte{5, code, 0, 1, 0, 0, 0, 0, 0, 0})
+		return err
+	}
 	if request[0] != 5 || request[1] != 1 || request[2] != 0 {
 		reply(7)
 		return
@@ -129,6 +147,34 @@ func Serve(c net.Conn, allowed func(string) bool) {
 	if err != nil {
 		reply(8)
 		return
+	}
+	if reservedTarget(target) {
+		if open == nil || request[3] != 3 || target != RenewalTarget {
+			reply(2)
+			return
+		}
+		exchange, release, ok := open(c.RemoteAddr())
+		if !ok {
+			reply(2)
+			return
+		}
+		defer release()
+		if reply(0) != nil || c.SetDeadline(time.Now().Add(25*time.Second)) != nil {
+			return
+		}
+		for {
+			frame, err := protocol.ReadFrame(c, true)
+			if err != nil {
+				return
+			}
+			response := exchange(frame)
+			if len(response) == 0 {
+				return
+			}
+			if _, err := c.Write(response); err != nil {
+				return
+			}
+		}
 	}
 	if !allowed(target) {
 		reply(2)
@@ -144,6 +190,25 @@ func Serve(c net.Conn, allowed func(string) bool) {
 	c.SetDeadline(time.Time{})
 	tailcat.ProxyConns(c, out)
 }
+
+func reservedTarget(target string) bool {
+	host, port, err := net.SplitHostPort(target)
+	if err != nil {
+		return false
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && n == 1 && strings.EqualFold(strings.TrimSuffix(host, ".")+":1", RenewalTarget)
+}
+
+// ValidateServiceTarget applies the additional restriction for TCP services
+// and the SOCKS allowlist. UDP forwarding has a separate namespace.
+func ValidateServiceTarget(target string) error {
+	if reservedTarget(target) {
+		return fmt.Errorf("%q is reserved for tunnel renewal", target)
+	}
+	return ValidateTarget(target)
+}
+
 func ValidateTarget(target string) error {
 	h, p, err := net.SplitHostPort(target)
 	if err != nil {

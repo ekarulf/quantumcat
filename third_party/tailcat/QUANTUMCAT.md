@@ -35,6 +35,14 @@ Client.RefreshNetwork rebinds outer sockets and refreshes path discovery without
 replacing the device or application sockets. Client.Probe checks encrypted TSMP
 round trips with bounded-by-context retries; qcat uses these for wake/outage recovery.
 
+Server.OpenRenewal binds an authenticated tunnel stream to the installed
+node. Both carriers share the bootstrap worker, queue limits, protocol
+callback and lifecycle checks. BootstrapInvalidate removes stale offers
+and receipts when a node is removed. UpdateAuthorization orders map
+changes with installation and cached replies. Client.Renewal wraps the
+original bootstrap callback for established sessions. In PacketDevice mode
+the caller supplies DialRenewal using its own TCP stack.
+
 Renewal updates an existing peer's PSK and validity callback in place, checks
 its PQ identity owner and discovery key, and retains active WireGuard traffic
 keys and sockets. Client.Renew schedules a fresh WireGuard handshake after

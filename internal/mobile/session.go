@@ -35,6 +35,8 @@ type Session struct {
 	finish                      sync.Once
 	refresh, renew              chan struct{}
 	lastRenewal                 atomic.Int64
+	nextStream                  atomic.Uint64
+	stream                      atomic.Pointer[renewalConn]
 	directAttempts              atomic.Int64
 	recovering                  atomic.Bool
 }
@@ -193,12 +195,19 @@ func (s *Session) LastRenewal() int64 { return s.lastRenewal.Load() }
 // DirectAttempts excludes status checks when a direct path is already in use.
 func (s *Session) DirectAttempts() int64 { return s.directAttempts.Load() }
 
+// Cancel wakes packet readers without waiting on the crypto or network
+// workers. The provider can then schedule Close and keep forwarding packets
+// for its other sessions while this one drains.
+func (s *Session) Cancel() {
+	s.mu.Lock()
+	s.cancel()
+	s.mu.Unlock()
+	s.Device.Close()
+}
+
 func (s *Session) Close() {
 	s.finish.Do(func() {
-		s.mu.Lock()
-		s.cancel()
-		s.mu.Unlock()
-		s.Device.Close()
+		s.Cancel()
 		s.wg.Wait()
 		s.client.Close()
 	})

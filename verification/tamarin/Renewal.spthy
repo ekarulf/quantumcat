@@ -1,0 +1,261 @@
+theory Renewal
+begin
+
+heuristic: C
+
+/*
+ * Signed v1 renewal, projected onto the server's authenticated
+ * events. The initial full DERP admission is abstracted by Admit. See
+ * Handshake for signatures and proofs, Replay for the nonce reservation,
+ * and Lifecycle for the earlier (weaker) semantics after removal.
+ *
+ * s is the WG source, g a fresh instance assigned on each admission,
+ * w a window of competing offers, t a transcript handle. Neither g nor w
+ * goes on the wire. DERP input may claim any known source. Tunnel
+ * input uses the instance captured at SOCKS dispatch.
+ * Keep old paths and finish proofs available even after removal so the
+ * scheduler can present stale work, including after re-admission.
+ * Persistent facts represent historical bindings, not retained secrets.
+ * Fact annotations and the heuristic only guide proof search.
+ */
+
+// An atomic read sees the last store at that address. Each instance has
+// two registers, one for liveness and one for the current receipt. A rule
+// performs its checks and updates in one step. Reuse of the WG source
+// cannot reset the old instance's liveness register.
+restriction Register:
+  "All x v #i. Load(x,v)@i ==>
+     (Ex #j. Store(x,v)@j & #j < #i &
+        not (Ex w #k. Store(x,w)@k & #j < #k & #k < #i))"
+
+rule Source:
+  [ Fr(~s) ] --> [ Vacant(~s) ]
+
+rule Admit:
+  [ Vacant(s)[-,no_precomp], Fr(~g), Fr(~w) ]
+  --[ Admitted(s,~g,$i,$d,'derp'), AuthRead($i),
+      Store(<'live',~g>,'yes') ]->
+  [ Lease(s,~g), !Binding(s,~g,$i,$d), !Path(s,~g,'derp'),
+    !Epoch(~g,~w), Window(~g,~w) ]
+
+rule Connect:
+  [ !Binding(s,g,i,d)[no_precomp] ]
+  --[ Connected(s,g,'rekey.qcat.invalid','1'),
+      Load(<'live',g>,'yes'), AuthRead(i) ]->
+  [ !Path(s,g,'tunnel') ]
+
+// The authorization map is sampled at the release decision. A later
+// withdrawal cannot recall a frame already handed to the network.
+rule Revoke:
+  [ ] --[ Revoked($i) ]-> [ ]
+
+restriction HonestLookup:
+  "All i #a #b. Revoked(i)@a & AuthRead(i)@b ==> #b < #a"
+
+// Unlike a refresh, a new admission for the same source gets a new g.
+// Removal represents expiry, eviction, disconnect or revocation cleanup.
+// A selected installation for g also loses its right to commit.
+rule Remove:
+  [ Lease(s,g)[no_precomp] ]
+  --[ Removed(s,g), Store(<'live',g>,'no') ]-> [ Vacant(s) ]
+
+// A fresh t denotes an accepted hello after the shared replay check.
+// Allow any authenticated owner/disco pair here. Selection and commit
+// must match both against the installed binding. As in Lifecycle, old
+// epochs may produce inert offers. Only the current Window can select.
+rule Hello:
+  [ !Path(s,g,p)[no_precomp], !Binding(s,g,owner,key)[no_precomp],
+    !Epoch(g,w)[-,no_precomp], Fr(~t) ]
+  --[ Offered(s,g,w,$i,$d,~t,p), AuthRead($i), AuthRead(owner),
+      Load(<'live',g>,'yes') ]->
+  [ Pending(s,g,w,$i,$d,~t), !Proof(~t) ]
+
+rule Timeout:
+  [ Pending(s,g,w,i,d,t)[no_precomp] ] --[ TimedOut(t) ]-> [ ]
+
+// Missing or delayed frames can stutter. A valid proof is replayable on
+// either path, even with a different apparent source or instance.
+rule Deliver:
+  [ !Path(s,g,p)[no_precomp], !Proof(t)[no_precomp] ]
+  --[ Presented(s,g,t,p) ]-> [ Finish(s,g,t,p) ]
+
+// The two carriers compete for the same linear window. Selection drops
+// the preceding receipt, including on a subsequent installation failure.
+// Check the binding before invalidating other work on this source.
+rule Select:
+  [ Finish(s,g,t,p)[no_precomp], Pending(s,g,w,i,d,t)[no_precomp],
+    !Binding(s,g,i,d)[no_precomp], Window(g,w)[no_precomp] ]
+  --[ Selected(s,g,w,t,p), AuthRead(i),
+      Load(<'live',g>,'yes'), Store(<'ack',g>,'none') ]->
+  [ Installing(s,g,i,d,t,p) ]
+
+rule Reject:
+  [ Installing(s,g,i,d,t,p)[no_precomp], Fr(~w) ]
+  --[ Rejected(t) ]-> [ !Epoch(g,~w), Window(g,~w) ]
+
+rule Commit:
+  [ Installing(s,g,i,d,t,p)[no_precomp], !Binding(s,g,i,d)[no_precomp], Fr(~w) ]
+  --[ Committed(s,g,i,d,t,p), Opened(g,~w), Released(s,g,i,d,t,p),
+      AuthRead(i), Load(<'live',g>,'yes'), Store(<'ack',g>,<'cached',t>) ]->
+  [ !Epoch(g,~w), Window(g,~w), !Receipt(s,g,i,d,t) ]
+
+rule Forget:
+  [ !Receipt(s,g,i,d,t)[no_precomp] ]
+  --[ Forgotten(g,t), Load(<'ack',g>,<'cached',t>), Store(<'ack',g>,'none') ]-> [ ]
+
+rule Retry:
+  [ Finish(s,g,t,p)[no_precomp], !Receipt(s,g,i,d,t)[no_precomp] ]
+  --[ Retried(s,g,t,p), Released(s,g,i,d,t,p), AuthRead(i),
+      Load(<'live',g>,'yes'), Load(<'ack',g>,<'cached',t>) ]-> [ ]
+
+// Executable schedules. The path labels refer to v1 frames, not the
+// underlay WireGuard uses. The client checks tunnel-only sends separately.
+lemma direct_renewal_and_retry:
+  exists-trace
+  "Ex s g w i d t #a #b #c. Offered(s,g,w,i,d,t,'tunnel')@a &
+     Committed(s,g,i,d,t,'tunnel')@b & Retried(s,g,t,'tunnel')@c &
+     #a < #b & #b < #c"
+
+lemma tunnel_hello_derp_finish:
+  exists-trace
+  "Ex s g w i d t #a #b. Offered(s,g,w,i,d,t,'tunnel')@a &
+     Committed(s,g,i,d,t,'derp')@b & #a < #b"
+
+lemma derp_recovers_tunnel_ack:
+  exists-trace
+  "Ex s g i d t #a #b. Committed(s,g,i,d,t,'tunnel')@a &
+     Retried(s,g,t,'derp')@b & #a < #b"
+
+lemma delayed_finish_after_readmission:
+  exists-trace
+  "Ex s g h w i d t #k #a #b #c #e. Admitted(s,g,i,d,'derp')@k &
+     Offered(s,g,w,i,d,t,'tunnel')@a & #k < #a &
+     Removed(s,g)@b & Admitted(s,h,i,d,'derp')@c &
+     Presented(s,h,t,'derp')@e & #a < #b & #b < #c & #c < #e & not (g = h)"
+
+lemma wrong_source_presentation:
+  exists-trace
+  "Ex s g w i d t u h #a #b. Offered(s,g,w,i,d,t,'tunnel')@a &
+     Presented(u,h,t,'derp')@b & not (s = u) & #a < #b"
+
+lemma mismatched_offer_reaches_server:
+  exists-trace
+  "Ex s g w i d j e u #a #b #c. Admitted(s,g,i,d,'derp')@a &
+     Offered(s,g,w,j,e,u,'derp')@b & Presented(s,g,u,'derp')@c &
+     not (i = j) & not (d = e) & #a < #b & #b < #c"
+
+lemma competing_hellos:
+  exists-trace
+  "Ex s g w i d t u #a #b #c. Offered(s,g,w,i,d,t,'derp')@a &
+     Offered(s,g,w,i,d,u,'tunnel')@b & Committed(s,g,i,d,u,'derp')@c &
+     #a < #b & #b < #c"
+
+lemma subsequent_renewal:
+  exists-trace
+  "Ex s g w i d t u #a #b #c. Committed(s,g,i,d,t,'tunnel')@a &
+     Opened(g,w)@a & Offered(s,g,w,i,d,u,'derp')@b &
+     Committed(s,g,i,d,u,'tunnel')@c & #a < #b & #b < #c"
+
+lemma revoked_during_installation [heuristic=S]:
+  exists-trace
+  "Ex s g w i d t #a #b #c #e. Offered(s,g,w,i,d,t,'tunnel')@a &
+     Selected(s,g,w,t,'derp')@b & Revoked(i)@c & Rejected(t)@e &
+     #a < #b & #b < #c & #c < #e"
+
+// Dispatch, matching offers and installation on either carrier.
+lemma tunnel_offer_requires_dispatch:
+  "All s g w i d t #a. Offered(s,g,w,i,d,t,'tunnel')@a ==>
+     (Ex #b. Connected(s,g,'rekey.qcat.invalid','1')@b & #b < #a)"
+
+lemma tunnel_release_requires_dispatch:
+  "All s g i d t #a. Released(s,g,i,d,t,'tunnel')@a ==>
+     (Ex #b. Connected(s,g,'rekey.qcat.invalid','1')@b & #b < #a)"
+
+lemma selection_matches_instance:
+  "All s g w t p #a. Selected(s,g,w,t,p)@a ==>
+     (Ex i d q #b #c. Admitted(s,g,i,d,'derp')@b &
+        Offered(s,g,w,i,d,t,q)@c & #b < #c & #c < #a)"
+
+lemma release_requires_matching_finish:
+  "All s g i d t p #a. Released(s,g,i,d,t,p)@a ==>
+     (Ex #b. Presented(s,g,t,p)@b & #b < #a)"
+
+lemma live_origin:
+  "All s g i d t p #a. Committed(s,g,i,d,t,p)@a ==>
+     (Ex #b. Admitted(s,g,i,d,'derp')@b & #b < #a)"
+
+lemma selected_once [reuse]:
+  "All s g w t u p q #a #b.
+     Selected(s,g,w,t,p)@a & Selected(s,g,w,u,q)@b ==> #a = #b"
+
+lemma matching_offer [reuse]:
+  "All s g i d t p #a. Committed(s,g,i,d,t,p)@a ==>
+     (Ex w q #b #c. Offered(s,g,w,i,d,t,q)@b & Selected(s,g,w,t,p)@c &
+     #b < #c & #c < #a)"
+
+lemma single_commit [reuse]:
+  "All s g i d t p s2 g2 i2 d2 q #a #b.
+     Committed(s,g,i,d,t,p)@a & Committed(s2,g2,i2,d2,t,q)@b ==> #a = #b"
+
+lemma retry_origin [reuse]:
+  "All s g t p #a. Retried(s,g,t,p)@a ==>
+     (Ex i d q #b. Committed(s,g,i,d,t,q)@b & #b < #a)"
+
+lemma no_release_after_removal [reuse]:
+  "All s g i d t p #a #b. Removed(s,g)@a & Released(s,g,i,d,t,p)@b ==> #b < #a"
+
+lemma one_offer [reuse]:
+  "All s g w i d t p u h v j e q #a #b. Offered(s,g,w,i,d,t,p)@a &
+     Offered(u,h,v,j,e,t,q)@b ==> #a = #b"
+
+lemma released_offer [reuse]:
+  "All s g i d t p #a. Released(s,g,i,d,t,p)@a ==>
+     (Ex w q #b. Offered(s,g,w,i,d,t,q)@b & #b < #a)"
+
+lemma instance_binding [reuse]:
+  "All s g w i d t p u h j e q #a #b. Offered(s,g,w,i,d,t,p)@a &
+     Released(u,h,j,e,t,q)@b ==> s = u & g = h & i = j & d = e & #a < #b"
+
+lemma no_competing_ack:
+  "All s g w i d t p u j e q r #a #b #c. Offered(s,g,w,i,d,t,p)@a &
+     Selected(s,g,w,u,q)@b & Released(s,g,j,e,t,r)@c ==> t = u"
+
+lemma no_revival:
+  "All s g w i d t p u h j e q #a #b #c. Offered(s,g,w,i,d,t,p)@a &
+     Removed(s,g)@b & Released(u,h,j,e,t,q)@c ==> #c < #b"
+
+// single_commit gives a unique writer for each cached transcript.
+// Any intervening write, including a selection that ultimately fails,
+// invalidates that reply.
+lemma latest_receipt [reuse]:
+  "All g t u #a #b #c.
+     Store(<'ack',g>,<'cached',t>)@a & Store(<'ack',g>,u)@b &
+     Load(<'ack',g>,<'cached',t>)@c & #a < #b ==> not (#b < #c)"
+
+lemma no_retry_after_next_selection:
+  "All s g i d t p w u q r #a #b #c.
+     Committed(s,g,i,d,t,p)@a & Selected(s,g,w,u,q)@b &
+     Retried(s,g,t,r)@c & #a < #b ==> #c < #b"
+
+lemma no_stale_receipt:
+  "All s g i d t p q u r #a #b #c.
+     Committed(s,g,i,d,t,p)@a & Committed(s,g,i,d,u,q)@b &
+     Retried(s,g,t,r)@c & #a < #b ==> #c < #b"
+
+lemma no_release_after_revocation:
+  "All s g i d t p #a #b. Revoked(i)@a & Released(s,g,i,d,t,p)@b ==> #b < #a"
+
+lemma no_expired_selection [reuse]:
+  "All t s g w p #a #b. TimedOut(t)@a & Selected(s,g,w,t,p)@b ==> F"
+
+lemma no_rejected_commit [reuse]:
+  "All t s g i d p #a #b. Rejected(t)@a & Committed(s,g,i,d,t,p)@b ==> F"
+
+lemma no_release_for_failed_attempt:
+  "All s g i d t p #a. Released(s,g,i,d,t,p)@a ==>
+     not (Ex #b. Rejected(t)@b) & not (Ex #c. TimedOut(t)@c)"
+
+lemma no_retry_after_eviction:
+  "All g t s p #a #b. Forgotten(g,t)@a & Retried(s,g,t,p)@b ==> #b < #a"
+
+end

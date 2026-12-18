@@ -353,8 +353,57 @@ func TestRenewalCancellationInterruptsInFlightAttempt(t *testing.T) {
 	}
 }
 
-// The current design retains DERP renewal. A healthy direct path does not
-// authorize extending the lease when its bootstrap relay becomes unavailable.
+func TestFailedRenewalKeepsWorkingPath(t *testing.T) {
+	for _, sleep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sleep=%t", sleep), func(t *testing.T) {
+			testPreserveRenewalPath(t, sleep)
+		})
+	}
+}
+
+func testPreserveRenewalPath(t *testing.T, sleep bool) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ticks := make(chan time.Time)
+		gap, wantRebinds := 10*time.Second, 0
+		if sleep {
+			gap, wantRebinds = 20*time.Second, 1
+		}
+		go func() {
+			time.Sleep(gap)
+			ticks <- time.Now()
+			time.Sleep(5 * time.Second)
+			ticks <- time.Now()
+		}()
+		start := time.Now()
+		var attempts, failures, probes, rebinds int
+		watch(ctx, func(context.Context) error {
+			attempts++
+			if attempts == 1 {
+				return errors.New("no acknowledgement")
+			}
+			return nil
+		}, func(context.Context) error {
+			probes++
+			return nil
+		}, func() error {
+			rebinds++
+			return nil
+		}, 10*time.Second, 5*time.Second, ticks, time.Now, Maintenance{
+			Failed: func(error) { failures++ },
+			Renewed: func(at time.Time) {
+				if at.Sub(start) != gap+5*time.Second || attempts != 2 || failures != 1 || probes != 2 || rebinds != wantRebinds {
+					t.Fatalf("renewed at %v attempts=%d failures=%d probes=%d rebinds=%d", at.Sub(start), attempts, failures, probes, rebinds)
+				}
+				cancel()
+			},
+		})
+	})
+}
+
+// A legacy server has no renewal listener. A healthy direct path alone
+// must never extend the lease when authenticated renewal is unavailable.
 func TestDirectTunnelExpiresDuringRelayOutage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()

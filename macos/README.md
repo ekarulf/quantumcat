@@ -217,6 +217,9 @@ Expand **Transport details** for exact byte counts, recent activity,
 endpoints, home relays, the server's WireGuard public key and engine flags.
 A direct path can still list a home relay. An idle session can retain its
 path. The WireGuard handshake and the verified lease renewal are separate events.
+The shared [packet provider](../ios/README.md) can renew over a direct tunnel
+through the paired server's SOCKS5 listener on TCP port 1. Its native socket
+requires the VPN interface. DERP remains available for recovery.
 
 The Mac app and its packet extension use an App Group for paired server
 files and a shared Keychain for the Secure Enclave key reference. The CLI
@@ -261,6 +264,10 @@ After building the bridge, run `./macos/Tests/run.sh`. This tests the real
 Network Extension rule objects and DNS packets in memory without saving VPN
 settings. Run `./ios/Tests/run-bridge.sh --enclave` for the shared hardware
 identity, authenticated sessions, and renewal against temporary local servers.
+The native renewal stream test uses IPv6 loopback. On a signed VPN, check
+that renewal uses the paired server's tunnel interface while an app keeps
+its own SOCKS connection open. Repeat after disconnecting and reconnecting
+one peer in a multi-server tunnel.
 
 On **This Mac** and on a server page, hide and show the sidebar with the
 toolbar button and Control-Command-S. The button should stay beside the title

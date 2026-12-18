@@ -117,7 +117,7 @@ final class PacketSession: @unchecked Sendable {
         let token = UInt(bitPattern: Unmanaged.passUnretained(keys).toOpaque())
         let opened: OpenResult = try keys.publicKey.withUnsafeBytes { bytes in
             try decodeQCat(qc_open(path, peerID, identityID, bytes.bindMemory(to: UInt8.self).baseAddress,
-                                    Int32(bytes.count), token, keyOperation))
+                                    Int32(bytes.count), token, keyOperation, RenewalSocket.enqueue))
         }
         guard let address = IPv6Address(opened.remote) else {
             withExtendedLifetime(keys) { qc_close(opened.handle) }

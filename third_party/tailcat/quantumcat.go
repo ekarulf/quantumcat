@@ -138,18 +138,33 @@ func (c *Client) Renew(ctx context.Context) error {
 		c.startMu.Unlock()
 		return errors.New("authenticated client is not running")
 	}
-	// Close also holds renewMu, so this backend remains live through renewal.
+	// Close cancels the exchange before waiting for renewMu to tear down lb.
 	lb := c.lb
+	ctx, cancel := context.WithCancel(ctx)
+	c.cancelRenewal = cancel
 	c.startMu.Unlock()
+	defer func() {
+		cancel()
+		c.startMu.Lock()
+		c.cancelRenewal = nil
+		c.startMu.Unlock()
+	}()
 	send := func(pkt []byte) error {
 		_, err := lb.sys.MagicSock.Get().SendDERPPacketTo(lb.serverPub, lb.derpRegionID(), pkt)
 		return err
 	}
-	psk, err := c.Bootstrap(ctx, send, c.bootstrapInbox)
+	auth := c.Renewal
+	if auth == nil {
+		auth = c.Bootstrap
+	}
+	psk, err := auth(ctx, send, c.bootstrapInbox)
+	defer clear(psk[:])
 	if err != nil {
 		return err
 	}
-	defer clear(psk[:])
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if psk.IsZero() {
 		return errors.New("renewal returned zero PSK")
 	}
@@ -168,18 +183,25 @@ const maxPendingAdmissions = 64
 type bootstrapAdmission struct {
 	src       key.NodePublic
 	region    tailcfg.DERPRegionID
+	node      *tailcfg.Node // nil only for a DERP request without an installed peer
+	result    chan []byte   // private stream mailbox, nil for DERP
 	reply     []byte
 	peer      *AuthenticatedPeer
 	cancelled bool // guarded by peerLifecycleMu
 }
 
-func (j *bootstrapAdmission) finish(installed bool) {
-	if j.peer == nil {
-		return
+func (j *bootstrapAdmission) finish(ok bool) {
+	if j.peer != nil {
+		clear(j.peer.PSK[:])
+		if j.peer.Installed != nil {
+			j.peer.Installed(ok)
+		}
 	}
-	clear(j.peer.PSK[:])
-	if j.peer.Installed != nil {
-		j.peer.Installed(installed)
+	if j.result != nil {
+		if !ok {
+			j.reply = nil
+		}
+		j.result <- j.reply
 	}
 }
 
@@ -194,65 +216,68 @@ func (b *locoBackend) installSessionLocked(src key.NodePublic, peer *Authenticat
 	b.peerInstalled[src] = b.installSequence
 }
 
-// completeBootstrapLocked commits an admission or renewal on the shared
-// bootstrap worker. The caller holds peerLifecycleMu through acknowledgement.
+// completeBootstrapLocked checks the instance even for a cached reply. The
+// caller holds peerLifecycleMu through commit and non-blocking reply enqueue.
 func (b *locoBackend) completeBootstrapLocked(j *bootstrapAdmission) {
-	select {
-	case <-b.bootstrapDone:
+	peer := j.peer
+	validPeer := peer == nil || (!peer.PSK.IsZero() && peer.Valid != nil && peer.Valid())
+	b.mu.Lock()
+	node := b.clients[j.src]
+	if b.closed || node != j.node || (node != nil && !b.liveSessionLocked(j.src)) {
+		b.mu.Unlock()
+		// Removal can race the protocol callback. Invalidate again in
+		// case the callback published a pending record after removal.
+		if node == nil && j.node != nil && b.bootstrapInvalidate != nil {
+			b.bootstrapInvalidate(j.src)
+		}
 		j.finish(false)
 		return
-	default:
 	}
-	peer := j.peer
-	if peer != nil {
-		if peer.PSK.IsZero() || peer.Valid == nil || !peer.Valid() {
+	switch {
+	case !validPeer:
+		b.mu.Unlock()
+		j.finish(false)
+		return
+	case peer == nil:
+		b.mu.Unlock()
+	case node != nil:
+		// Refresh only this installation. Never recreate the device or
+		// application sockets, or change the authenticated owner.
+		if peer.Identity == [32]byte{} || b.peerOwners[j.src] != peer.Identity || node.DiscoKey != peer.Disco {
+			b.mu.Unlock()
 			j.finish(false)
 			return
 		}
-		b.mu.Lock()
-		_, exists := b.peerPSKs[j.src]
-		if exists {
-			n := b.clients[j.src]
-			valid := b.peerValid[j.src]
-			// Renewal only refreshes an active session with the same identity and
-			// discovery key; it never recreates the device or application sockets.
-			ok := peer.Identity != [32]byte{} && b.peerOwners[j.src] == peer.Identity &&
-				n != nil && n.DiscoKey == peer.Disco && valid != nil && valid()
-			if ok {
-				b.installSessionLocked(j.src, peer)
-			}
+		b.installSessionLocked(j.src, peer)
+		b.mu.Unlock()
+		b.sys.Engine.Get().SyncDevicePeer(j.src)
+	default:
+		// Check before eviction. peerLifecycleMu serializes admissions
+		// even while removal drops b.mu.
+		if !b.clientAddressAvailableLocked(j.src) {
 			b.mu.Unlock()
-			if !ok {
-				j.finish(false)
-				return
-			}
-			b.sys.Engine.Get().SyncDevicePeer(j.src)
-		} else {
-			// Check before eviction. peerLifecycleMu serializes admissions
-			// even while removal drops b.mu.
-			if !b.clientAddressAvailableLocked(j.src) {
-				b.mu.Unlock()
-				j.finish(false)
-				return
-			}
-			oldest, owned := oldestSessionForIdentity(b.peerOwners, b.peerInstalled, peer.Identity)
-			if owned >= b.maxSessionsPerIdentity {
-				b.mu.Unlock()
-				b.removeAuthenticatedPeer(oldest)
-				b.mu.Lock()
-			}
-			if len(b.peerPSKs) >= MaxSessions {
-				b.mu.Unlock()
-				j.finish(false)
-				return
-			}
-			b.installSessionLocked(j.src, peer)
-			b.addClientLocked(j.src, peer.Disco)
-			b.mu.Unlock()
+			j.finish(false)
+			return
 		}
-		j.finish(true)
+		oldest, owned := oldestSessionForIdentity(b.peerOwners, b.peerInstalled, peer.Identity)
+		if owned >= b.maxSessionsPerIdentity {
+			b.mu.Unlock()
+			b.removeAuthenticatedPeer(oldest)
+			b.mu.Lock()
+		}
+		if b.closed || len(b.peerPSKs) >= MaxSessions {
+			b.mu.Unlock()
+			j.finish(false)
+			return
+		}
+		b.installSessionLocked(j.src, peer)
+		b.addClientLocked(j.src, peer.Disco)
+		b.mu.Unlock()
 	}
-	if len(j.reply) > 0 {
+	j.finish(true)
+	if j.result == nil && len(j.reply) > 0 {
+		// Magicsock queues a copy for its DERP writer. Socket I/O runs
+		// independently of the bootstrap worker.
 		b.sys.MagicSock.Get().SendDERPPacketTo(j.src, j.region, j.reply)
 	}
 }

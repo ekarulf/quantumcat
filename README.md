@@ -361,9 +361,18 @@ clears the delay, so a later fallback can restart discovery at the next
 check. Existing connections keep using the relay during discovery.
 
 For transport logs on stderr, add `--verbose` before positional arguments,
-for example `qcat connect --verbose my-server 22`. Clients need DERP to renew
-even on direct paths. If renewal fails for the full one-hour lease, the server
-removes the tunnel and existing application connections may need restarting.
+for example `qcat connect --verbose my-server 22`. Initial connection
+requires DERP. After 45 minutes, clients on a direct path try to renew
+through the tunnel using [SOCKS5](PROTOCOL.md#renewal-over-socks5).
+The server handles `rekey.qcat.invalid:1` locally on TCP port 1. Remove
+any conflicting `--tcp` or `--allow-target` entries before upgrading.
+
+Clients retry over DERP if the stream stalls or the server lacks the new
+service. A direct session can survive a relay outage while authenticated
+renewal succeeds. If neither path works before the one-hour lease expires,
+the server removes the tunnel and existing application connections may
+need restarting. To revoke access, remove the peer on the server. Removing
+a relay grant alone does not stop direct renewal.
 
 Run `qcat down my-server` to stop local client sessions for `my-server`.
 To stop a foreground `qcat serve`, press Ctrl-C or run `qcat down serve` from

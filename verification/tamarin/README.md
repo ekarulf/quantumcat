@@ -1,6 +1,7 @@
 # Quantumcat bootstrap v1 and qrelay in Tamarin
 
-Three models check the [v1 protocol](../../PROTOCOL.md). Two more check
+Three models check the [v1 protocol](../../PROTOCOL.md), two check
+[renewal over SOCKS5](#renewal-over-socks5) and two check
 [qrelay](../../cmd/qrelay/README.md) forwarding and its optional mesh.
 Each theory has its own state and proofs. The links between them are modeling
 assumptions. There is no machine-checked composition or refinement to Go or Swift.
@@ -98,9 +99,10 @@ The model orders pending expiry before replay expiry. The configured 30 and
 outside the proof. The post-expiry witness allows a fresh authenticated packet
 with the same nonce. It makes no claim that an old timestamp would pass.
 
-## Server lifecycle and revocation
+## Original DERP lifecycle and revocation
 
-[Lifecycle.spthy](Lifecycle.spthy) follows `Server.Handle`, the
+[Lifecycle.spthy](Lifecycle.spthy) retains the original DERP-only model
+as a baseline. It abstracts the earlier behavior of `Server.Handle`, the
 [transport callback](../../internal/transport/transport.go),
 [admission worker](../../third_party/tailcat/tailcat.go) and
 [installation path](../../third_party/tailcat/quantumcat.go). A fresh handle
@@ -134,11 +136,66 @@ map. The `revocation_after_lookup` witness permits the following ordering.
 successful validity read → effective withdrawal → installation and decision to acknowledge
 ```
 
-The [CLI reload](../../cmd/qcat/main.go) locks its map separately from the
-transport's installation lock. A successful earlier validation alone cannot
-guarantee authorization at publication, immediate disconnection, or a deadline
-for cleanup. A stronger contract would require coordinating revocation and
-installation at a shared commit point.
+This ordering describes the earlier implementation. The [CLI reload](../../cmd/qcat/main.go)
+now publishes changes through `UpdateAuthorization`, which shares the
+installation lock. The renewal theories below model that stronger contract.
+
+## Renewal over SOCKS5
+
+These two theories describe the [renewal transport](../../PROTOCOL.md#renewal-over-socks5).
+Both use `Register` to model atomic state access. Each load sees the last
+store at that address. The rules specify when to check and update state.
+These assumptions require the same ordering across callbacks, including
+revocation and lease expiry. See the [shared worker](../../third_party/tailcat/bootstrap.go)
+and [client exchange](../../internal/transport/transport.go).
+
+### Server
+
+[Renewal.spthy](Renewal.spthy) abstracts an entire DERP admission as one
+step. It checks renewals begun against live nodes. Pending initial admissions
+and their cached replies are outside its scope. Each admission gets a fresh
+instance, including reuse of the same WireGuard key. A successful SOCKS5
+dispatch captures the live instance. The scheduler can present valid finishes
+on either path, even with a different apparent source or after readmission.
+
+Both paths use one set of pending transcripts and one current receipt per
+instance. Each window allows competing hellos and at most one selection.
+`selection_matches_instance` checks the owner and discovery key before
+selection invalidates competing offers and the preceding receipt. This
+invalidation stands even if installation fails. The model checks that each
+commit matches the installed binding, that retries refer to a prior commit,
+and that neither a competing finish nor a superseded receipt can obtain a
+new acknowledgement.
+`no_revival` rules out releasing a reply for an old offer after removal.
+The readmission witness exercises delivery of that old proof to the new node.
+
+The server samples authorization and
+liveness at the decision to commit or release a cached reply. `HonestLookup`
+uses the same monotone withdrawal assumption as Lifecycle. The model allows
+withdrawal between selection and installation. A decision already made
+cannot be recalled. Network delivery can occur later.
+
+### Client
+
+[RenewalClient.spthy](RenewalClient.spthy) models one deadline per attempt,
+set before dialing. The SOCKS path requires a successful
+`CONNECT rekey.qcat.invalid:1`. Each retry uses the original signed hello
+or the finish for the single chosen offer. A path change preserves the
+deadline and frame. Once the attempt ends, a late connection callback
+cannot authorize another dial or send. Responses use the path of the
+corresponding request and can arrive out of order. The witnesses cover a
+late connection after cancellation, a late reply after expiry, tunnel-only
+renewal, a repeated hello over DERP and two ways to recover a lost
+acknowledgement. The client can retry the finish over DERP or as the first
+frame on a replacement SOCKS stream.
+
+These are authenticated-event models. They rely on the v1 signature and
+proof checks, the shared nonce reservation, correct mapping of a tunnel
+address to a peer, and client trust checks on each send. Expiry and
+cancellation are events. The models omit elapsed time, socket shutdown,
+SOCKS parsing, secret erasure and the Apple interface and port allocator.
+A tunnel frame may itself traverse a relay. A successful witness gives no
+guarantee of a direct route or eventual recovery.
 
 ## Relay forwarding and registry updates
 

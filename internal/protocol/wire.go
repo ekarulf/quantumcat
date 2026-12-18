@@ -9,6 +9,7 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"errors"
+	"io"
 	"iter"
 	"strings"
 )
@@ -107,21 +108,42 @@ func validHeader(b []byte) bool {
 // ValidFrame performs the allocation-free framing checks that are safe to run
 // before a packet enters the bounded bootstrap queue.
 func ValidFrame(b []byte) bool {
-	if !validHeader(b) {
-		return false
-	}
-	var size int
-	switch b[5] {
+	return validHeader(b) && len(b)-8 == payloadSize(b[5])
+}
+
+func payloadSize(kind byte) int {
+	switch kind {
 	case ClientHello:
-		size = helloSize + mldsa.MLDSA87SignatureSize
+		return helloSize + mldsa.MLDSA87SignatureSize
 	case ServerHello:
-		size = serverSize
+		return serverSize
 	case ClientFinish, ServerAccepted:
-		size = hashSize + proofSize
+		return hashSize + proofSize
 	default:
-		return false
+		return -1
 	}
-	return len(b)-8 == size
+}
+
+// ReadFrame reads exactly one signed v1 protocol frame from a stream.
+// Check the sender and fixed payload length before allocating the body.
+func ReadFrame(r io.Reader, fromClient bool) ([]byte, error) {
+	var header [8]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return nil, err
+	}
+	kind := header[5]
+	n := payloadSize(kind)
+	if string(header[:4]) != "QCAT" || header[4] != Version ||
+		n != int(binary.BigEndian.Uint16(header[6:])) || n+8 > MaxPacket ||
+		fromClient != (kind == ClientHello || kind == ClientFinish) {
+		return nil, errors.New("invalid handshake frame header or direction")
+	}
+	packet := make([]byte, 8+n)
+	copy(packet, header[:])
+	if _, err := io.ReadFull(r, packet[8:]); err != nil {
+		return nil, err
+	}
+	return packet, nil
 }
 func join(parts ...[]byte) []byte {
 	var b []byte

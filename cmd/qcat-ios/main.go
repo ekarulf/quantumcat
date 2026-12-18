@@ -13,6 +13,10 @@ static inline int32_t invoke(QCKeyOperation cb, uintptr_t context, int32_t op,
         uint8_t *in, int32_t n, uint8_t *out, int32_t capacity) {
     return cb(context, op, in, n, out, capacity);
 }
+static inline void enqueue(QCRenewalOperation cb, uint64_t handle, uint64_t stream,
+        int32_t op, uint8_t *data, int32_t n) {
+    cb(handle, stream, op, data, n);
+}
 */
 import "C"
 
@@ -131,7 +135,7 @@ func lookup(id C.uint64_t) *mobile.Session {
 }
 
 //export qc_open
-func qc_open(path, peer, local *C.char, p *C.uint8_t, n C.int32_t, token C.uintptr_t, op C.QCKeyOperation) *C.char {
+func qc_open(path, peer, local *C.char, p *C.uint8_t, n C.int32_t, token C.uintptr_t, op C.QCKeyOperation, renew C.QCRenewalOperation) *C.char {
 	if n != mldsa.MLDSA87PublicKeySize || p == nil || op == nil || token == 0 {
 		return encoded(nil, errors.New("invalid device identity"))
 	}
@@ -155,8 +159,24 @@ func qc_open(path, peer, local *C.char, p *C.uint8_t, n C.int32_t, token C.uintp
 		return encoded(nil, err)
 	}
 	id := C.uint64_t(next.Add(1))
+	if renew != nil {
+		if err := s.SetRenewalDialer(func(stream uint64, op mobile.RenewalOp, data []byte) {
+			C.enqueue(renew, id, C.uint64_t(stream), C.int32_t(op),
+				(*C.uint8_t)(unsafe.SliceData(data)), C.int32_t(len(data)))
+		}); err != nil {
+			s.Close()
+			return encoded(nil, err)
+		}
+	}
 	sessions.Store(id, s)
 	return encoded(map[string]any{"handle": uint64(id), "local": s.LocalAddress, "remote": s.RemoteAddress, "name": s.PeerName}, nil)
+}
+
+//export qc_renewal_result
+func qc_renewal_result(id, stream C.uint64_t, op C.int32_t, p *C.uint8_t, n C.int32_t) {
+	if s := lookup(id); s != nil {
+		s.RenewalResult(uint64(stream), mobile.RenewalOp(op), view(p, n, mobile.RenewalBuffer))
+	}
 }
 
 //export qc_set_system_address
@@ -181,6 +201,13 @@ func qc_start(id C.uint64_t) *C.char {
 		return C.CString(err.Error())
 	}
 	return nil
+}
+
+//export qc_cancel
+func qc_cancel(id C.uint64_t) {
+	if s := lookup(id); s != nil {
+		s.Cancel()
+	}
 }
 
 //export qc_close

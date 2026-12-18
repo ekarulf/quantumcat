@@ -357,7 +357,9 @@ This keeps Quantumcat's changes outside WireGuard itself.
 
 # 12. Handshake
 
-Use a small protocol carried over the same DERP bootstrap path Tailcat currently uses for `Meow`/`Meowed`.
+Initial authentication uses the same DERP bootstrap path that Tailcat uses for
+`Meow`/`Meowed`. The [renewal design](#renewal-availability-decision) reuses
+the signed exchange once an authenticated WireGuard tunnel exists.
 
 Tailcat's current discovery message carries the client's node public key and discovery public key, after which the server adds the peer to WireGuard.
 
@@ -438,7 +440,7 @@ On receiving ClientHello:
 2. Check protocol version.
 3. Check total packet size.
 4. Parse with bounded allocations.
-5. Check the cheap field bindings: the DERP source equals the signed WG key,
+5. Check the cheap field bindings: the transport source equals the signed WG key,
    the discovery key is non-zero, server_peer_id names this server, and the
    reserved bytes are zero.
 6. Check timestamp/freshness.
@@ -718,16 +720,17 @@ Client                                      Server
   │             + key confirmation            │
   │◄───────────────────────────────────────────┤
   │                                            │
+  │ verify server signature                   │
   │ Secure Enclave decapsulates               │
-  │ derive WG PSK                             │
-  │ verify server signature + proof           │
+  │ derive WG PSK and verify server proof     │
   │                                            │
   │ ClientFinish                              │
   ├───────────────────────────────────────────►│
   │                                            │
-  │                           verify proof     │
-  │                                            │
-  │ configure WireGuard peers on both ends    │
+  │             verify proof and install PSK   │
+  │             ServerAccepted                 │
+  │◄───────────────────────────────────────────┤
+  │ verify acknowledgement and install PSK    │
   │                                            │
   │════════════ WireGuard handshake ══════════│
   │                                            │
@@ -736,6 +739,66 @@ Client                                      Server
   │       magicsock attempts direct UDP        │
   │       DERP remains fallback                │
 ```
+
+## Renewal availability decision
+
+After 45 minutes clients renew the post-quantum preshared key and the
+one-hour lease. A direct route makes the live WireGuard tunnel the first
+choice. DERP carries initial bootstrap and remains available for older
+peers and recovery. Neither application traffic nor successful TSMP probes
+extend the lease. WireGuard still rotates its own traffic keys independently.
+The [wire rules](PROTOCOL.md#renewal-over-socks5) preserve the
+signed transcript, key schedule and pairing format.
+
+The client opens a short TCP connection to the paired server's tunnel IPv6
+address on port 1 and requests SOCKS5 `CONNECT rekey.qcat.invalid:1`. The
+server handles this virtual destination locally on the accepted stream.
+TCP segments the 6,403-byte ClientHello and 6,379-byte ServerHello.
+Reusing the existing SOCKS listener adds two round trips and requires no
+additional listening port, DNS lookup or outbound proxy connection.
+
+### Client transport
+
+* **CLI.** Dial TCP port 1 through the existing Tailcat userspace stack.
+* **iOS and macOS packet tunnels.** Once the peer's IPv6 route is installed
+  and packet forwarding is running, open an `NWConnection` to that peer's
+  literal tunnel address. Set [`NWParameters.requiredInterface`](https://developer.apple.com/documentation/network/nwparameters/requiredinterface)
+  to `NEPacketTunnelProvider.virtualInterface`.
+  If the interface or route is unavailable, skip this dial. Never let it
+  fall through to the physical network. The OS allocates source ports for
+  both app and renewal sockets, so gVisor cannot independently claim the
+  same TCP connection. Keep public Tailcat dialing disabled in packet mode.
+
+Use a cancellable, asynchronous Swift–Go bridge for the Apple stream. The
+provider's control queue must keep forwarding the very packets that carry
+renewal. Closing a session must unblock pending I/O without waiting for that
+queue. Keep the handshake, trust checks, retries and PSK installation in
+the shared Go code. Ignore callbacks from a replaced session.
+
+### Recovery
+
+Treat the current direct route as a hint. The tunnel can switch to a relay
+during the exchange, and magicsock may still try to reconnect to DERP.
+Keep a working tunnel eligible for retries when DERP fails. If renewal
+times out, probe the encrypted path and preserve it while it still works.
+After renewal, verify the data path before reporting recovery.
+
+The server installs the new PSK first. If the acknowledgement is lost, the
+client can resend the same finish over either path. If the old traffic keys
+expire while the peers have different PSKs, the tunnel cannot carry its own
+recovery. Use DERP to recover the acknowledgement while valid or start a
+fresh authenticated exchange. After lease expiry, a new admission requires
+bootstrap. Existing application connections may then need to reconnect.
+
+The [integration tests](docs/direct-rekey.md) cover in-tunnel renewal,
+a lost acknowledgement and continuity through a relay outage. The Apple
+bridge test uses native TCP on loopback. Checking the interface binding
+requires a signed packet tunnel.
+
+Relay policy governs forwarding. An existing direct pair can continue
+renewing if qrelay stops forwarding for that server. Revoke a paired
+client on the server itself. A healthy direct renewal does not test whether
+the backup relay path works.
 
 ---
 
@@ -920,10 +983,11 @@ alone; each is a separate change with its own risk.
   it carries exactly zero correlation information beyond that key rather than
   merely a little. Deferring or binding it later would mean changing
   Tailcat/magicsock semantics for no privacy gain at all.
-* **Protocol fingerprinting.** Quantumcat bootstrap is trivially recognizable:
-  ASCII `QCAT`, a 6403-byte ClientHello, a 6379-byte ServerHello, small
-  finish/acknowledgement frames, and renewals on a fixed 45-minute cadence. A
-  DERP operator can tell that a client uses Quantumcat and can time its sessions.
+* **Protocol fingerprinting.** A DERP operator can recognize explicit
+  bootstrap and renewal frames by the ASCII `QCAT` prefix, a 6403-byte
+  ClientHello, a 6379-byte ServerHello and small finish/acknowledgement
+  frames. The in-tunnel exchange encrypts those frames inside
+  WireGuard. A relay carrying that traffic can still observe sizes and timing.
   No padding or obfuscation is added. Fingerprint resistance is a substantially
   different goal from identity unlinkability and would need its own design.
 * **Full privacy envelope (future, not implemented).** A later version could
@@ -1544,8 +1608,10 @@ It handles the SSH bootstrap and passes the session key only to `mosh-client`.
 
 # 41. Routing
 
-Peer IPv6 addresses in `fd7a:7163:6174::/48` belong to the userspace network
-stack. The operating system keeps its existing interfaces and routes.
+The CLI keeps peer IPv6 addresses in `fd7a:7163:6174::/48` inside the
+userspace stack. Apple packet tunnel providers install a /128 route for
+each ready server. The packet bridge maps the shared system address to
+each session's WireGuard address and preserves TCP ports.
 
 ---
 
@@ -1713,20 +1779,4 @@ Go cannot guarantee perfect compiler-resistant memory zeroization.
 Still:
 
 * limit lifetime of shared secrets
-* overwrite byte buffers wher
-
-## Renewal availability decision
-
-The current protocol deliberately keeps signed renewal on the bootstrap DERP
-path. An established direct WireGuard path cannot carry bootstrap frames.
-Clients attempt renewal after 45 minutes; servers remove the peer when its
-one-hour authenticated lease expires. A DERP outage lasting through that expiry
-therefore terminates a healthy direct tunnel. Application traffic and TSMP
-probes do not extend the lease. Relay recovery permits a fresh authenticated
-bootstrap, but existing application flows are not guaranteed to recover.
-
-This retains a relay availability dependency without trusting the relay for
-authentication or confidentiality. It avoids adding an in-band control service
-and its framing, replay, identity binding, revocation, and downgrade surface
-until that protocol can be designed and reviewed. We do not extend leases on
-the basis of unauthenticated liveness. In-band renewal remains future work.
+* overwrite byte buffers where possible

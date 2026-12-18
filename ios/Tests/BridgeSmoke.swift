@@ -129,6 +129,30 @@ struct BridgeSmoke {
         print("Verified isolated and repeated packet write failures.")
     }
 
+    static func checkRenewalSocket(_ session: PacketSession, other: PacketSession) throws {
+        func probe(_ peer: PacketSession, routed: Bool) throws {
+            if let failure = qc_test_renewal_stream(peer.handle, routed ? 1 : 0) {
+                defer { qc_free(failure) }
+                throw QCatError(String(cString: failure))
+            }
+        }
+        let raw = qc_test_renewal_port()
+        guard raw != 0, let port = NWEndpoint.Port(rawValue: raw) else {
+            throw QCatError("Failed to open the IPv6 renewal fixture.")
+        }
+        try probe(session, routed: false)
+        RenewalSocket.installTestRoute(session.handle) { nil } // Interface vanished.
+        try probe(session, routed: false)
+        RenewalSocket.installTestRoute(session.handle) {
+            NWConnection(host: .ipv6(.loopback), port: port, using: .tcp)
+        }
+        try probe(other, routed: false)
+        try probe(session, routed: true)
+        RenewalSocket.remove(session.handle)
+        try probe(session, routed: false)
+        print("Verified native renewal stream I/O, route removal and peer isolation on IPv6 loopback.")
+    }
+
     static func startServer(for client: Peer) throws -> Peer {
         let descriptor = client.descriptor.withUnsafeBytes { bytes in
             qc_test_server(bytes.bindMemory(to: UInt8.self).baseAddress, Int32(bytes.count))
@@ -216,6 +240,7 @@ struct BridgeSmoke {
         }
         try session.start()
         try second.start()
+        try checkRenewalSocket(session, other: second)
         for peer in [session, second] {
             let milliseconds = qc_ping6(peer.handle)
             guard (0..<1000).contains(milliseconds) else {

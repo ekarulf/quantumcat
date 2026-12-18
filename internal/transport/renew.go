@@ -195,10 +195,17 @@ func watch(ctx context.Context, renew, probe func(context.Context) error, refres
 		if err == nil && recovering && !rebound && refresh != nil {
 			err = refresh()
 		}
+		pathStillWorks := false
 		if err == nil {
 			err = renew(ctx)
+			// A missed renewal need not mean the encrypted route is broken.
+			// Keep a healthy path for the retry instead of rebinding it away.
+			// This probe never counts as a lease refresh.
+			if err != nil && ctx.Err() == nil && probe != nil {
+				pathStillWorks = check() == nil
+			}
 		}
-		// A successful relay handshake alone does not prove data can flow.
+		// A successful renewal alone does not prove data can flow.
 		// Mobile clients only publish a renewal after checking the data path.
 		if err == nil && (recovering || events.Renewed != nil || events.RecheckDirect != nil) {
 			err = check()
@@ -208,7 +215,7 @@ func watch(ctx context.Context, renew, probe func(context.Context) error, refres
 		}
 		last = now().Round(0)
 		if err != nil {
-			setRecovering(true)
+			setRecovering(!pathStillWorks)
 			if events.Failed != nil {
 				events.Failed(err)
 			}

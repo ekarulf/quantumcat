@@ -9,6 +9,7 @@ need no additional re-pairing: identity keys and PeerIDs are unaffected.
 
 The [Tamarin models](verification/tamarin/README.md) cover key establishment,
 replay handling, server session state, qrelay forwarding and mesh policy.
+Separate theories check renewal over SOCKS5 and DERP.
 Run `make verify-protocol` to check the stated properties and example executions.
 
 Network frames: ASCII `QCAT`, version byte `1`, message-type byte, big-endian
@@ -85,9 +86,9 @@ What the tag does and does not hide on the wire:
 * The relay also sees the client's source IP and port, which for most deployments
   is a more stable cross-process identifier than the PeerID was. Blinding does
   nothing about it.
-* The client WireGuard node key is the DERP routing identity and is reused for
-  every renewal, so all renewals within one running client are linkable
-  regardless of the tag. This is deliberate and unchanged.
+* The client reuses its WireGuard node key, also its DERP routing identity.
+  A relay can link renewals sent explicitly over DERP within one client
+  lifetime. The SOCKS exchange runs inside WireGuard.
 * Each new client process generates a fresh WireGuard node key, so blinding is
   what removes the remaining protocol-level link across client lifetimes.
 * The server's PeerID and transport keys are still sent in the clear, and the
@@ -131,9 +132,10 @@ transcript hash. Labels: `server-finished`, `client-finished`,
 `server-accepted`. The raw shared secret and handshake PRK are erased as soon as
 practical.
 
-The DERP source must equal the signed client WG key. The client checks the
-server identity and transport keys against its paired descriptor. Timestamps
-allow ±120 seconds. Authenticated nonces enter a five-minute replay cache.
+For frames sent over DERP, the DERP source must equal the signed client WG
+key. The client checks the server identity and transport keys against its
+paired descriptor. Timestamps allow ±120 seconds. Authenticated nonces
+enter a five-minute replay cache.
 Exact duplicate ClientHellos receive a cached response without re-encapsulation.
 The replay key stays `SHA-384(client_peer_id || client_nonce)` over the resolved
 real PeerID, not the blinded tag, so blinding does not widen the replay window.
@@ -197,15 +199,23 @@ session. Renewals reuse the existing slot. If the server is full and the
 identity is below its limit, the server rejects the new node. The handshake
 budgets above are independent of the installed session limit.
 
-Installed sessions expire after one hour. Revocation is checked before key
-confirmation and during use.
-CLI clients renew every 45 minutes with a fresh nonce and ephemeral ML-KEM key,
-using the same WireGuard node/discovery keys. The fresh nonce necessarily changes
-the blinded peer tag on every renewal, while the reused WireGuard key keeps
+Completed handshake acknowledgement retries do not consume the 256 unfinished
+handshake slots or the eight unfinished handshakes per identity. At most 2,048
+completed retry records are retained. The oldest is evicted on overflow.
+
+## Session renewal
+
+Initial bootstrap uses DERP. Installed sessions
+expire after one hour. Revocation is checked before key confirmation and
+during use. CLI and Apple packet tunnel clients schedule renewal after 45
+minutes with a fresh nonce and ephemeral ML-KEM key, using the same
+WireGuard node and discovery keys. The fresh nonce changes the blinded
+peer tag on every renewal, while the reused WireGuard key keeps
 renewals linkable for that client's lifetime. The server permits replacement of
 an active node's PSK and lease only for the same authenticated PQ identity and
-discovery key. Duplicate finishes only resend their acknowledgement; they never
-extend a lease or reinstall an older PSK. Revoked identities cannot renew.
+discovery key. Duplicate finishes can only trigger an acknowledgement.
+They never extend a lease or reinstall an older PSK. Revoked identities
+cannot renew.
 Selecting a finish for installation invalidates competing pending transcripts
 for the same source (and erases their key material). A second installation for
 that source cannot begin while the first is outstanding. Only the surviving
@@ -221,6 +231,120 @@ send key is active. See DESIGN §22.6 for the recovery guarantee.
 The existing node addresses, routes, netstack, and TCP/UDP sockets survive
 renewal. Failed client attempts retry after five seconds with no process-lifetime
 deadline. Both endpoints require renewal support.
+
+## Renewal over SOCKS5
+
+This optional transport applies only to an existing authenticated tunnel.
+Initial bootstrap still uses DERP. Both peers must support signed v1 renewal
+even when only one supports the new transport. See the
+[design and recovery limits](DESIGN.md#renewal-availability-decision).
+
+### Opening the stream
+
+Connect to the paired server's tunnel IPv6 address on TCP port 1. Negotiate
+[SOCKS5](https://www.rfc-editor.org/rfc/rfc1928.html) with method `0x00`
+(no SOCKS authentication). Request `CONNECT rekey.qcat.invalid:1` using
+the domain name form. Send the name literally without resolving it.
+
+| Field | Value |
+| --- | --- |
+| VER, CMD, RSV, ATYP | `05 01 00 03` (hex) |
+| DST.ADDR | `12` (hex) followed by the 18 ASCII bytes of `rekey.qcat.invalid` |
+| DST.PORT | `00 01` (hex) |
+
+Reserve this exact destination for local renewal. Reject conflicting
+`--allow-target` and `--tcp` destinations. The server must intercept the
+request before normal proxy forwarding and must never resolve or dial this
+target. Other destinations retain the existing SOCKS allowlist policy.
+Only accept a renewal stream from a live, authorized WireGuard peer.
+The server admits up to two renewal streams per peer and 64 globally.
+Each stream gets a 25-second I/O deadline after SOCKS negotiation and
+waits up to 10 seconds for each worker response.
+
+Wait for a successful SOCKS reply before sending any QCAT bytes. Success
+only selects the service. It grants no lease or key material.
+
+```text
+Client                                      Server (tunnel TCP/1)
+  |-- SOCKS5 greeting ------------------------>|
+  |<---------------------------- method 0x00 --|
+  |-- CONNECT rekey.qcat.invalid:1 ----------->|
+  |<------------------------- SOCKS5 success --|
+  |-- ClientHello ---------------------------->|
+  |<---------------------------- ServerHello --|
+  |-- ClientFinish --------------------------->| verify proof, install PSK
+  |<------------------------- ServerAccepted --|
+  | verify acknowledgement, install PSK        |
+```
+
+Use the eight-byte v1 header without an extra length prefix. Read the full
+header and check the magic, version, direction, type and exact payload size
+before allocating or reading the payload. TCP reads may split or
+combine frames. Close on invalid framing or truncation. SOCKS bytes never
+enter the signed transcript. All signature, pin, key derivation and proof
+checks remain mandatory.
+
+### One attempt across both paths
+
+Start the 25-second deadline **before** dialing. Include TCP setup, SOCKS
+negotiation and both paths in that budget. Keep the one-second retry timer
+independent of stream I/O. On a direct route, try the tunnel first.
+Allow up to three seconds for TCP and SOCKS setup. Bound each stream
+write to three seconds and each complete frame read to five seconds.
+This allows a new stream to replace one that accepts writes but stops
+returning replies. Each retry tick sends
+over DERP even if the stream is still opening, and also retries on an open
+stream or starts another dial. On a relayed or unknown route, start over
+DERP and keep the tunnel eligible for retries. On refusal or stream
+failure, send the identical outstanding
+`ClientHello` or `ClientFinish` over DERP. An older server normally denies
+the unlisted target. Check legacy configurations for an explicitly allowed
+conflicting destination before rollout.
+
+If DERP fails, a live tunnel may still carry the retry. A replacement SOCKS
+stream may start with `ClientFinish` for a pending or already committed
+exchange. Apply the original deadline again after SOCKS negotiation.
+Recheck trust on every send. Cancel outstanding I/O when the attempt ends
+or the session closes.
+
+Keep one handshake and one ephemeral KEM key per attempt. Changing paths
+must never start a competing exchange, reset deadlines or bypass proof
+checks. Accept a matching response from either path. A repeated finish can
+recover a lost acknowledgement for up to 30 seconds from hello processing,
+subject to cache eviction and the session checks below.
+
+### Server binding and removal
+
+For a tunnel stream, resolve the remote tunnel address to its installed
+WireGuard node and capture the node instance. Use its public key as the
+source for v1 checks, including equality with the signed client WG key.
+Use the DERP source for explicit DERP frames. Both paths share the bounded
+bootstrap worker, rate limits, replay cache and pending table. Perform
+socket I/O outside the worker and peer lifecycle locks.
+
+* A hello accepted against a live node on either path binds its pending
+  record to that instance. A previously unseen hello received over DERP
+  without a live node follows normal admission. Tunnel input can never
+  create a peer.
+* Before selecting a finish, verify the source, live instance, unexpired
+  lease, authorized PQ identity and discovery key, even if the finish
+  arrived by the other path. A mismatch must leave competing offers and
+  the current cached reply intact. Check the binding and authorization
+  again at commit.
+* Bind each cached reply to the instance that installed the PSK.
+  Release a cached acknowledgement only for the current committed transcript
+  of that same authorized instance. A retry never reinstalls a key.
+* On expiry, revocation, eviction or disconnect, invalidate that instance's
+  pending renewals and cached acknowledgements on both paths. Erase their secrets
+  and retain the five-minute nonce replay entries. Reusing a node key cannot
+  revive an earlier session. An acknowledgement already sent may arrive late.
+
+Make the final authorization and lease checks atomic with the decision to
+commit or release a cached reply. The [renewal models](verification/tamarin/README.md#renewal-over-socks5)
+assume this coordination. The shared worker captures the node instance
+before processing each frame and checks it again under the lifecycle lock.
+The CLI publishes authorization changes under that same lock. Removing a
+node clears its offers and cached receipts before the key can be readmitted.
 
 ## Swift helper
 
@@ -293,7 +417,3 @@ There are no acknowledgements or retries. Missing fragments cause loss of that
 datagram, never delivery of a partial message. Complete duplicate datagrams may
 still be delivered; the application owns replay handling. This framing does not
 change the bootstrap or WireGuard protocol.
-
-Completed handshake acknowledgement retries do not consume the 256 unfinished
-handshake slots or the eight unfinished handshakes per identity. At most 2,048
-completed retry records are retained; the oldest is evicted on overflow.

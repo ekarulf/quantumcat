@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"os/signal"
@@ -317,7 +319,7 @@ func serve(ctx context.Context, source storeOptions, args []string) error {
 		if err != nil || port < 2 {
 			return errors.New("served port must be 2–65535; port 1 is reserved")
 		}
-		if err = proxy.ValidateTarget(target); err != nil {
+		if err = proxy.ValidateServiceTarget(target); err != nil {
 			return err
 		}
 		if _, exists := targets[uint16(port)]; exists {
@@ -327,7 +329,7 @@ func serve(ctx context.Context, source storeOptions, args []string) error {
 		allowed[target] = true
 	}
 	for _, target := range allow {
-		if err := proxy.ValidateTarget(target); err != nil {
+		if err := proxy.ValidateServiceTarget(target); err != nil {
 			return err
 		}
 		allowed[target] = true
@@ -382,7 +384,9 @@ func serve(ctx context.Context, source storeOptions, args []string) error {
 	server.ServedTCPPorts = publishedTCPPorts(targets)
 	server.OnTCP = func(port uint16) func(net.Conn) {
 		if port == 1 {
-			return func(c net.Conn) { proxy.Serve(c, func(target string) bool { return allowed[target] }) }
+			return func(c net.Conn) {
+				proxy.ServeWithRenewal(c, func(target string) bool { return allowed[target] }, server.OpenRenewal)
+			}
 		}
 		target, ok := targets[port]
 		if !ok {
@@ -436,9 +440,14 @@ func serve(ctx context.Context, source storeOptions, args []string) error {
 			return nil
 		case <-ticker.C:
 			next := reloadAuthorizations(s, os.Stderr, &reloadState, authorized)
-			mu.Lock()
-			authorized = next
-			mu.Unlock()
+			if maps.EqualFunc(authorized, next, bytes.Equal) {
+				continue
+			}
+			server.UpdateAuthorization(func() {
+				mu.Lock()
+				authorized = next
+				mu.Unlock()
+			})
 		}
 	}
 }

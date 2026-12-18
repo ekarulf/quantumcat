@@ -298,6 +298,12 @@ it. You can enable On Demand again afterward.
   transport path and, under **Tunnel details**, the signing key type and most
   recent renewal that passed the encrypted probe. The provider runs while
   the app is suspended. The normal renewal interval is 45 minutes.
+- On a direct path the provider can renew through the paired server's SOCKS5
+  listener. After installing the peer's host route and starting packet
+  forwarding, it binds a native TCP socket to the VPN interface and connects
+  to the paired IPv6 address on port 1. The OS assigns the source port just
+  as it does for app connections. Go handles the SOCKS exchange and retries
+  over DERP if the route, interface or service is unavailable.
 - IPv4-only and localhost-only clients, inbound hosting on the phone and
   transparent redirection of arbitrary apps are outside this version.
 
@@ -344,6 +350,10 @@ go vet ./...
 The macOS tests exercise two servers with local relays and fresh identities.
 They check path changes, packet write failures, recovery from a missing pin,
 saved selections, TCP echoes over renewal and isolation after unpairing.
+The bridge suite exercises the native renewal socket on IPv6 loopback,
+including missing and withdrawn routes. The Go tests check cancellation
+and late callbacks. A signed extension is needed to verify that the socket
+uses the VPN interface.
 The bridge suite also uses an in-memory store to test two devices syncing
 real server descriptors, conflicting changes, capacity limits, interrupted
 sync and account changes without accessing iCloud.
@@ -369,6 +379,13 @@ and disconnect. Before relying on background operation, test Wi-Fi to cellular
 handoff, relay fallback, renewal while locked for longer than an hour, server
 revocation, memory pressure and battery use. Host tests cannot establish these
 device behaviors.
+
+To test renewal on a direct path, keep an app's SOCKS connection active on
+the same peer while triggering the Debug renewal below. Check that a new
+TCP SYN to the peer's port 1 reaches the tunnel, the renewal time advances
+and the original connection still transfers data. Repeat with DERP blocked
+after bootstrap. Disconnect during a pending dial and reconnect to check
+that a late callback cannot affect the new session.
 
 ### Test from a second app on a real phone
 
