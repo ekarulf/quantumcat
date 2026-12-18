@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	qconfig "github.com/ekarulf/quantumcat/internal/config"
@@ -22,7 +24,7 @@ import (
 func TestRegistryRejectsInlineToken(t *testing.T) {
 	token := strings.Repeat("ab", 32)
 	cfg := config{RegistryURL: "https://registry.example.test/feed", RegistryTokenFile: token}
-	if err := cfg.loadRegistry(t.TempDir()); err == nil || strings.Contains(err.Error(), token) {
+	if err := cfg.loadRegistry(filepath.Join(t.TempDir(), "qrelay.yaml")); err == nil || strings.Contains(err.Error(), token) {
 		t.Fatal("inline registry token was accepted or exposed in the error")
 	}
 }
@@ -197,8 +199,10 @@ func TestRegistryLiveRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(r.path)
-	if err != nil || !os.SameFile(state, after) || !state.ModTime().Equal(after.ModTime()) || before != r.policy.registry.Load() {
-		t.Fatal("304 must not replace or write the snapshot")
+	renewed := r.policy.registry.Load()
+	if err != nil || !os.SameFile(state, after) || !state.ModTime().Equal(after.ModTime()) ||
+		renewed == nil || !maps.Equal(before.nodes, renewed.nodes) || !renewed.expires.Equal(now.Add(23*time.Hour+registryLifetime)) {
+		t.Fatal("304 should only renew the in-memory deadline")
 	}
 	r.expire(now.Add(25 * time.Hour))
 	if !r.policy.allow(peer.Node, client, 4) {
@@ -274,7 +278,7 @@ func TestRegistryRejectsUnsafeUpdates(t *testing.T) {
 			t.Errorf("accepted status %d and ETag %q", resp.status, resp.etag)
 		}
 	}
-	if previous != r.policy.registry.Load() || r.cache.ETag != last || !r.contact.Equal(now) {
+	if previous != r.policy.registry.Load() || r.cache.ETag != last || !r.policy.registry.Load().expires.Equal(now.Add(registryLifetime)) {
 		t.Fatal("failed refresh changed last-good state")
 	}
 	stale := newRegistry(r.cfg, newPolicy(r.cfg.Nodes))
@@ -360,7 +364,7 @@ func TestRegistryCacheIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	queue <- registryResponse{200, `"second"`, registryBody(t, 1, other), tag}
-	if r.refresh(t.Context(), now.Add(time.Hour)) == nil || r.cache.ETag != tag || !r.contact.Equal(now) {
+	if r.refresh(t.Context(), now.Add(time.Hour)) == nil || r.cache.ETag != tag || !r.policy.registry.Load().expires.Equal(now.Add(registryLifetime)) {
 		t.Fatal("advanced cache state on failed persistence")
 	}
 	client := key.NewNode().Public()
@@ -372,8 +376,9 @@ func TestRegistryCacheIsolation(t *testing.T) {
 func TestRegistryConcurrentSwap(t *testing.T) {
 	pin, a, b := key.NewNode().Public(), key.NewNode().Public(), key.NewNode().Public()
 	p := newPolicy(map[key.NodePublic]string{pin: "pin"})
-	first := map[key.NodePublic]bool{a: true}
-	second := map[key.NodePublic]bool{b: true}
+	expires := time.Now().Add(registryLifetime)
+	first := registryGrants{map[key.NodePublic]bool{a: true}, expires}
+	second := registryGrants{map[key.NodePublic]bool{b: true}, expires}
 	p.registry.Store(&first)
 	var wg sync.WaitGroup
 	for range 3 {
@@ -393,5 +398,67 @@ func TestRegistryConcurrentSwap(t *testing.T) {
 	wg.Wait()
 	if p.servers[pin].out.Load() != 30000 {
 		t.Fatal("lost pin counters")
+	}
+}
+
+type registryRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f registryRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestRegistryExpiryDuringRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pin, peer, client := key.NewNode().Public(), key.NewNode().Public(), key.NewNode().Public()
+		cfg := &config{RegistryURL: "https://registry.example.test/feed", Nodes: map[key.NodePublic]string{pin: "local"}}
+		r := newRegistry(cfg, newPolicy(cfg.Nodes))
+		start := time.Now()
+		s := snapshot{Version: 1, Servers: []registration{{Node: peer}}}
+		r.install(&registryCache{Fetched: start, Snapshot: s, ETag: `"v1"`}, map[key.NodePublic]bool{peer: true})
+		time.Sleep(registryLifetime - time.Second)
+		if !r.policy.allow(peer, client, 1) {
+			t.Fatal("registry expired too early")
+		}
+		r.client.Transport = registryRoundTrip(func(req *http.Request) (*http.Response, error) {
+			time.Sleep(time.Second)
+			// The refresh loop is still inside Client.Do at the deadline.
+			if r.policy.allow(client, peer, 1) || r.policy.allow(peer, client, 1) {
+				t.Error("expired registry grant active while refreshing")
+			}
+			if r.policy.allowForward(client, peer, 1) || r.policy.allowForward(peer, client, 1) {
+				t.Error("receiving mesh relay accepted an expired grant")
+			}
+			if !r.policy.allow(client, pin, 1) || !r.policy.allowForward(pin, client, 1) {
+				t.Error("expiry disabled local pins")
+			}
+			return &http.Response{StatusCode: http.StatusNotModified, Body: http.NoBody}, nil
+		})
+		if err := r.refresh(t.Context(), time.Now()); err == nil || r.policy.allow(peer, client, 1) {
+			t.Fatal("late 304 revived an expired grant without a fresh snapshot")
+		}
+	})
+}
+
+func TestRegistryFullResponseRefreshesDisk(t *testing.T) {
+	r, queue, _ := registryFixture(t)
+	now := time.Now()
+	peer := testRegistration()
+	const tag = `"unchanged"`
+	body := registryBody(t, 1, peer)
+	queue <- registryResponse{200, tag, body, ""}
+	if err := r.refresh(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	// An endpoint may return the full representation instead of a 304.
+	queue <- registryResponse{200, tag, body, tag}
+	if err := r.refresh(t.Context(), now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	restart := newRegistry(r.cfg, newPolicy(r.cfg.Nodes))
+	if err := restart.restore(now.Add(registryLifetime)); err != nil {
+		t.Fatalf("last full response should still be fresh on restart: %v", err)
+	}
+	if !restart.policy.allow(key.NewNode().Public(), peer.Node, 1) {
+		t.Fatal("missing restored grant")
 	}
 }

@@ -15,7 +15,7 @@ import (
 	"github.com/ekarulf/quantumcat/internal/trust"
 )
 
-func (c *config) loadRegistry(base string) error {
+func (c *config) loadRegistry(configPath string) error {
 	if c.RegistryURL == "" && c.RegistryTokenFile == "" {
 		return nil
 	}
@@ -39,7 +39,7 @@ func (c *config) loadRegistry(base string) error {
 		}
 	}
 	if !filepath.IsAbs(c.RegistryTokenFile) {
-		c.RegistryTokenFile = filepath.Join(base, c.RegistryTokenFile)
+		c.RegistryTokenFile = filepath.Join(filepath.Dir(configPath), c.RegistryTokenFile)
 	}
 	b, err := readPrivate(c.RegistryTokenFile, 65)
 	if err != nil {
@@ -50,7 +50,43 @@ func (c *config) loadRegistry(base string) error {
 	if _, err := hex.DecodeString(token); err != nil || len(token) != 64 || strings.ToLower(token) != token {
 		return errors.New("registry_token_file requires one 64-character lowercase hex token")
 	}
+	if err := c.checkRegistryCachePath(configPath); err != nil {
+		return err
+	}
 	c.registryToken = token
+	return nil
+}
+
+func (c *config) registryCachePath() string {
+	return filepath.Join(c.StateDir, "registry.json")
+}
+
+// A refresh replaces the cache by rename. Check file identity too, so aliases
+// of a required input cannot be mistaken for a corrupt, replaceable cache.
+func (c *config) checkRegistryCachePath(configPath string) error {
+	cache, err := os.Lstat(c.registryCachePath())
+	if errors.Is(err, os.ErrNotExist) {
+		// All inputs have already been read. Do not create state for -check.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("registry cache: %w", err)
+	}
+	if !cache.Mode().IsRegular() {
+		return errors.New("registry cache must be a regular file")
+	}
+	for _, path := range []string{configPath, c.MapFile, c.RegistryTokenFile, c.meshPSKFile} {
+		if path == "" {
+			continue
+		}
+		input, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if os.SameFile(cache, input) {
+			return fmt.Errorf("registry cache conflicts with input file %s", path)
+		}
+	}
 	return nil
 }
 

@@ -184,7 +184,7 @@ func TestRelayPacketPolicy(t *testing.T) {
 
 	// Both the native and WebSocket streams remain open across the swap.
 	registered := map[key.NodePublic]bool{b.PublicKey(): true}
-	policy.registry.Store(&registered)
+	policy.publishRegistry(registered, time.Now())
 	send(a, b, "admitted")
 	expect(b, a.PublicKey(), "admitted")
 	send(b, a, "reply")

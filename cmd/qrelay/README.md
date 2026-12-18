@@ -78,7 +78,9 @@ Give each relay a distinct read-only bearer token. The token file contains
 64 lowercase hexadecimal characters and an optional final newline. On Unix,
 make the service user the owner and use mode 0400 or 0600. Relative paths
 start in the YAML directory. The `-check` command validates the settings and
-reads the token locally without contacting the registry.
+reads the token locally without contacting the registry. Keep the token out of
+source control. Reserve `state_dir/registry.json` for the private cache. Using
+that path for the configuration, token, mesh key or DERP map fails validation.
 
 **The registry can authorize forwarding.** Trust its HTTPS endpoint and
 restrict who can grant access to transport keys. When a member uploads
@@ -101,8 +103,9 @@ strong ETag and `application/json`. The following is a valid empty feed.
 Use compact JSON in the field order shown. Each entry contains `peer_id`
 (canonical qpeer ID) followed by `node_key` (`nodekey:` and 64 lowercase hex
 digits). Sort entries by ascending ASCII peer ID and keep both fields unique.
-Increase the nonnegative integer revision for every change, including
-revocations. The feed is limited to 4,096 servers and 1 MiB.
+Use an integer revision from 0 through 9,007,199,254,740,991. Increase it
+for every change, including revocations. The feed is limited to 4,096
+servers and 1 MiB.
 
 qrelay saves each validated update and its ETag together in a private
 `registry.json` under `state_dir` before switching the packet filter. New
@@ -110,8 +113,9 @@ rules apply to the next packet on existing connections. An empty feed
 removes all registry grants. A failed refresh keeps the previous policy
 for up to 24 hours after the last successful check, so revocations can
 be delayed during an outage. At restart the age limit uses the last full
-download. A stale cache requires a fresh download. Local pins remain active
-regardless of registry availability.
+download. A stale cache requires a fresh download. A pending refresh cannot
+extend a grant beyond its deadline. Local pins remain active regardless of
+registry availability.
 
 ## Publish a DERP map
 
@@ -213,3 +217,9 @@ available. Public client streams reject mesh commands.
 The mesh endpoint only accepts native watches, forwarding, and
 bounded keepalive controls. Neither endpoint accepts remote client eviction
 or unknown frames. Run `go test -race ./cmd/qrelay` when upgrading Tailscale.
+
+## Verify the forwarding policy
+
+Run `go test -race ./cmd/qrelay` for the Go implementation, including two
+local relays and registry refreshes. Run `make verify-protocol` for the
+[Tamarin models and their assumptions](../../verification/tamarin/README.md#relay-forwarding-and-registry-updates).

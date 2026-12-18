@@ -15,3 +15,7 @@ qrelay.yaml
 qrelay.yml
 *.qpeer
 derper.key
+registry.token
+registry.json
+registry.json.*
+mesh.psk

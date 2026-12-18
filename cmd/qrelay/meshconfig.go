@@ -55,6 +55,7 @@ func (c *config) loadMesh(dir string) error {
 	if err != nil {
 		return fmt.Errorf("mesh_psk_file: %w", err)
 	}
+	c.meshPSKFile = path
 	c.MeshKey = psk
 	return nil
 }

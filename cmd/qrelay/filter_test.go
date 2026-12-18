@@ -8,6 +8,7 @@ import (
 	"io"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"tailscale.com/derp"
 	"tailscale.com/types/key"
@@ -185,7 +186,7 @@ func TestMeshFrameBoundaries(t *testing.T) {
 func TestMeshRegistryRevocation(t *testing.T) {
 	p := newPolicy(nil)
 	server, client := key.NewNode().Public(), key.NewNode().Public()
-	p.registry.Store(&map[key.NodePublic]bool{server: true})
+	p.publishRegistry(map[key.NodePublic]bool{server: true}, time.Now())
 	if !p.allowForward(server, client, 12) || !p.allowForward(client, server, 12) {
 		t.Fatal("missing registry grant")
 	}

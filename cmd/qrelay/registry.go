@@ -13,7 +13,6 @@ import (
 	"mime"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -50,12 +49,11 @@ type registryCache struct {
 // A single goroutine owns the cache and the network client. Only the immutable
 // set of validated transport keys crosses into the packet path.
 type registry struct {
-	cfg     *config
-	policy  *policy
-	client  *http.Client
-	path    string
-	cache   *registryCache
-	contact time.Time
+	cfg    *config
+	policy *policy
+	client *http.Client
+	path   string
+	cache  *registryCache
 }
 
 func newRegistry(cfg *config, p *policy) *registry {
@@ -71,7 +69,7 @@ func newRegistry(cfg *config, p *policy) *registry {
 			Timeout:       10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		path: filepath.Join(cfg.StateDir, "registry.json"),
+		path: cfg.registryCachePath(),
 	}
 }
 
@@ -118,8 +116,7 @@ func (r *registry) validate(s snapshot) (map[key.NodePublic]bool, error) {
 
 func (r *registry) install(c *registryCache, nodes map[key.NodePublic]bool) {
 	r.cache = c
-	r.contact = c.Fetched
-	r.policy.registry.Store(&nodes)
+	r.policy.publishRegistry(nodes, c.Fetched)
 	log.Printf("registry revision=%d active=%d pinned_conflicts=%d", c.Snapshot.Revision, len(nodes), len(c.Snapshot.Servers)-len(nodes))
 }
 
@@ -165,9 +162,8 @@ func (r *registry) save(c *registryCache) error {
 }
 
 func (r *registry) expire(now time.Time) {
-	if !r.contact.IsZero() && now.Sub(r.contact) >= registryLifetime {
+	if g := r.policy.registry.Load(); g != nil && !now.Before(g.expires) {
 		r.policy.registry.Store(nil)
-		r.contact = time.Time{}
 		log.Print("registry expired, only static pins remain")
 	}
 }
@@ -182,7 +178,8 @@ func (r *registry) refresh(ctx context.Context, now time.Time) error {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Cache-Control", "no-cache")
-	if !r.contact.IsZero() {
+	active := r.policy.registry.Load()
+	if active != nil {
 		req.Header.Set("If-None-Match", r.cache.ETag)
 	}
 	res, err := r.client.Do(req)
@@ -196,12 +193,11 @@ func (r *registry) refresh(ctx context.Context, now time.Time) error {
 	}
 	switch res.StatusCode {
 	case http.StatusNotModified:
-		if r.contact.IsZero() || (etag != "" && etag != r.cache.ETag) {
+		if active == nil || !time.Now().Before(active.expires) || (etag != "" && etag != r.cache.ETag) {
 			return errors.New("unexpected 304 or mismatched validator")
 		}
-		// No cache writes or policy swaps on a validated 304. A restart
-		// conservatively uses the last full response as its freshness bound.
-		r.contact = now
+		// Reuse the immutable node set and renew only its in-memory deadline.
+		r.policy.publishRegistry(active.nodes, now)
 		return nil
 	case http.StatusOK:
 	default:
@@ -235,10 +231,6 @@ func (r *registry) refresh(ctx context.Context, now time.Time) error {
 		if !same && (s.Revision <= old.Revision || etag == r.cache.ETag) {
 			return errors.New("registry revision rollback or reused validator")
 		}
-		if same && etag == r.cache.ETag && !r.contact.IsZero() {
-			r.contact = now
-			return nil
-		}
 	}
 	c := &registryCache{r.cfg.RegistryURL, etag, now, s}
 	if err := r.save(c); err != nil {
@@ -259,8 +251,8 @@ func (r *registry) run(ctx context.Context) {
 		}
 		r.expire(time.Now())
 		wait := 55*time.Second + randv2.N(10*time.Second)
-		if !r.contact.IsZero() {
-			wait = min(wait, time.Until(r.contact.Add(registryLifetime)))
+		if g := r.policy.registry.Load(); g != nil {
+			wait = min(wait, time.Until(g.expires))
 		}
 		select {
 		case <-ctx.Done():

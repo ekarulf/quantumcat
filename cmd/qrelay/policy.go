@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"sync/atomic"
+	"time"
 
 	"tailscale.com/types/key"
 )
@@ -11,10 +12,19 @@ import (
 // including packets on connections established before a policy update.
 type policy struct {
 	servers    map[key.NodePublic]*usage
-	registry   atomic.Pointer[map[key.NodePublic]bool]
+	registry   atomic.Pointer[registryGrants]
 	registered usage
 	denied     atomic.Uint64
 	forwarded  atomic.Uint64
+}
+
+type registryGrants struct {
+	nodes   map[key.NodePublic]bool
+	expires time.Time
+}
+
+func (p *policy) publishRegistry(nodes map[key.NodePublic]bool, checked time.Time) {
+	p.registry.Store(&registryGrants{nodes: nodes, expires: checked.Add(registryLifetime)})
 }
 
 type usage struct {
@@ -45,12 +55,17 @@ func (p *policy) allowForward(src, dst key.NodePublic, size int) bool {
 
 func (p *policy) admit(src, dst key.NodePublic, size int, forwarded bool) bool {
 	from, to := p.servers[src], p.servers[dst]
-	if nodes := p.registry.Load(); nodes != nil {
-		if from == nil && (*nodes)[src] {
-			from = &p.registered
-		}
-		if to == nil && (*nodes)[dst] {
-			to = &p.registered
+	// Enforce the deadline here too. A refresh can be waiting on the
+	// network or disk when a grant expires. Static pins need no clock read.
+	if g := p.registry.Load(); g != nil {
+		out, in := from == nil && g.nodes[src], to == nil && g.nodes[dst]
+		if (out || in) && time.Now().Before(g.expires) {
+			if out {
+				from = &p.registered
+			}
+			if in {
+				to = &p.registered
+			}
 		}
 	}
 	if from == nil && to == nil {

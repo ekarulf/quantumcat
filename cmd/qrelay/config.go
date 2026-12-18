@@ -96,7 +96,7 @@ func loadConfig(path string) (*config, error) {
 	if err := cfg.loadNodes(); err != nil {
 		return nil, err
 	}
-	if err := cfg.loadRegistry(filepath.Dir(path)); err != nil {
+	if err := cfg.loadRegistry(path); err != nil {
 		return nil, err
 	}
 	if cfg.MeshKey != "" && strings.EqualFold(cfg.registryToken, cfg.MeshKey) {
