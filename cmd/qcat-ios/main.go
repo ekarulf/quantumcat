@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -140,8 +141,14 @@ func qc_open(path, peer, local *C.char, p *C.uint8_t, n C.int32_t, token C.uintp
 			return encoded(nil, errors.New("cannot disable TLS key logging"))
 		}
 	}
-	// A soft target for Go-managed memory, not a bound on process RSS.
-	debug.SetMemoryLimit(24 << 20)
+	// All peers share this process-wide Go memory target. Keep the iOS
+	// budget small, but leave room on macOS for several active tunnels
+	// without continuously tracing the heap during bulk transfers.
+	var limit int64 = 24 << 20
+	if runtime.GOOS == "darwin" {
+		limit = 64 << 20
+	}
+	debug.SetMemoryLimit(limit)
 	key := &swiftIdentity{pub: C.GoBytes(unsafe.Pointer(p), C.int(n)), context: token, op: op}
 	s, err := mobile.New(key, key.newKEM, C.GoString(path), C.GoString(peer), C.GoString(local))
 	if err != nil {
