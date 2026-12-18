@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -85,7 +84,7 @@ func newSignedFixture(t *testing.T, client config.Peer) *signedFixture {
 		if conn != nil {
 			conn.Close()
 		}
-		if !errors.Is(err, syscall.ECONNREFUSED) {
+		if !errors.Is(err, relayConnRefused) {
 			t.Fatalf("expected DERP connection refusal, got %v", err)
 		}
 	}
