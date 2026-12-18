@@ -50,6 +50,10 @@ brew install ekarulf/tap/qcat
 Windows x64 and FreeBSD amd64 users can install a release archive. Archives
 are also available for macOS and Linux. Install the same version on both devices.
 
+Homebrew and each archive include `qrelay` for operators who want to
+[host their own relay](https://github.com/ekarulf/quantumcat/tree/main/cmd/qrelay).
+Installation leaves the relay stopped and unconfigured.
+
 <details>
 <summary>Install from a release archive</summary>
 

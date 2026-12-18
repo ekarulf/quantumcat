@@ -45,12 +45,14 @@ server's private identity or use a client-supplied export for enrollment.
 
 ## Run
 
-Build from the repository root with the Go toolchain specified by `go.mod`.
+Use `qrelay` from the qcat Homebrew formula or release archive. To build
+from source, run `go build -trimpath -o ./bin/qrelay ./cmd/qrelay` from the
+repository root with the Go toolchain specified by `go.mod`. Use
+`./bin/qrelay` in place of `qrelay` below for that build.
 
 ```sh
-go build -trimpath -o ./bin/qrelay ./cmd/qrelay
-./bin/qrelay -config /etc/qrelay/qrelay.yaml -check
-./bin/qrelay -config /etc/qrelay/qrelay.yaml
+qrelay -config /etc/qrelay/qrelay.yaml -check
+qrelay -config /etc/qrelay/qrelay.yaml
 ```
 
 Run the check as the service user. It validates the YAML and peer files

@@ -33,12 +33,13 @@ build_commit=$(tar -xOzf "$stage/$archive" "$package/BUILD_COMMIT")
 
 # Copy only the executable payloads to private regular files. Their signatures
 # are embedded in the Mach-O binaries and survive this extraction.
-for binary in qcat qcat-se mosh-qcat; do
+for binary in qcat qcat-se mosh-qcat qrelay; do
   tar -xOzf "$stage/$archive" "$package/$binary" > "$stage/$binary"
   chmod 700 "$stage/$binary"
   codesign --verify --strict "$stage/$binary"
 done
 "$stage/mosh-qcat" --help > /dev/null
+"$stage/qrelay" --help > /dev/null 2>&1
 version=$("$stage/qcat" version)
 [[ ${version%%$'\n'*} == "qcat $tag" ]] || die "Packaged qcat did not report the clean release tag $tag"
 embedded=$(awk '$1 == "commit" && NF == 2 {print $2}' <<< "$version")

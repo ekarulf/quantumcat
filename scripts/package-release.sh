@@ -26,13 +26,13 @@ if [[ $release_os == windows ]]; then
 fi
 mkdir "$stage/$name"
 GOOS=$release_os GOARCH=$release_arch CGO_ENABLED=0 \
-  go build -mod=readonly -trimpath -ldflags "$ldflags" -o "$stage/$name/" ./cmd/qcat ./contrib/mosh-qcat
+  go build -mod=readonly -trimpath -ldflags "$ldflags" -o "$stage/$name/" ./cmd/qcat ./cmd/qrelay ./contrib/mosh-qcat
 if [[ $release_os == darwin ]]; then
   # A macOS 26 SDK is required; no Secure Enclave is needed to compile.
   xcrun swiftc -O -target arm64-apple-macosx26.0 \
     -module-cache-path "$stage/swift-cache" \
     -o "$stage/$name/qcat-se" swift/qcat-se.swift
-  for binary in qcat qcat-se mosh-qcat; do
+  for binary in qcat qcat-se mosh-qcat qrelay; do
     codesign --force --sign - "$stage/$name/$binary"
     codesign --verify --strict "$stage/$name/$binary"
   done
@@ -40,6 +40,7 @@ fi
 if [[ $(go env GOHOSTOS)-$(go env GOHOSTARCH) == "$target" ]]; then
   "$stage/$name/qcat$ext" --help > /dev/null
   "$stage/$name/mosh-qcat$ext" --help > /dev/null
+  "$stage/$name/qrelay$ext" --help > /dev/null 2>&1
   stamped=$("$stage/$name/qcat$ext" version)
   # The linker silently ignores -X for a symbol it cannot find, so a renamed
   # package or variable would produce an unversioned release without any build
