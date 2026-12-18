@@ -55,14 +55,63 @@ go build -trimpath -o ./bin/qrelay ./cmd/qrelay
 
 Run the check as the service user. It validates the YAML and peer files
 without opening listeners or creating keys. Startup requires at least one
-approved server and an unambiguous transport key for every listed identity.
-After editing the list or replacing an export, check it and restart the
-process. A restart disconnects active clients.
+locally approved server and an unambiguous transport key for every listed
+identity. After editing the local list or replacing an export, check it and
+restart the process. A restart disconnects active clients.
 
 The state directory holds a derper-compatible `derper.key` and the `certs/`
 cache. A missing key is generated on first use. The ACME client accepts the
 Let's Encrypt terms and uses TLS-ALPN-01 on TCP 443. Keep that port reachable
 for renewal. There is no TCP 80 listener.
+
+## Refresh additional servers from a registry
+
+To authorize more servers without restarting qrelay, add both of these
+top-level settings to the YAML. Omit both for a static relay.
+
+```yaml
+registry_url: https://registry.example.com/v1/servers.json
+registry_token_file: registry.token
+```
+
+Give each relay a distinct read-only bearer token. The token file contains
+64 lowercase hexadecimal characters and an optional final newline. On Unix,
+make the service user the owner and use mode 0400 or 0600. Relative paths
+start in the YAML directory. The `-check` command validates the settings and
+reads the token locally without contacting the registry.
+
+**The registry can authorize forwarding.** Trust its HTTPS endpoint and
+restrict who can grant access to transport keys. When a member uploads
+an unsigned server export, the member vouches for the server. This leaves
+the key holder unverified. Never use the registry for client pairing.
+qrelay rejects redirects. A registry row matching a locally pinned peer ID
+or transport key is ignored. Revoking a local pin requires removing it
+from the local configuration and any corresponding registry entry.
+
+qrelay fetches the feed at startup and then about once a minute with
+`Authorization: Bearer` and the last valid ETag in `If-None-Match`. A
+`304 Not Modified` confirms freshness in memory without rewriting the file
+or reloading the policy. A changed response must return `200 OK`, a new
+strong ETag and `application/json`. The following is a valid empty feed.
+
+```json
+{"version":1,"revision":0,"servers":[]}
+```
+
+Use compact JSON in the field order shown. Each entry contains `peer_id`
+(canonical qpeer ID) followed by `node_key` (`nodekey:` and 64 lowercase hex
+digits). Sort entries by ascending ASCII peer ID and keep both fields unique.
+Increase the nonnegative integer revision for every change, including
+revocations. The feed is limited to 4,096 servers and 1 MiB.
+
+qrelay saves each validated update and its ETag together in a private
+`registry.json` under `state_dir` before switching the packet filter. New
+rules apply to the next packet on existing connections. An empty feed
+removes all registry grants. A failed refresh keeps the previous policy
+for up to 24 hours after the last successful check, so revocations can
+be delayed during an outage. At restart the age limit uses the last full
+download. A stale cache requires a fresh download. Local pins remain active
+regardless of registry availability.
 
 ## Publish a DERP map
 
@@ -103,9 +152,10 @@ changes, install a fresh trusted export.
 `GET /derp/probe` checks HTTPS availability. A forwarding test must include
 an approved server. Generic two-client DERP mesh probes will fail by design.
 The relay reports nonempty one-minute intervals to stderr and flushes on
-orderly shutdown. Each server's `admitted_in_bytes` and `admitted_out_bytes`
-count payloads addressed to and sent by that server, respectively. These
-counters include packets for offline destinations and exclude transport
+orderly shutdown. For each static pin, `admitted_in_bytes` and `admitted_out_bytes`
+count payloads addressed to and sent by that server, respectively. Registry
+grants share one `server=registry` counter pair to keep their identities out
+of the log. Counters include packets for offline destinations and exclude transport
 overhead. Use them for diagnostics. They do not measure delivery or billed
 network traffic. `denied_packets` counts policy drops across all clients.
 

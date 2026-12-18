@@ -180,6 +180,23 @@ func TestRelayPacketPolicy(t *testing.T) {
 	if got := policy.denied.Load(); got != 3 {
 		t.Fatalf("denied %d packets, want 3", got)
 	}
+
+	// Both the native and WebSocket streams remain open across the swap.
+	registered := map[key.NodePublic]bool{b.PublicKey(): true}
+	policy.registry.Store(&registered)
+	send(a, b, "admitted")
+	expect(b, a.PublicKey(), "admitted")
+	send(b, a, "reply")
+	expect(a, b.PublicKey(), "reply")
+	policy.registry.Store(nil)
+	send(b, a, "revoked")
+	send(b, host, "still pinned")
+	expect(host, b.PublicKey(), "still pinned")
+	send(host, a, "after revocation")
+	expect(a, host.PublicKey(), "after revocation")
+	if got := policy.denied.Load(); got != 4 {
+		t.Fatalf("denied %d packets after revocation, want 4", got)
+	}
 }
 
 func TestRelayRejectsMismatchedClientKey(t *testing.T) {

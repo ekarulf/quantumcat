@@ -23,15 +23,18 @@ import (
 )
 
 type config struct {
-	Hostname  string
-	Listen    string
-	STUN      string
-	StateDir  string
-	PeersDir  string
-	MapFile   string
-	publicMap []byte
-	Servers   []string
-	Nodes     map[key.NodePublic]string
+	Hostname          string
+	Listen            string
+	STUN              string
+	StateDir          string
+	PeersDir          string
+	MapFile           string
+	RegistryURL       string
+	RegistryTokenFile string
+	registryToken     string
+	publicMap         []byte
+	Servers           []string
+	Nodes             map[key.NodePublic]string
 }
 
 func loadConfig(path string) (*config, error) {
@@ -87,6 +90,9 @@ func loadConfig(path string) (*config, error) {
 	if err := cfg.loadNodes(); err != nil {
 		return nil, err
 	}
+	if err := cfg.loadRegistry(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
 	return cfg, nil
 }
 
@@ -113,6 +119,7 @@ func (c *config) decode(r io.Reader) error {
 	fields := map[string]*string{
 		"hostname": &c.Hostname, "listen": &c.Listen, "stun": &c.STUN,
 		"state_dir": &c.StateDir, "peers_dir": &c.PeersDir, "derp_map": &c.MapFile,
+		"registry_url": &c.RegistryURL, "registry_token_file": &c.RegistryTokenFile,
 	}
 	seen := make(map[string]bool)
 	for i := 0; i < len(root.Content); i += 2 {
@@ -142,6 +149,9 @@ func (c *config) decode(r io.Reader) error {
 		}
 		if v.Kind != yaml.ScalarNode || v.ShortTag() != "!!str" {
 			return fmt.Errorf("line %d: %s must be a string", v.Line, k.Value)
+		}
+		if (k.Value == "registry_url" || k.Value == "registry_token_file") && strings.TrimSpace(v.Value) == "" {
+			return fmt.Errorf("line %d: empty %s", v.Line, k.Value)
 		}
 		*dest = v.Value
 	}

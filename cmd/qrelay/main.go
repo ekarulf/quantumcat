@@ -120,6 +120,14 @@ func serve(ctx context.Context, cfg *config) error {
 		return err
 	}
 	defer web.Close()
+	if cfg.RegistryURL != "" {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			newRegistry(cfg, p).run(ctx)
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	errs := make(chan error, 2)
 	go func() { errs <- stun.Serve() }()
 	go func() { errs <- web.ServeTLS(netutil.LimitListener(ln, 512), "", "") }()

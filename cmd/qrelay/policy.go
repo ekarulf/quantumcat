@@ -7,11 +7,13 @@ import (
 	"tailscale.com/types/key"
 )
 
-// The map is immutable. Only the counters change, with space proportional
-// to the configured servers, independent of connecting clients.
+// Static pins never change. A packet sees one immutable registry snapshot,
+// including packets on connections established before a policy update.
 type policy struct {
-	servers map[key.NodePublic]*usage
-	denied  atomic.Uint64
+	servers    map[key.NodePublic]*usage
+	registry   atomic.Pointer[map[key.NodePublic]bool]
+	registered usage
+	denied     atomic.Uint64
 }
 
 type usage struct {
@@ -21,6 +23,7 @@ type usage struct {
 
 func newPolicy(nodes map[key.NodePublic]string) *policy {
 	p := &policy{servers: make(map[key.NodePublic]*usage, len(nodes))}
+	p.registered.id = "registry"
 	for node, id := range nodes {
 		p.servers[node] = &usage{id: id}
 	}
@@ -31,6 +34,14 @@ func newPolicy(nodes map[key.NodePublic]string) *policy {
 // Count admitted payload bytes, even if the destination is offline.
 func (p *policy) allow(src, dst key.NodePublic, size int) bool {
 	from, to := p.servers[src], p.servers[dst]
+	if nodes := p.registry.Load(); nodes != nil {
+		if from == nil && (*nodes)[src] {
+			from = &p.registered
+		}
+		if to == nil && (*nodes)[dst] {
+			to = &p.registered
+		}
+	}
 	if from == nil && to == nil {
 		p.denied.Add(1)
 		return false
@@ -45,12 +56,17 @@ func (p *policy) allow(src, dst key.NodePublic, size int) bool {
 }
 
 // Report nonempty intervals without logging client keys or packet contents.
+func (u *usage) report() {
+	in, out := u.in.Swap(0), u.out.Swap(0)
+	if in != 0 || out != 0 {
+		log.Printf("server=%s admitted_in_bytes=%d admitted_out_bytes=%d", u.id, in, out)
+	}
+}
+
 func (p *policy) report() {
+	p.registered.report()
 	for _, u := range p.servers {
-		in, out := u.in.Swap(0), u.out.Swap(0)
-		if in != 0 || out != 0 {
-			log.Printf("server=%s admitted_in_bytes=%d admitted_out_bytes=%d", u.id, in, out)
-		}
+		u.report()
 	}
 	if n := p.denied.Swap(0); n != 0 {
 		log.Printf("denied_packets=%d", n)
