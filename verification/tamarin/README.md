@@ -1,6 +1,7 @@
-# Quantumcat bootstrap v1 in Tamarin
+# Quantumcat bootstrap v1 and qrelay in Tamarin
 
-The models check the [v1 protocol](../../PROTOCOL.md) at three different levels.
+Three models check the [v1 protocol](../../PROTOCOL.md). Two more check
+[qrelay](../../cmd/qrelay/README.md) forwarding and its optional mesh.
 Each theory has its own state and proofs. The links between them are modeling
 assumptions. There is no machine-checked composition or refinement to Go or Swift.
 
@@ -139,9 +140,57 @@ guarantee authorization at publication, immediate disconnection, or a deadline
 for cleanup. A stronger contract would require coordinating revocation and
 installation at a shared commit point.
 
+## Relay forwarding and registry updates
+
+[Relay.spthy](Relay.spthy) follows the [frame filter](../../cmd/qrelay/filter.go),
+[local policy](../../cmd/qrelay/policy.go) and [registry](../../cmd/qrelay/registry.go).
+It projects an instance onto one permanent pin, one distinct potential registry
+member and arbitrary ordinary clients. Each accepted connection has a fixed
+DERP source. The environment can repeat frames on any open connection.
+The event `Decision` for a frame describes the instant the policy is sampled.
+A later withdrawal cannot recall a packet already admitted to a queue.
+
+The model separates a snapshot update from an interval of membership. Each
+new interval gets a fresh label. A full update retaining a member can leave
+that interval unchanged. A successful conditional check (HTTP 304) can
+confirm only a live interval. Withdrawal and deadline expiry each consume it.
+A later grant needs a new label. The model permits overlapping staged updates
+and assumes validation, including revision and ETag checks, succeeds before
+`Validated`. A restored grant relies on a fresh, validated and previously
+saved snapshot. File operations, restart behavior and the 24-hour clock are
+abstracted. Expiry is an independent event that can occur during a refresh.
+
+The safety lemmas check source binding, approval of an endpoint, isolation of
+ordinary clients, persistence before use, and rejection of stale grants and
+late confirmations. Witnesses show a failed save during service, a withdrawal
+on an open channel, expiry during an outage and forwarding to a permanent pin
+after expiry. Only the witness queries constrain the examples to short traces.
+
+## Mesh forwarding
+
+[Mesh.spthy](Mesh.spthy) projects [a single mesh hop](../../cmd/qrelay/mesh.go)
+onto an originating and a receiving relay. A key can be approved by both,
+either or neither at the respective sampling times. Those observations are
+independent inputs to this model. Run the same argument with the two roles
+exchanged for the opposite direction. A fresh frame label tracks one transfer
+and imposes no uniqueness requirement on repeated payloads.
+
+The model assumes DERP source authentication, a protected TLS watch stream
+and honest handling by members until the mesh key is disclosed. It checks that
+the sender admits only packets from a bound local source with an approved
+endpoint. The receiver checks the original endpoints against its own policy.
+Receipt requires a matching authenticated send unless the key has leaked.
+Each modeled frame can be accepted at most once. A forwarded frame terminates
+at its receiving relay. Route discovery and the one-hop topology are assumptions.
+
+The witnesses include a successful transfer, a policy mismatch followed by
+successful use of the same watch, and a forged source claim after key exposure.
+The last case illustrates why every holder of the shared secret must be trusted.
+Even in that case, two unapproved endpoints cannot pass the receiving policy.
+
 ## Outside the claims
 
-The theories stop at the WireGuard PSK boundary. They do not cover WireGuard
+The bootstrap theories stop at the WireGuard PSK boundary. The models omit WireGuard
 traffic-key retirement, a complete process-memory snapshot, continuing endpoint
 control, timing channels, denial of service, helper isolation or byte parsing.
 Use implementation tests alongside these models, and review the rules whenever

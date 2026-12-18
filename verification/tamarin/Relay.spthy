@@ -1,0 +1,178 @@
+theory Relay
+begin
+
+/*
+ * Project one relay instance onto one local pin p, one distinct candidate
+ * registry key k, and arbitrary ordinary endpoints. Fresh names keep the
+ * two distinguished keys separate from ordinary public names. Connections
+ * bind the authenticated DERP source. Admission is sampled per packet.
+ *
+ * t identifies a snapshot update. g identifies an interval of membership.
+ * Live(g,r,k) is linear. A packet or successful conditional check returns
+ * it unchanged. Withdrawal and deadline expiry consume it. Reauthorization
+ * requires a new grant. Proof annotations only affect search order.
+ */
+
+rule Boot:
+  [ Fr(~r), Fr(~p), Fr(~k) ]
+  --[ Pinned(~r,~p) ]->
+  [ !Pin(~r,~p), !Node(~r,~p), !Node(~r,~k), !Relay(~r),
+    !Candidate(~r,~k), Offline(~r,~k,'initial') ]
+
+rule Ordinary:
+  [ !Relay(r) ] --[ Client(r,$u) ]-> [ !Node(r,$u) ]
+
+rule Connect:
+  [ !Node(r,s), Fr(~c) ]
+  --[ Connected(r,~c,s) ]->
+  [ !Channel(r,~c,s) ]
+
+// Stage abstracts validation of a full response containing k. A fresh
+// restored cache includes the same validation and persistence history.
+// Independent stages can overlap. Only Activate publishes membership.
+rule Stage:
+  [ !Candidate(r,k), Fr(~t) ]
+  --[ Validated(r,k,~t) ]->
+  [ Pending(r,k,~t) ]
+
+rule SaveFailure:
+  [ Pending(r,k,t) ]
+  --[ Failed(r,k,t) ]->
+  [ ]
+
+rule Persist:
+  [ Pending(r,k,t) ]
+  --[ Saved(r,k,t) ]->
+  [ Durable(r,k,t) ]
+
+rule Activate:
+  [ Durable(r,k,t), Offline(r,k,prev)[-,no_precomp], Fr(~g) ]
+  --[ Granted(r,k,~g), Published(r,k,t) ]->
+  [ Live(~g,r,k) ]
+
+rule FromPin:
+  [ !Channel(r,c,p), !Pin(r,p), !Node(r,d) ]
+  --[ Decision(r,<c,p,d>,'pin') ]-> [ ]
+
+rule ToPin:
+  [ !Channel(r,c,s), !Pin(r,p) ]
+  --[ Decision(r,<c,s,p>,'pin') ]-> [ ]
+
+// A request describes a possible frame on an authenticated channel.
+// Repeating the same frame must pass the current policy every time.
+rule SourcePacket:
+  [ !Channel(r,c,k), !Candidate(r,k), !Node(r,d) ]
+  --> [ !Request(r,k,<c,k,d>) ]
+
+rule DestinationPacket:
+  [ !Channel(r,c,s), !Candidate(r,k) ]
+  --> [ !Request(r,k,<c,s,k>) ]
+
+rule RefreshFailure:
+  [ !Candidate(r,k) ] --[ Unavailable(r,k) ]-> [ ]
+
+// A 304 represents a response that matches the conditional request.
+// Freshness is tested at Sample, even when the request began earlier.
+rule CheckUnchanged:
+  [ !Candidate(r,k) ] --> [ !Request(r,k,'304') ]
+
+rule Sample:
+  [ !Request(r,k,m)[no_precomp], Live(g,r,k)[no_precomp] ]
+  --[ Decision(r,m,g), Used(r,k,g) ]->
+  [ Live(g,r,k) ]
+
+// A committed update omitting k or reaching the local deadline ends
+// membership. Either can occur without closing any channel.
+rule Withdraw:
+  [ Live(g,r,k)[no_precomp] ]
+  --[ Withdrawn(r,k,g), Ended(r,k,g) ]->
+  [ Offline(r,k,g) ]
+
+rule Expire:
+  [ Live(g,r,k)[no_precomp] ]
+  --[ Expired(r,k,g), Ended(r,k,g) ]->
+  [ Offline(r,k,g) ]
+
+rule DenyOrdinary:
+  [ !Channel(r,c,$s) ] --[ Denied(r,c,$s,$d,'unlisted') ]-> [ ]
+
+rule UnlistedToCandidate:
+  [ !Channel(r,c,$s), Offline(r,k,g)[-,no_precomp] ]
+  --[ Denied(r,c,$s,k,g) ]-> [ Offline(r,k,g) ]
+
+rule UnlistedFromCandidate:
+  [ !Channel(r,c,k), Offline(r,k,g)[-,no_precomp] ]
+  --[ Denied(r,c,k,$d,g) ]-> [ Offline(r,k,g) ]
+
+lemma connected_source [heuristic=C]:
+  "All r c s d g #j. Decision(r,<c,s,d>,g)@j ==>
+     (Ex #i. Connected(r,c,s)@i & #i < #j)"
+
+lemma no_ordinary_pair [heuristic=C]:
+  "not (Ex r c g a b #i #j #l. Client(r,a)@i & Client(r,b)@j & Decision(r,<c,a,b>,g)@l)"
+
+lemma publication_requires_persistence [reuse]:
+  "All r k t #j. Published(r,k,t)@j ==>
+     (Ex #a #b. Validated(r,k,t)@a & Saved(r,k,t)@b & #a < #b & #b < #j)"
+
+lemma failed_update_never_grants:
+  "All r k t #i. Failed(r,k,t)@i ==> not (Ex #j. Published(r,k,t)@j)"
+
+lemma grant_origin [reuse,use_induction,heuristic=C]:
+  "All r k g #j. Used(r,k,g)@j ==>
+     (Ex #i. Granted(r,k,g)@i & #i < #j)"
+
+lemma approved_endpoint [heuristic=C]:
+  "All r c s d g #j. Decision(r,<c,s,d>,g)@j ==>
+     (Ex #i. Pinned(r,s)@i & #i < #j) | (Ex #i. Pinned(r,d)@i & #i < #j) |
+     (Ex #i. Granted(r,s,g)@i & #i < #j) | (Ex #i. Granted(r,d,g)@i & #i < #j)"
+
+lemma no_stale_grant [reuse,use_induction,heuristic=C]:
+  "All r k g #i #j. Ended(r,k,g)@i &
+     Used(r,k,g)@j ==> #j < #i"
+
+lemma no_late_confirmation [heuristic=C]:
+  "All r k g #i #j. Ended(r,k,g)@i & Decision(r,'304',g)@j ==> #j < #i"
+
+lemma no_forward_after_end [heuristic=C]:
+  "All r k g c s d #i #j. Ended(r,k,g)@i & Decision(r,<c,s,d>,g)@j ==> #j < #i"
+
+lemma persisted_active_grant [heuristic=C]:
+  "All r k g #j. Used(r,k,g)@j ==>
+     (Ex t #v #s #a. Validated(r,k,t)@v & Saved(r,k,t)@s &
+       Published(r,k,t)@a & Granted(r,k,g)@a & #v < #s & #s < #a & #a < #j &
+       (All #e. Ended(r,k,g)@e ==> #j < #e))"
+
+// Constrain only the witnesses to short executions. The safety lemmas
+// above allow any number of interleavings, decisions and grant cycles.
+lemma failed_save_during_service [heuristic=C]:
+  exists-trace
+  "Ex r k g t c u #a #b #i #l.
+     Client(r,u)@l & Granted(r,k,g)@a & Failed(r,k,t)@b & Decision(r,<c,u,k>,g)@i &
+     #a < #b & #b < #i & (All x y #j. Used(x,y,g)@j ==> #j = #i)"
+
+lemma live_withdrawal [heuristic=C]:
+  exists-trace
+  "Ex r c s k g #a #b #i #j.
+     Connected(r,c,s)@a & Decision(r,<c,s,k>,g)@b &
+     Withdrawn(r,k,g)@i & Denied(r,c,s,k,g)@j & #a < #b & #b < #i & #i < #j &
+     (All x y #t. Used(x,y,g)@t ==> #t = #b) &
+     (All x y #t. Ended(x,y,g)@t ==> #t = #i) &
+     (All x y z #t. Denied(r,x,y,z,g)@t ==> #t = #j)"
+
+lemma outage_then_expiry [heuristic=C]:
+  exists-trace
+  "Ex r c k u g #a #b #i #j #l.
+     Decision(r,'304',g)@a & Unavailable(r,k)@b & Decision(r,<c,k,u>,g)@i &
+     Expired(r,k,g)@j & Denied(r,c,k,u,g)@l &
+     #a < #b & #b < #i & #i < #j & #j < #l &
+     (All x y #t. Used(x,y,g)@t ==> #t = #a | #t = #i) &
+     (All x y #t. Ended(x,y,g)@t ==> #t = #j) &
+     (All x y z #t. Denied(r,x,y,z,g)@t ==> #t = #l)"
+
+lemma pin_survives_expiry [heuristic=C]:
+  exists-trace
+  "Ex r c k p g #a #b #i. Pinned(r,p)@a & Expired(r,k,g)@b &
+     Decision(r,<c,k,p>,'pin')@i & #a < #b & #b < #i"
+
+end

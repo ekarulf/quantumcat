@@ -1,0 +1,130 @@
+theory Mesh
+begin
+
+heuristic: C
+
+/*
+ * An ordered one-hop path a -> b, projected at the two policy samples.
+ * Either endpoint may be the server. Using the model again with a and b
+ * exchanged covers the opposite direction. s is approved at both samples,
+ * x only at a and y only at b. Ordinary keys are arbitrary public names.
+ * Approval is the effective result of the local policy modeled in Relay.
+ * The two observations of the same key need not agree.
+ *
+ * DERP and TLS authenticate an ordered watch stream. A holder of the
+ * shared secret can assert arbitrary original endpoints. Give the network
+ * that power after disclosure. No other rule exports the mesh secret.
+ * A fresh packet label t follows one frame, independent of its payload.
+ */
+
+rule Pair:
+  [ Fr(~a), Fr(~b), Fr(~k), Fr(~s), Fr(~x), Fr(~y) ]
+  --[ Members(~a,~b), Listed(~a,~s), Listed(~b,~s),
+      Listed(~a,~x), Listed(~b,~y), SenderOnly(~a,~b,~x), ReceiverOnly(~a,~b,~y) ]->
+  [ !Link(~a,~b,~k), !Member(~a,~b), !ListedKey(~a,~s), !ListedKey(~b,~s),
+    !ListedKey(~a,~x), !ListedKey(~b,~y), !Missing(~b,~x),
+    !Endpoint(~a,~s), !Endpoint(~a,~x), !Endpoint(~a,~y) ]
+
+rule Ordinary:
+  [ !Member(a,b) ] --[ OrdinaryKey(a,b,$u) ]->
+  [ !Endpoint(a,$u), !Missing(b,$u) ]
+
+rule Watch:
+  [ !Link(a,b,k), Fr(~c) ]
+  --[ Authenticated(a,b,~c) ]->
+  [ !WatchStream(a,b,~c) ]
+
+rule Compromise:
+  [ !Link(a,b,k) ] --[ Leaked(a,b) ]-> [ Out(k) ]
+
+// Every local client can choose any destination on the path. No
+// successful admission yields a credential for later packets.
+rule Connect:
+  [ !Endpoint(a,s)[no_precomp], Fr(~q) ]
+  --[ Bound(a,~q,s) ]->
+  [ !Source(a,~q,s) ]
+
+rule Submit:
+  [ !Source(a,q,s)[no_precomp], !Endpoint(a,d)[no_precomp], Fr(~t) ]
+  --[ Submitted(a,q,~t,s,d) ]->
+  [ Pending(a,~t,s,d) ]
+
+// Either original endpoint can authorize each independent hop.
+rule SendFrom:
+  [ Pending(a,t,s,d)[no_precomp], !ListedKey(a,s), !WatchStream(a,b,c)[no_precomp] ]
+  --[ Sent(a,b,c,t,s,d) ]-> [ Frame(a,b,c,t,s,d) ]
+
+rule SendTo:
+  [ Pending(a,t,s,d)[no_precomp], !ListedKey(a,d), !WatchStream(a,b,c)[no_precomp] ]
+  --[ Sent(a,b,c,t,s,d) ]-> [ Frame(a,b,c,t,s,d) ]
+
+rule ClaimWithKey:
+  [ !Link(a,b,k), In(k), !Endpoint(a,s)[no_precomp],
+    !Endpoint(a,d)[no_precomp], Fr(~t), Fr(~c) ]
+  --[ Impersonated(a,b,~c,~t,s,d) ]-> [ Frame(a,b,~c,~t,s,d) ]
+
+// ForwardPacket terminates here. No rule turns it into another SendPacket.
+rule ReceiveFrom:
+  [ Frame(a,b,c,t,s,d)[no_precomp], !ListedKey(b,s) ]
+  --[ Received(a,b,c,t,s,d) ]-> [ ]
+
+rule ReceiveTo:
+  [ Frame(a,b,c,t,s,d)[no_precomp], !ListedKey(b,d) ]
+  --[ Received(a,b,c,t,s,d) ]-> [ ]
+
+rule Reject:
+  [ Frame(a,b,c,t,s,d)[no_precomp], !Missing(b,s), !Missing(b,d) ]
+  --[ Dropped(a,b,c,t,s,d) ]-> [ ]
+
+lemma sender_requires_local_source:
+  "All a b c t s d #j. Sent(a,b,c,t,s,d)@j ==>
+    (Ex q #i #u. Bound(a,q,s)@i & Submitted(a,q,t,s,d)@u & #i < #u & #u < #j)"
+
+lemma sender_checks_policy:
+  "All a b c t s d #j. Sent(a,b,c,t,s,d)@j ==>
+    (Ex #i. Listed(a,s)@i & #i < #j) | (Ex #i. Listed(a,d)@i & #i < #j)"
+
+lemma receiver_checks_policy:
+  "All a b c t s d #j. Received(a,b,c,t,s,d)@j ==>
+    (Ex #i. Listed(b,s)@i & #i < #j) | (Ex #i. Listed(b,d)@i & #i < #j)"
+
+lemma no_unapproved_pair:
+  "not (Ex a b c t s d #i #j #u. Received(a,b,c,t,s,d)@u &
+    OrdinaryKey(a,b,s)@i & OrdinaryKey(a,b,d)@j)"
+
+lemma watch_origin_or_compromise:
+  "All a b c t s d #j. Received(a,b,c,t,s,d)@j ==>
+    (Ex #i #u. Authenticated(a,b,c)@i & Sent(a,b,c,t,s,d)@u & #i < #u & #u < #j) |
+    (Ex #l. Leaked(a,b)@l & #l < #j)"
+
+lemma no_send_on_policy_drift:
+  "not (Ex a b c t s d #i #j #u. ReceiverOnly(a,b,d)@i &
+     OrdinaryKey(a,b,s)@j & Sent(a,b,c,t,s,d)@u)"
+
+lemma no_admission_on_policy_drift:
+  "not (Ex a b c t s d #i #j #u. SenderOnly(a,b,s)@i &
+     OrdinaryKey(a,b,d)@j & Received(a,b,c,t,s,d)@u)"
+
+lemma one_receive_per_frame:
+  "All a b c t s d a2 b2 c2 s2 d2 #i #j.
+    Received(a,b,c,t,s,d)@i & Received(a2,b2,c2,t,s2,d2)@j ==> #i = #j"
+
+lemma legitimate_mesh:
+  exists-trace
+  "Ex a b c t s d #i #j #u. OrdinaryKey(a,b,s)@i &
+    Sent(a,b,c,t,s,d)@j & Received(a,b,c,t,s,d)@u & #j < #u &
+    not (Ex #l. Leaked(a,b)@l)"
+
+lemma drift_does_not_close_watch:
+  exists-trace
+  "Ex a b c t v s d z #i #j #u #f #l. SenderOnly(a,b,s)@l & Sent(a,b,c,t,s,d)@i &
+    Dropped(a,b,c,t,s,d)@j & Sent(a,b,c,v,z,d)@u & Received(a,b,c,v,z,d)@f &
+    #i < #j & #j < #u & #u < #f"
+
+lemma exposed_mesh_key_allows_claims:
+  exists-trace
+  "Ex a b c t s d #i #j #u #x. ReceiverOnly(a,b,d)@x & Leaked(a,b)@i &
+    Impersonated(a,b,c,t,s,d)@j & Received(a,b,c,t,s,d)@u &
+    #i < #j & #j < #u & not (Ex #l. Sent(a,b,c,t,s,d)@l)"
+
+end
