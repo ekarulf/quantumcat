@@ -6,7 +6,7 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/tailscale/tailcat v0.8.1-0.20261202233757-9245129f1aff
 	github.com/tailscale/wireguard-go v0.0.0-20261125191149-d74d4ff62061
-	go.yaml.in/yaml/v3 v3.0.5
+	go.yaml.in/yaml/v3 v3.0.6
 	go4.org/mem v0.0.0-20240501181205-ae6ca9944745
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.62.0
