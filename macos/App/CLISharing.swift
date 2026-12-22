@@ -22,7 +22,7 @@ enum CLISharing {
             } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
                 return false
             } catch {
-                throw QCatError("Couldn’t read cli.json. Choose a qcat default under This Mac in QuantumCat.")
+                throw QCatError("Couldn’t read cli.json. In QuantumCat under This Mac, choose which peers and keys qcat uses by default.")
             }
         }
 
@@ -42,7 +42,7 @@ enum CLISharing {
         try writer.withLock {
             if useApp {
                 guard try isEnabled(for: peerID) else {
-                    throw QCatError("Enable Command-Line Access first.")
+                    throw QCatError("Allow qcat CLI access first.")
                 }
             }
             try Configuration(useApp: useApp).save(in: Pairing.directory())
@@ -102,7 +102,7 @@ enum CLISharing {
         if !enabled {
             try grant(false)
             do { try save(false) }
-            catch { throw QCatError("Access is off. Couldn’t reset the qcat default. Choose Use Standalone to retry.") }
+            catch { throw QCatError("Access is off. Couldn’t reset the default. Choose “Use the CLI’s Own Peers and Keys” under This Mac to retry.") }
             return
         }
         let existing = try isGranted()
@@ -111,7 +111,7 @@ enum CLISharing {
         catch {
             if !existing {
                 do { try grant(false) }
-                catch { throw QCatError("Couldn’t save the qcat default or revoke access. Turn off Command-Line Access to retry.") }
+                catch { throw QCatError("Couldn’t save the qcat default or revoke access. Turn off qcat CLI access to retry.") }
             }
             throw QCatError("Couldn’t save the qcat default. \(error.localizedDescription)")
         }

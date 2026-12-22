@@ -30,7 +30,7 @@ final class CLIHelper {
                 throw QCatError("The QuantumCat identity was removed or replaced.")
             }
             guard try CLISharing.isEnabled(for: localID) else {
-                throw QCatError("Enable Command-Line Access under This Mac in QuantumCat.")
+                throw QCatError("Turn on “Allow qcat CLI access” under This Mac in QuantumCat.")
             }
         } catch {
             invalidated = true
