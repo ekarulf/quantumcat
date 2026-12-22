@@ -174,7 +174,7 @@ private struct HomeView: View {
                     Button("Turn Off VPN On Demand") { disableOnDemand(local) }
                 }
                 if cliEnabled != false, let local {
-                    Button("Turn Off Command-Line Access") { Task { await setCLISharing(.revoke, for: local.peerID) } }
+                    Button("Turn Off qcat CLI Access") { Task { await setCLISharing(.revoke, for: local.peerID) } }
                 }
                 if rejectedPin != nil {
                     Button("Remove Invalid Pairing", role: .destructive) { discarding = true }.disabled(!tunnel.idle)
@@ -373,7 +373,7 @@ private struct HomeView: View {
     private func commandLineAccess(_ local: Peer) -> some View {
         Section {
             if cliEnabled != nil {
-                Toggle("Command-Line Access", isOn: Binding(
+                Toggle("Allow qcat CLI access", isOn: Binding(
                     get: { cliEnabled == true },
                     set: { enabled in
                         if enabled {
@@ -386,47 +386,55 @@ private struct HomeView: View {
                 .toggleStyle(.switch)
                 .accessibilityIdentifier("identity.cliAccess")
             } else {
-                LabeledContent("Command-Line Access", value: "Unknown")
-                Button("Turn Off Command-Line Access") { Task { await setCLISharing(.revoke, for: local.peerID) } }
+                LabeledContent("qcat CLI access", value: "Unknown")
+                Button("Turn Off qcat CLI Access") { Task { await setCLISharing(.revoke, for: local.peerID) } }
             }
-            if cliEnabled == true || cliDefault != false {
-                HStack {
-                    Text("qcat default")
-                    Spacer()
-                    Text(cliDefault.map { $0 ? "This Mac" : "Standalone" } ?? "Unreadable")
-                        .foregroundStyle(.secondary)
-                    if cliEnabled == true && cliDefault != true {
-                        Button("Make Default") { Task { await setCLISharing(.makeDefault, for: local.peerID) } }
-                            .accessibilityIdentifier("identity.cliMakeDefault")
+            if cliEnabled == true && cliDefault != nil {
+                Toggle(isOn: Binding(
+                    get: { cliDefault == true },
+                    set: { useApp in
+                        Task { await setCLISharing(useApp ? .makeDefault : .standalone, for: local.peerID) }
                     }
-                    if cliDefault != false {
-                        Button("Use Standalone") { Task { await setCLISharing(.standalone, for: local.peerID) } }
-                            .accessibilityIdentifier("identity.cliStandalone")
-                    }
+                )) {
+                    Text("Use the app’s peers and keys by default")
+                    Text("When this is off, new commands use the CLI’s own peers and keys.")
                 }
-                .accessibilityElement(children: .contain)
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("identity.cliUseAppByDefault")
+            } else if cliDefault != false {
+                // A default can be unreadable or still point to the app after access is revoked.
+                if cliEnabled == true {
+                    Button("Use the App’s Peers and Keys") {
+                        Task { await setCLISharing(.makeDefault, for: local.peerID) }
+                    }
+                    .accessibilityIdentifier("identity.cliMakeDefault")
+                }
+                Button("Use the CLI’s Own Peers and Keys") {
+                    Task { await setCLISharing(.standalone, for: local.peerID) }
+                }
+                .accessibilityIdentifier("identity.cliStandalone")
             }
             if cliEnabled == true {
-                CopyField("List paired servers", cliDefault == true ? "qcat peer list" : "qcat --app peer list")
+                CopyField("List peers", cliDefault == true ? "qcat peer list" : "qcat --app peer list")
             }
         } footer: {
             if cliDefault == nil {
-                Text("Choose a default to repair the CLI settings. Use qcat --app=false for standalone commands.")
+                Text("Couldn’t read the CLI settings. Choose a default to repair them. You can still run standalone commands with qcat --app=false.")
             } else if cliEnabled == true {
-                Text("Changing the default affects new commands only. Turning off Command-Line Access stops shared CLI connections on their next check. The VPN and standalone sessions stay connected.")
+                Text("If you turn off access, CLI sessions using the app’s keys end at their next check. The VPN and other sessions stay connected.")
             } else if cliDefault == true {
-                Text("qcat is set to use this Mac. Choose Use Standalone to restore the standalone default.")
+                Text("qcat still uses the app by default. Choose the CLI’s own peers and keys to run commands without app access.")
             } else if cliEnabled == false {
-                Text("Make this Mac’s identity and paired servers the default for qcat, even when the VPN is off.")
+                Text("Turning on access makes the app’s peers and keys the default for qcat and mosh-qcat, even when the VPN is off. You can change the default later.")
             }
         }
-        .alert("Allow command-line access?", isPresented: Binding(get: { cliRequest != nil },
-                                                                 set: { if !$0 { cliRequest = nil } }),
+        .alert("Allow qcat CLI access?", isPresented: Binding(get: { cliRequest != nil },
+                                                             set: { if !$0 { cliRequest = nil } }),
                presenting: cliRequest) { peerID in
             Button("Allow") { Task { await setCLISharing(.allow, for: peerID) } }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("qcat and mosh-qcat will use this Mac’s identity and paired servers by default. Any program running under your account can list and connect to those servers, including servers you pair later, even when the VPN is off.\n\nUse qcat --app=false for standalone commands.")
+            Text("Any program running under your account will be able to list and connect to servers paired in QuantumCat, including servers you pair later, even when the VPN is off.\n\nqcat and mosh-qcat will use the app’s peers and keys by default. You can change the default without turning off access.")
         }
     }
 
@@ -491,7 +499,7 @@ private struct HomeView: View {
             cliEnabled = try await Task.detached { try CLISharing.isEnabled(for: peerID) }.value
         } catch {
             cliEnabled = nil
-            tunnel.errorMessage = "Couldn’t check command-line access. \(error.localizedDescription)"
+            tunnel.errorMessage = "Couldn’t check qcat CLI access. \(error.localizedDescription)"
         }
     }
 

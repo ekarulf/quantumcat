@@ -56,7 +56,7 @@ func usageFor(topic string) string {
 	if topic == "" {
 		b.WriteString("\nUse qcat help COMMAND for its flags. Flags precede positional arguments.\n")
 		if runtime.GOOS == "darwin" {
-			b.WriteString("Choose the qcat default under This Mac > Command-Line Access in QuantumCat.\n")
+			b.WriteString("In QuantumCat under This Mac, allow qcat CLI access and choose whether to use the app’s peers and keys by default.\n")
 			b.WriteString("Use --app or QCAT_USE_APP=1 for the Mac identity, --app=false or QCAT_USE_APP=0 for standalone.\n")
 			b.WriteString("Manage app pairings in QuantumCat. --config DIR selects a standalone store.\n")
 			b.WriteString("Status and down apply only to CLI sessions for the selected store. They leave the VPN alone.\n")

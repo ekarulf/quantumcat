@@ -72,11 +72,12 @@ server authorization.
    and use a matching CLI build. The CLI checks the app signature and helper
    version. Use a build you trust and compare the full Mac ID before granting
    server access.
-2. In **This Mac**, enable **Command-Line Access** and choose **Allow**.
+2. In **This Mac**, turn on **Allow qcat CLI access** and choose **Allow**.
    This lets programs running under your account list paired servers and
    connect as this Mac, even when the VPN is off. It includes servers you
-   pair later. New commands now use the app by default. If you already
-   granted access in an earlier build, choose **Make Default**.
+   pair later. Granting access also turns on **Use the app’s peers and keys
+   by default** for `qcat` and `mosh-qcat`. If access is already on, turn on
+   the second switch to follow the examples below.
 3. Compare the `PeerID` from the first command with **This Mac → Mac ID**.
    Use the server names from the second command in client commands.
 
@@ -108,9 +109,10 @@ the Keychain or grant access. A missing preference or an older app without
 this setting keeps the standalone default. If the preference is unreadable
 or the selected identity is unavailable, the command reports an error.
 
-Choose **Use Standalone** to change the default for future commands while
-keeping `qcat --app` available. **Make Default** switches it back. Neither
-button affects running connections. You can also override the setting.
+Turn off **Use the app’s peers and keys by default** to use the CLI’s own
+peers and keys for new commands. Access stays on, so `qcat --app peer list`
+still lists the app’s peers. Changing the default leaves running connections
+alone. You can also override the setting.
 
 - Use `qcat --app` or `qcat --app=false` for one command.
 - Set `QCAT_USE_APP=1` or `QCAT_USE_APP=0` for commands launched by a shell
@@ -126,7 +128,7 @@ The Secure Enclave key reference stays in the app’s Keychain. Use
 identity. `qcat serve` ignores the saved client preference and uses the
 standalone store. The app's paired servers never become inbound authorizations.
 
-Each CLI client opens its own tunnel. Turning off **Command-Line Access**
+Each CLI client opens its own tunnel. Turning off **Allow qcat CLI access**
 revokes the grant and resets the default to standalone. Shared CLI clients
 stop at their next trust check, normally within one second. Removing the
 Mac identity also stops these clients. A failed helper can restart only

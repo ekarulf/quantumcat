@@ -35,11 +35,11 @@ With [iCloud peer sync](ios/README.md#optional-icloud-peer-sync) enabled, both
 apps can find servers paired on your other devices. Review each server before
 pairing and authorize each device separately. Private keys stay on the device.
 
-On macOS, enable [**This Mac → Command-Line Access**](macos/README.md#share-the-mac-identity-with-the-cli)
-in QuantumCat to make the app’s identity and paired servers the default for
-`qcat` and `mosh-qcat`. If access is already on, choose **Make Default**.
-Run `qcat peer list` to check the result, or `qcat --app=false peer list` to
-use the standalone identity. The CLI and VPN run independent tunnels.
+On macOS, turn on [**This Mac → Allow qcat CLI access**](macos/README.md#share-the-mac-identity-with-the-cli)
+in QuantumCat. This also turns on **Use the app’s peers and keys by default**
+for `qcat` and `mosh-qcat`. Turn off just the second switch to keep using the
+CLI’s own peers and keys by default. With access on, `qcat --app peer list`
+always lists the app’s peers. The CLI and VPN run independent tunnels.
 
 Homebrew provides `qcat` for Apple Silicon with macOS 26+ and for x86-64 or ARM64 Linux.
 
