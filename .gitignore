@@ -19,3 +19,12 @@ registry.token
 registry.json
 registry.json.*
 mesh.psk
+
+# Local Android enrollment, server lists, and signing files
+/servers.json
+/pilot.json
+/shared.json
+/managed.json
+*.p12
+*.jks
+*.keystore

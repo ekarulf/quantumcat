@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">QuantumCat</string>
+    <string name="empty_event_log">Connect once to start the event log.</string>
+    <string name="boot_title">Connect when Android starts</string>
+    <string name="startup_on">Automatic startup · On</string>
+    <string name="startup_off">Automatic startup · Off</string>
+    <string name="boot_description">After one manual connection with this setting enabled, attempt to connect after Android starts and unlocks. Leave system Always-on VPN off. Users can disconnect. Browser proxy rules are separate.</string>
+    <string name="servers_title">qcat servers</string>
+    <string name="servers_description">JSON array of one to four verified public qcat server descriptors. An empty list blocks connections.</string>
+    <string name="home_title">Preferred home server</string>
+    <string name="home_description">Optional JSON object with a public qcat server descriptor in server and its private IPv4 address in lanAddress. When set, configure up to three other servers.</string>
+    <string name="key_unavailable">Couldn’t open this identity. Unlock the device and reopen QuantumCat.</string>
+    <string name="direct_title">Single device allowed direct access</string>
+    <string name="direct_description">Full qpeer ID for one Chromebook. Leave blank when using the shared list. Both settings require a home server.</string>
+    <string name="devices_title">Devices allowed direct access</string>
+    <string name="devices_description">JSON array of 1 to 64 unique Chromebook qpeer IDs. These devices may browse directly at the verified home server or on approved Wi-Fi. Leave the single-device setting blank. Leave both blank to always use the qcat proxy.</string>
+    <string name="wifi_title">Wi-Fi names allowed direct access</string>
+    <string name="wifi_description">Optional JSON array of exact Wi-Fi names. Matching names alone allow direct browsing for approved devices. Network names can be copied. Leave blank to require the local home server.</string>
+</resources>

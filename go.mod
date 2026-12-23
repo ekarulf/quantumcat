@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/coder/websocket v1.8.17
+	github.com/go-json-experiment/json v0.0.0-20260820222146-c27c302e5fc3
 	github.com/tailscale/tailcat v0.8.1-0.20261202233757-9245129f1aff
 	github.com/tailscale/wireguard-go v0.0.0-20261125191149-d74d4ff62061
 	go.yaml.in/yaml/v3 v3.0.6
@@ -11,6 +12,7 @@ require (
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
+	gvisor.dev/gvisor v0.0.0-20261129202619-2c60c87d5cf0
 	tailscale.com v1.107.0-pre.0.20261201224323-cd4f62139953
 )
 
@@ -24,7 +26,6 @@ require (
 	github.com/dgryski/go-metro v0.0.0-20261008173524-5059e0b1da03 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.6 // indirect
 	github.com/gaissmai/bart v0.30.0 // indirect
-	github.com/go-json-experiment/json v0.0.0-20260820222146-c27c302e5fc3 // indirect
 	github.com/go4org/hashtriemap v0.0.0-20260925222741-44e5305f85d9 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8 // indirect
@@ -54,7 +55,6 @@ require (
 	golang.org/x/time v0.16.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
 	golang.zx2c4.com/wireguard/windows v1.1.1 // indirect
-	gvisor.dev/gvisor v0.0.0-20261129202619-2c60c87d5cf0 // indirect
 )
 
 replace github.com/tailscale/tailcat => ./third_party/tailcat

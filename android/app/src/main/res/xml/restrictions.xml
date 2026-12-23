@@ -1,0 +1,14 @@
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+    <restriction android:key="servers" android:title="@string/servers_title"
+        android:description="@string/servers_description" android:restrictionType="string" />
+    <restriction android:key="home" android:title="@string/home_title"
+        android:description="@string/home_description" android:restrictionType="string" />
+    <restriction android:key="directFor" android:title="@string/direct_title"
+        android:description="@string/direct_description" android:restrictionType="string" />
+    <restriction android:key="directDevices" android:title="@string/devices_title"
+        android:description="@string/devices_description" android:restrictionType="string" />
+    <restriction android:key="directWifi" android:title="@string/wifi_title"
+        android:description="@string/wifi_description" android:restrictionType="string" />
+    <restriction android:key="connectOnBoot" android:title="@string/boot_title"
+        android:description="@string/boot_description" android:restrictionType="bool" android:defaultValue="false" />
+</restrictions>

@@ -2179,15 +2179,16 @@ func newNetMon(bus *eventbus.Bus, logf logger.Logf) *netmon.Monitor {
 	return netMon
 }
 
-// On Windows, wireguard-go's single-packet receive buffer is only 2104 bytes.
+// On Windows and Android, wireguard-go's single-packet receive buffer
+// is too small for the 6379-byte QuantumCat server hello.
 // Magicsock copies DERP packets into it before invoking OnDERPRecv. A fake TUN
 // supporting a batch of two selects the larger buffer required by bootstrap.
-type windowsBootstrapTUN struct{ tun.Device }
+type batchedBootstrapTUN struct{ tun.Device }
 
-func (windowsBootstrapTUN) BatchSize() int  { return 2 }
-func (windowsBootstrapTUN) IsFakeTun() bool { return true }
+func (batchedBootstrapTUN) BatchSize() int  { return 2 }
+func (batchedBootstrapTUN) IsFakeTun() bool { return true }
 
-func (t windowsBootstrapTUN) Write(bufs [][]byte, offset int) (int, error) {
+func (t batchedBootstrapTUN) Write(bufs [][]byte, offset int) (int, error) {
 	for i := range bufs {
 		if _, err := t.Device.Write(bufs[i:i+1], offset); err != nil {
 			return i, err
@@ -2212,8 +2213,8 @@ func createEngine(logf logger.Logf, lb *locoBackend) (err error) {
 	}
 	if lb.clientTUN != nil {
 		conf.Tun = lb.clientTUN
-	} else if runtime.GOOS == "windows" {
-		conf.Tun = windowsBootstrapTUN{tstun.NewFake()}
+	} else if runtime.GOOS == "windows" || runtime.GOOS == "android" {
+		conf.Tun = batchedBootstrapTUN{tstun.NewFake()}
 	}
 	if lb.isServer {
 		conf.DERPAppName = "tailcat-server"
@@ -2818,19 +2819,41 @@ type closeWriter interface {
 // end-of-request with a FIN and then reads the response (netcat
 // style) work through the proxy.
 func ProxyConns(a, b net.Conn) {
+	ProxyConnsObserved(a, b, nil, nil)
+}
+
+// ProxyConnsObserved is ProxyConns with optional observers of successful
+// writes. Each direction runs independently until its observer returns false.
+// Observers must not modify or retain the buffer. Keep the original connections
+// for half-close and the gVisor FIN drain, even when observing their writes.
+func ProxyConnsObserved(a, b net.Conn, aToB, bToA func([]byte) bool) {
+	ProxyConnsTracked(a, b, aToB, bToA, nil)
+}
+
+// ProxyConnsTracked also reports each copy's completion before propagating
+// the half-close. done receives true for a-to-b, false for b-to-a, and the
+// copy error (nil on EOF). The two directions can call done concurrently.
+func ProxyConnsTracked(a, b net.Conn, aToB, bToA func([]byte) bool, done func(fromA bool, err error)) {
 	var wg sync.WaitGroup
 	wg.Add(2)
-	cp := func(dst, src net.Conn) {
+	cp := func(dst, src net.Conn, observe func([]byte) bool, fromA bool) {
 		defer wg.Done()
-		io.Copy(dst, src)
+		var out io.Writer = dst
+		if observe != nil {
+			out = &observedProxyWriter{dst, observe}
+		}
+		_, err := io.Copy(out, src)
+		if done != nil {
+			done(fromA, err)
+		}
 		if cw, ok := dst.(closeWriter); ok {
 			cw.CloseWrite()
 		} else {
 			dst.Close()
 		}
 	}
-	go cp(a, b)
-	go cp(b, a)
+	go cp(a, b, bToA, false)
+	go cp(b, a, aToB, true)
 	wg.Wait()
 	wg.Add(2)
 	go func() {
@@ -2842,6 +2865,19 @@ func ProxyConns(a, b net.Conn) {
 		closeProxyConn(b)
 	}()
 	wg.Wait()
+}
+
+type observedProxyWriter struct {
+	io.Writer
+	observe func([]byte) bool
+}
+
+func (w *observedProxyWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if n > 0 && w.observe != nil && !w.observe(p[:n:n]) {
+		w.observe = nil
+	}
+	return n, err
 }
 
 const proxyConnDrainTimeout = 5 * time.Second
