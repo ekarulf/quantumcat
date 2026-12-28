@@ -68,9 +68,11 @@ server authorization.
 
 ## Share the Mac identity with the CLI
 
-1. Install a signed build of this project at `/Applications/QuantumCat.app`
-   and use a matching CLI build. The CLI checks the app signature and helper
-   version. Use a build you trust and compare the full Mac ID before granting
+1. Install a signed build in `/Applications` and use a matching CLI build.
+   The CLI recognizes `QuantumCat.app` and numbered TestFlight copies such as
+   `QuantumCat 2.app`. It checks the signature and helper version. For
+   TestFlight it verifies Apple's TestFlight certificate marker and the signed
+   team and application identifiers. Compare the full Mac ID before granting
    server access.
 2. In **This Mac**, turn on **Allow qcat CLI access** and choose **Allow**.
    This lets programs running under your account list paired servers and
@@ -98,9 +100,17 @@ unchanged.
 After the first successful authorization, the CLI saves the app's signing
 team and bundle ID in `~/Library/Application Support/QuantumCat/cli-signer`.
 Upgrades from the same team with the same bundle ID work automatically.
-If you intentionally switch developers or bundle IDs, verify the new build
-before removing that file and repeating the steps above. Changing the CLI
-configuration directory does not reset this trust decision.
+When multiple copies exist, the CLI requires a unique match for the saved
+team and bundle ID. A missing trusted app, damaged trust record or ambiguous
+choice stops the command. To use standalone storage explicitly, pass
+`--app=false`.
+
+When changing developers or bundle IDs, first verify the new signature,
+full Mac ID and all server IDs. Keep a backup of the old signer record and
+make sure only the intended copy remains in /Applications before resetting
+the record and repeating the checks above. Changing the CLI configuration
+directory does not reset this trust decision. Never delete the App Group
+or Keychain items to switch builds.
 
 After granting access in the Keychain, QuantumCat atomically saves
 `{"UseApp":true}` in `cli.json` inside its App Group. The CLI asks the

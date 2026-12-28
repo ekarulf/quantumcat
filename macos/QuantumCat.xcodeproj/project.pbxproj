@@ -9,6 +9,8 @@
 /* Begin PBXBuildFile section */
 		B00000000000000000000001 /* PacketTunnel.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = F00000000000000000000002 /* PacketTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		B00000000000000000000004 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000009 /* PrivacyInfo.xcprivacy */; };
+		B00000000000000000000006 /* ThirdPartyNotices.txt in Resources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000E /* ThirdPartyNotices.txt */; };
+		B00000000000000000000005 /* PacketTunnel/PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000D /* PacketTunnel/PrivacyInfo.xcprivacy */; };
 		B10000000000000000000004 /* TunnelController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000004 /* TunnelController.swift */; };
 		B1000000000000000000003C /* TransportStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000003C /* TransportStatusView.swift */; };
 		B1000000000000000000003D /* PingHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000003D /* PingHistory.swift */; };
@@ -16,6 +18,7 @@
 		B10000000000000000000040 /* PeerCloud.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000040 /* PeerCloud.swift */; };
 		B10000000000000000000041 /* PeerSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000041 /* PeerSync.swift */; };
 		B10000000000000000000042 /* PeerSyncView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000042 /* PeerSyncView.swift */; };
+		B10000000000000000000043 /* DataUseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000043 /* DataUseView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -56,9 +59,12 @@
 		F10000000000000000000040 /* PeerCloud.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PeerCloud.swift"; path = "App/PeerCloud.swift"; sourceTree = "<group>"; };
 		F10000000000000000000041 /* PeerSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PeerSync.swift"; path = "App/PeerSync.swift"; sourceTree = "<group>"; };
 		F10000000000000000000042 /* PeerSyncView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PeerSyncView.swift"; path = "App/PeerSyncView.swift"; sourceTree = "<group>"; };
+		F10000000000000000000043 /* DataUseView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DataUseView.swift"; path = "App/DataUseView.swift"; sourceTree = "<group>"; };
 		F10000000000000000000007 /* QCat.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = "QCat.h"; path = "Bridge/QCat.h"; sourceTree = "<group>"; };
 		F10000000000000000000008 /* PacketTunnel-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "PacketTunnel-Info.plist"; path = "Config/PacketTunnel-Info.plist"; sourceTree = "<group>"; };
 		F10000000000000000000009 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = "PrivacyInfo.xcprivacy"; path = "Config/PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
+		F1000000000000000000000E /* ThirdPartyNotices.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "ThirdPartyNotices.txt"; path = "Config/ThirdPartyNotices.txt"; sourceTree = "<group>"; };
+		F1000000000000000000000D /* PacketTunnel/PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = "Config/PacketTunnel/PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
 		F0000000000000000000000A /* PacketTunnel.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PacketTunnel.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -127,9 +133,12 @@
 				F10000000000000000000040 /* PeerCloud.swift */,
 				F10000000000000000000041 /* PeerSync.swift */,
 				F10000000000000000000042 /* PeerSyncView.swift */,
+				F10000000000000000000043 /* DataUseView.swift */,
 				F10000000000000000000007 /* QCat.h */,
 				F10000000000000000000008 /* PacketTunnel-Info.plist */,
 				F10000000000000000000009 /* PrivacyInfo.xcprivacy */,
+				F1000000000000000000000E /* ThirdPartyNotices.txt */,
+				F1000000000000000000000D /* PacketTunnel/PrivacyInfo.xcprivacy */,
 			);
 			name = "Common sources";
 			path = ../ios;
@@ -220,13 +229,16 @@
 			buildActionMask = 2147483647;
 			files = (
 				B00000000000000000000004 /* PrivacyInfo.xcprivacy in Resources */,
+				B00000000000000000000006 /* ThirdPartyNotices.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		E00000000000000000000007 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = ();
+			files = (
+				B00000000000000000000005 /* PacketTunnel/PrivacyInfo.xcprivacy in Resources */,
+			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
@@ -243,6 +255,7 @@
 				B10000000000000000000040 /* PeerCloud.swift in Sources */,
 				B10000000000000000000041 /* PeerSync.swift in Sources */,
 				B10000000000000000000042 /* PeerSyncView.swift in Sources */,
+				B10000000000000000000043 /* DataUseView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

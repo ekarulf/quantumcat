@@ -107,7 +107,7 @@ private struct HomeView: View {
                     }
                     setup
                 }
-                if loaded, loadError == nil, let local {
+                if loaded, loadError == nil, PeerCloud.configured, let local {
                     PeerSyncView(sync: peerSync, servers: servers, useCloud: { pin, copy in
                         let pins = try await tunnel.edit(pin, change: .useCloud(copy), servers: servers, local: local)
                         updateServers(pins)
@@ -117,12 +117,9 @@ private struct HomeView: View {
                     }
                     .disabled(tunnel.busy)
                 }
-                Section("Privacy and testing") {
-                    Text("QuantumCat routes traffic to the connected servers and resolves their private hostnames. Other traffic uses your usual connection. Any app on this device can try their published services. Servers see destinations and a relay can see connection metadata.")
-                    Text("This protocol is experimental. Use test services and keep sensitive traffic off this tunnel.")
+                if local != nil {
+                    Section("Privacy and testing") { DataUseView() }
                 }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
             }
             .navigationTitle("QuantumCat")
             .navigationBarTitleDisplayMode(.inline)
@@ -251,6 +248,7 @@ private struct HomeView: View {
                 Label("Pair the server", systemImage: "2.circle.fill")
             }
         } else {
+            Section("Privacy and testing") { DataUseView() }
             Section("Set up this device") {
                 Text("Reach services on your computer from SSH clients, browsers and other apps. First, create a signing key on this device.")
                 #if DEBUG

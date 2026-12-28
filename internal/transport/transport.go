@@ -28,6 +28,23 @@ func Server(identity provider.Identity, pub []byte, node key.NodePrivate, author
 	return serverWithLifetime(identity, pub, node, authorized, SessionLifetime)
 }
 
+// The monotonic clock can stop while a Mac sleeps. Keep both readings
+// from the same instant so sleep counts and a clock rollback cannot
+// extend a lease beyond its original monotonic deadline.
+type serverLease struct {
+	start, wallStart time.Time
+	lifetime         time.Duration
+}
+
+func newServerLease(now time.Time, lifetime time.Duration) serverLease {
+	return serverLease{start: now, wallStart: now.Round(0), lifetime: lifetime}
+}
+
+func (l serverLease) valid(now time.Time) bool {
+	elapsed, wall := now.Sub(l.start), now.Sub(l.wallStart)
+	return elapsed >= 0 && elapsed < l.lifetime && wall >= 0 && wall < l.lifetime
+}
+
 func serverWithLifetime(identity provider.Identity, pub []byte, node key.NodePrivate, authorized iter.Seq2[protocol.PeerID, []byte], lifetime time.Duration) *tailcat.Server {
 	p := &protocol.Server{Identity: identity, Public: pub, Keys: Keys(node), Authorized: authorized}
 	var server *tailcat.Server
@@ -50,9 +67,9 @@ func serverWithLifetime(identity provider.Identity, pub []byte, node key.NodePri
 			peer := &tailcat.AuthenticatedPeer{Identity: [32]byte(session.Peer), Disco: key.DiscoPublicFromRaw32(mem.B(session.Keys.Disco[:])), PSK: tailcat.PresharedKey(session.PSK), Installed: session.Installed}
 			id := session.Peer
 			pinned := append([]byte(nil), protocol.Lookup(authorized, id)...)
-			expires := time.Now().Add(lifetime)
+			lease := newServerLease(time.Now(), lifetime)
 			peer.Valid = func() bool {
-				return time.Now().Before(expires) && len(pinned) > 0 && bytes.Equal(protocol.Lookup(authorized, id), pinned)
+				return lease.valid(time.Now()) && len(pinned) > 0 && bytes.Equal(protocol.Lookup(authorized, id), pinned)
 			}
 			clear(session.PSK[:])
 			return reply, peer

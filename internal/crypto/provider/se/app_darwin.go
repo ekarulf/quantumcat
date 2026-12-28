@@ -11,16 +11,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 
 	"github.com/ekarulf/quantumcat/internal/trust"
 )
 
-const installedApp = "/Applications/QuantumCat.app"
+const applicationsDir = "/Applications"
+
+// TestFlight appends a number if the original name is occupied. Only
+// consider the standard name or its numbered siblings in /Applications.
+var numberedApp = regexp.MustCompile(`^QuantumCat ([2-9]|[1-9][0-9]+)\.app$`)
 
 // AppDefault reads only the preference. Status and down must work even
 // after the grant is revoked, without loading a signing key.
 func AppDefault(ctx context.Context) (bool, error) {
-	app, err := findApp(ctx, installedApp, true)
+	app, err := findApp(ctx, applicationsDir, true)
 	if app == nil {
 		return false, err
 	}
@@ -31,7 +36,7 @@ func AppDefault(ctx context.Context) (bool, error) {
 // In automatic mode nil, nil means the app was not selected. Once selected,
 // failure to open the app identity must never switch to a different key.
 func OpenAppIdentity(ctx context.Context, automatic bool) (*AppIdentity, error) {
-	app, err := findApp(ctx, installedApp, automatic)
+	app, err := findApp(ctx, applicationsDir, automatic)
 	if app == nil {
 		return nil, err
 	}
@@ -45,7 +50,7 @@ type appSource struct {
 	first  *Helper
 }
 
-func findApp(ctx context.Context, bundle string, automatic bool) (*appSource, error) {
+func findApp(ctx context.Context, dir string, automatic bool) (*appSource, error) {
 	ordinary, err := helperProcessPolicy(os.Getuid(), os.Geteuid(), os.Getgid(), os.Getegid())
 	if err != nil || !ordinary {
 		if automatic {
@@ -53,20 +58,43 @@ func findApp(ctx context.Context, bundle string, automatic bool) (*appSource, er
 		}
 		return nil, errors.New("--app requires a regular user session without sudo or set-ID")
 	}
-	if automatic {
-		ok, err := supportsDefault(ctx, bundle)
-		if !ok || err != nil {
-			return nil, err
-		}
-	}
 	base, err := os.UserConfigDir()
 	if err != nil {
 		return nil, err
 	}
 	pin := filepath.Join(base, "QuantumCat", "cli-signer")
-	signer, err := appSigner(ctx, bundle)
+	pinned, err := readAppPin(pin)
 	if err != nil {
 		return nil, err
+	}
+	bundle, err := locateApp(dir, pinned, func(path string) (signingID, error) { return appSigner(ctx, path) })
+	if err != nil {
+		return nil, err
+	}
+	if bundle == "" {
+		if automatic {
+			return nil, nil
+		}
+		return nil, errors.New("install QuantumCat in /Applications to use --app")
+	}
+	if automatic {
+		ok, err := supportsDefault(ctx, bundle)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			if pinned != (signingID{}) {
+				return nil, errors.New("trusted QuantumCat app lacks CLI preference support")
+			}
+			return nil, nil
+		}
+	}
+	signer := pinned
+	if signer == (signingID{}) {
+		signer, err = appSigner(ctx, bundle)
+		if err != nil {
+			return nil, err
+		}
 	}
 	open, err := signedApp(ctx, bundle, signer, automatic)
 	if err != nil {
@@ -80,6 +108,43 @@ func findApp(ctx context.Context, bundle string, automatic bool) (*appSource, er
 		}
 	}
 	return app, nil
+}
+
+// Displayed identities only narrow the search. signedApp verifies the
+// selected bundle against the signer before any preference or key access.
+// Never choose by directory order or silently switch a pinned identity.
+func locateApp(dir string, pinned signingID, inspect func(string) (signingID, error)) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	var selected string
+	for _, entry := range entries {
+		if entry.Name() != "QuantumCat.app" && !numberedApp.MatchString(entry.Name()) {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		if err := trust.Path(path, true); err != nil {
+			return "", err
+		}
+		if pinned != (signingID{}) {
+			signer, err := inspect(path)
+			if err != nil {
+				return "", err
+			}
+			if signer != pinned {
+				continue
+			}
+		}
+		if selected != "" {
+			return "", errors.New("multiple matching QuantumCat apps in /Applications; keep one trusted copy")
+		}
+		selected = path
+	}
+	if selected == "" && pinned != (signingID{}) {
+		return "", errors.New("trusted QuantumCat team and bundle not found in /Applications; verify the installation or use --app=false for standalone")
+	}
+	return selected, nil
 }
 
 // Older builds never offered a default. Do not launch them or open a GUI.
@@ -194,13 +259,13 @@ func signedApp(ctx context.Context, bundle string, signer signingID, automatic b
 	if err != nil {
 		return nil, err
 	}
-	requirement := signer.requirement()
+	requirement := signer.requirement(numberedApp.MatchString(filepath.Base(bundle)))
 	if automatic {
 		requirement += " and info[QCatCLIDefaultVersion] = \"1\""
 	}
 	verify := codesign(ctx, "--verify", "--strict", requirement, bundle)
 	if err := verify.Run(); err != nil {
-		return nil, fmt.Errorf("install a signed QuantumCat app with Command-Line Access support: %w", err)
+		return nil, fmt.Errorf("install a signed QuantumCat app with qcat CLI access support: %w", err)
 	}
 	unchanged := func() error {
 		current, err := os.Lstat(path)

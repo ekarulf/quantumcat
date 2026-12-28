@@ -17,6 +17,14 @@ final class IdentityTests: XCTestCase {
         }
 
         XCTAssertEqual(create.label, "Create Secure Enclave identity")
+        let privacy = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Relays help set up")).firstMatch
+        XCTAssertTrue(privacy.exists)
+        XCTAssertLessThan(privacy.frame.minY, create.frame.minY)
+        app.buttons["Third-Party Notices"].tap()
+        let licenses = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Licenses and third-party notices")).firstMatch
+        XCTAssertTrue(licenses.waitForExistence(timeout: 8))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(licenses.waitForNonExistence(timeout: 5))
         let toggle = app.switches["identity.testFile"].firstMatch
         XCTAssertTrue(toggle.exists)
         // A SwiftUI List may expose the toggle row and its inner switch.

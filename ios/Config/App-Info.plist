@@ -20,8 +20,8 @@
     <string>$(MARKETING_VERSION)</string>
     <key>CFBundleVersion</key>
     <string>$(CURRENT_PROJECT_VERSION)</string>
-    <key>ITSAppUsesNonExemptEncryption</key>
-    <true/>
+    <!-- This app uses encryption. Defer the declaration to App Store Connect
+         until Apple issues a compliance code. Do not claim exemption. -->
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>

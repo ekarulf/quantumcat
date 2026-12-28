@@ -25,8 +25,15 @@ if [[ $release_os == windows ]]; then
   ext=.exe
 fi
 mkdir "$stage/$name"
-GOOS=$release_os GOARCH=$release_arch CGO_ENABLED=0 \
-  go build -mod=readonly -trimpath -ldflags "$ldflags" -o "$stage/$name/" ./cmd/qcat ./cmd/qrelay ./contrib/mosh-qcat
+# Exclude the unused upstream web client and event viewer with their bundled
+# browser assets. Inspect the same target and package graph we just built.
+(
+  export GOOS=$release_os GOARCH=$release_arch CGO_ENABLED=0 GOWORK=off GOFLAGS=
+  tags=$(tr -d '\r\n' < scripts/release-tags.txt)
+  packages=(./cmd/qcat ./cmd/qrelay ./contrib/mosh-qcat)
+  go build -mod=readonly -trimpath -tags "$tags" -ldflags "$ldflags" -o "$stage/$name/" "${packages[@]}"
+  python3 scripts/go_notices.py -tags "$tags" "${packages[@]}" > "$stage/$name/ThirdPartyNotices.txt"
+)
 if [[ $release_os == darwin ]]; then
   # A macOS 26 SDK is required; no Secure Enclave is needed to compile.
   xcrun swiftc -O -target arm64-apple-macosx26.0 \
@@ -64,7 +71,7 @@ else
   mkdir "$stage/$name/scripts"
   cp scripts/setup-freebsd-daemon.sh "$stage/$name/scripts/"
   archive="$name.tar.gz"
-  tar -czf "dist/$archive" -C "$stage" "$name"
+  COPYFILE_DISABLE=1 tar -czf "dist/$archive" -C "$stage" "$name"
 fi
 (
   cd dist

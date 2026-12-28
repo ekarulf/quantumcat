@@ -211,14 +211,17 @@ private struct HomeView: View {
                 }
             }
         } else if loaded {
-            ContentUnavailableView {
-                Label("Set up QuantumCat", systemImage: "lock.shield")
-            } description: {
-                Text("Reach your servers by name from apps on this Mac. Start by creating a signing key in the Secure Enclave.")
-                    .frame(maxWidth: 360)
-            } actions: {
-                Button("Create Secure Enclave Identity") { Task { await reload(create: true) } }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
+            ScrollView {
+                VStack(spacing: 20) {
+                    Label("Set up QuantumCat", systemImage: "lock.shield").font(.title.bold())
+                    Text("Reach your servers by name from apps on this Mac.")
+                    GroupBox("Privacy and testing") { DataUseView().padding(8) }
+                    Button("Create Secure Enclave Identity") { Task { await reload(create: true) } }
+                        .buttonStyle(.borderedProminent).controlSize(.large)
+                }
+                .frame(maxWidth: 500)
+                .padding(32)
+                .frame(maxWidth: .infinity)
             }
         } else {
             ProgressView("Checking this Mac…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -357,17 +360,20 @@ private struct HomeView: View {
             Text("Send mac.qpeer over a trusted channel. Compare the full Mac ID before granting access on the server.")
         }
         commandLineAccess(local)
-        PeerSyncView(sync: peerSync, servers: servers, useCloud: { pin, copy in
-            servers = try await tunnel.edit(pin, change: .useCloud(copy), servers: servers, local: local)
-        }) { peer in
-            do { try review(peer, local: local) }
-            catch { tunnel.errorMessage = error.localizedDescription }
+        if PeerCloud.configured {
+            PeerSyncView(sync: peerSync, servers: servers, useCloud: { pin, copy in
+                servers = try await tunnel.edit(pin, change: .useCloud(copy), servers: servers, local: local)
+            }) { peer in
+                do { try review(peer, local: local) }
+                catch { tunnel.errorMessage = error.localizedDescription }
+            }
         }
         Section("On the server") {
             CopyField("Authorize this Mac", "qcat peer add mac mac.qpeer")
             CopyField("Example for SSH", "qcat serve --tcp 22=127.0.0.1:22 --export server.qpeer")
             Button("Import Server File…", systemImage: "folder") { importing = true }
         }
+        Section("Privacy and testing") { DataUseView() }
     }
 
     private func commandLineAccess(_ local: Peer) -> some View {

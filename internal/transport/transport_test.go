@@ -32,6 +32,37 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestServerLeaseExpiry(t *testing.T) {
+	start := time.Now()
+	lease := newServerLease(start, SessionLifetime)
+	if lease.start != start || lease.wallStart != start.Round(0) {
+		t.Fatal("expected both monotonic and wall readings from the same instant")
+	}
+	for _, tc := range []struct {
+		name          string
+		elapsed, wall time.Duration
+		want          bool
+	}{
+		{"issued", 0, 0, true},
+		{"before deadline", time.Hour - 1, time.Hour - 1, true},
+		{"at deadline", time.Hour, time.Hour, false},
+		{"brief sleep", time.Minute, 59 * time.Minute, true},
+		{"slept through deadline", time.Minute, time.Hour, false},
+		{"rollback at elapsed deadline", time.Hour, 50 * time.Minute, false},
+		{"rollback before issuance", time.Minute, -time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Go advances both clocks together in Add. Offset only the wall
+			// origin to simulate a suspend or clock correction without waiting.
+			l := lease
+			l.wallStart = l.wallStart.Add(tc.elapsed - tc.wall)
+			if got := l.valid(start.Add(tc.elapsed)); got != tc.want {
+				t.Fatalf("elapsed %v, wall %v: valid = %v, want %v", tc.elapsed, tc.wall, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRejectedAdmissionNeverAcknowledged(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()

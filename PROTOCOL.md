@@ -206,7 +206,10 @@ completed retry records are retained. The oldest is evicted on overflow.
 ## Session renewal
 
 Initial bootstrap uses DERP. Installed sessions
-expire after one hour. Revocation is checked before key confirmation and
+expire after one hour, including time the server spends asleep. The server
+checks both elapsed and wall time so a clock correction cannot extend the
+elapsed-time limit. A clock rollback before lease issuance invalidates the
+lease. Revocation is checked before key confirmation and
 during use. CLI and Apple packet tunnel clients schedule renewal after 45
 minutes with a fresh nonce and ephemeral ML-KEM key, using the same
 WireGuard node and discovery keys. The fresh nonce changes the blinded

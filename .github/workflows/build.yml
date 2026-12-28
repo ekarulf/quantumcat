@@ -20,6 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-26, windows-2025]
+        build: [default, release]
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-2025' && 40 || 20 }}
     steps:
@@ -30,6 +31,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: '**/go.sum'
+      - name: Use the desktop release build tags
+        if: matrix.build == 'release'
+        run: echo "GOFLAGS=-tags=$(tr -d '\r\n' < scripts/release-tags.txt)" >> "$GITHUB_ENV"
       - name: Run Windows tests in the user profile
         if: runner.os == 'Windows'
         shell: pwsh
@@ -47,6 +51,36 @@ jobs:
           go mod verify
           go vet -mod=readonly ./...
           go test -mod=readonly -race -timeout 10m ./...
+
+  apple:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: '**/go.sum'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+      - name: Build both device bridges and check the bundled notices
+        run: |
+          ./ios/build-bridge.sh iphoneos
+          ./macos/build-bridge.sh
+          python3 scripts/apple-notices.py | cmp - ios/Config/ThirdPartyNotices.txt
+          ./macos/Tests/run.sh
+      - name: Build unsigned iPhone, iPad and Mac apps with their packet tunnels
+        run: |
+          for platform in ios macos; do
+            destination=generic/platform=iOS
+            if [[ $platform == macos ]]; then destination=generic/platform=macOS; fi
+            xcodebuild -quiet -project "$platform/QuantumCat.xcodeproj" -scheme QuantumCat \
+              -configuration Release -destination "$destination" -derivedDataPath "$RUNNER_TEMP/$platform" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          done
 
   build:
     needs: test
@@ -75,7 +109,6 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: '**/go.sum'
       - uses: actions/setup-python@v6
-        if: runner.os == 'Windows'
         with:
           python-version: '3.x'
       - name: Build and package
@@ -86,6 +119,10 @@ jobs:
           # report "devel" plus the commit the toolchain stamped.
           VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: bash scripts/package-release.sh "$TARGET"
+      - name: Verify the archive includes the Tailcat license
+        env:
+          TARGET: ${{ matrix.target }}
+        run: python3 scripts/check-release-notices.py "$TARGET"
       - name: Verify and exercise the packaged Windows CLI
         if: runner.os == 'Windows'
         shell: pwsh
@@ -122,7 +159,7 @@ jobs:
   release:
     # Dispatches and ordinary pushes produce artifacts, never releases.
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, apple]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
