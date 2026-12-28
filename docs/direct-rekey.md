@@ -40,6 +40,18 @@ The legacy-server test `TestDirectTunnelExpiresDuringRelayOutage` omits the
 renewal listener. Once the relay goes down, traffic and probes alone cannot
 keep the session alive.
 
+## Checking the traffic transition
+
+Run `go test -race -run '^TestWireGuardTrafficTransition$' ./internal/transport`.
+The [in-memory test](../internal/transport/traffic_transition_test.go) starts with
+no handshake outstanding and exercises the pinned WireGuard library directly.
+It checks which session carries the first UDP datagram after the update,
+delays the replacement handshake, observes confirmation on both peers and
+checks delivery during and after the old receive window. This complements
+the TCP and UDP continuity checks in
+[the qcat renewal test](../internal/transport/renew_test.go). Neither a later
+timestamp nor a completed qcat renewal identifies the active traffic keys.
+
 ## Native Apple path
 
 Run `bash ios/Tests/run-bridge.sh` on macOS to exercise the Swift–Go
