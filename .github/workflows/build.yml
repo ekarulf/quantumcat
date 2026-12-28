@@ -52,6 +52,36 @@ jobs:
           go vet -mod=readonly ./...
           go test -mod=readonly -race -timeout 10m ./...
 
+  apple:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: '**/go.sum'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+      - name: Build both device bridges and check the bundled notices
+        run: |
+          ./ios/build-bridge.sh iphoneos
+          ./macos/build-bridge.sh
+          python3 scripts/apple-notices.py | cmp - ios/Config/ThirdPartyNotices.txt
+          ./macos/Tests/run.sh
+      - name: Build unsigned iPhone, iPad and Mac apps with their packet tunnels
+        run: |
+          for platform in ios macos; do
+            destination=generic/platform=iOS
+            if [[ $platform == macos ]]; then destination=generic/platform=macOS; fi
+            xcodebuild -quiet -project "$platform/QuantumCat.xcodeproj" -scheme QuantumCat \
+              -configuration Release -destination "$destination" -derivedDataPath "$RUNNER_TEMP/$platform" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          done
+
   build:
     needs: test
     strategy:
@@ -129,7 +159,7 @@ jobs:
   release:
     # Dispatches and ordinary pushes produce artifacts, never releases.
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, apple]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
