@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/coder/websocket v1.8.17
-	github.com/go-json-experiment/json v0.0.0-20260820222146-c27c302e5fc3
+	github.com/go-json-experiment/json v1.27.2
 	github.com/tailscale/tailcat v0.8.1-0.20261202233757-9245129f1aff
 	github.com/tailscale/wireguard-go v0.0.0-20261125191149-d74d4ff62061
 	go.yaml.in/yaml/v3 v3.0.6
