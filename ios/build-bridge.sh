@@ -22,4 +22,5 @@ export CGO_CFLAGS="-isysroot \"$sdkroot\" -target $target -fapplication-extensio
 export CGO_LDFLAGS="-isysroot \"$sdkroot\" -target $target"
 dest="ios/Build/$sdk/arm64"
 mkdir -p "$dest"
-go build -trimpath -mod=readonly -buildmode=c-archive -o "$dest/libqcat.a" ./cmd/qcat-ios
+# The native client doesn't serve Tailscale's embedded web UI.
+go build -trimpath -mod=readonly -tags ts_omit_webclient -buildmode=c-archive -o "$dest/libqcat.a" ./cmd/qcat-ios

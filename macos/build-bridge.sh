@@ -13,5 +13,6 @@ export CGO_ENABLED=1 GOOS=darwin GOARCH=arm64
 export CGO_CFLAGS="-isysroot \"$SDKROOT\" -target arm64-apple-macosx26.0 -fapplication-extension"
 export CGO_LDFLAGS="-isysroot \"$SDKROOT\" -target arm64-apple-macosx26.0"
 mkdir -p macos/Build
-GOFLAGS= go build -mod=readonly -trimpath -tags qcat_macos -buildmode=c-archive \
+# The native client doesn't serve Tailscale's web or debug UIs.
+GOFLAGS= go build -mod=readonly -trimpath -tags qcat_macos,ts_omit_webclient,ts_omit_debugeventbus -buildmode=c-archive \
     -o macos/Build/libqcat.a ./cmd/qcat-ios

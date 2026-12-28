@@ -11,6 +11,8 @@
 		B00000000000000000000002 /* logo-light.png in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000003 /* logo-light.png */; };
 		B00000000000000000000003 /* logo-dark.png in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000004 /* logo-dark.png */; };
 		B00000000000000000000004 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000009 /* PrivacyInfo.xcprivacy */; };
+		B00000000000000000000006 /* ThirdPartyNotices.txt in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000000E /* ThirdPartyNotices.txt */; };
+		B00000000000000000000005 /* PacketTunnel/PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000000D /* PacketTunnel/PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -55,6 +57,8 @@
 		F00000000000000000000007 /* App-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "App-Info.plist"; sourceTree = "<group>"; };
 		F00000000000000000000008 /* PacketTunnel-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "PacketTunnel-Info.plist"; sourceTree = "<group>"; };
 		F00000000000000000000009 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		F0000000000000000000000E /* ThirdPartyNotices.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = ThirdPartyNotices.txt; sourceTree = "<group>"; };
+		F0000000000000000000000D /* PacketTunnel/PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = "PacketTunnel/PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
 		F0000000000000000000000A /* QCat.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = QCat.h; path = Bridge/QCat.h; sourceTree = "<group>"; };
 		F0000000000000000000000B /* QuantumCatUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = QuantumCatUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -111,6 +115,8 @@
 				F00000000000000000000007 /* App-Info.plist */,
 				F00000000000000000000008 /* PacketTunnel-Info.plist */,
 				F00000000000000000000009 /* PrivacyInfo.xcprivacy */,
+				F0000000000000000000000E /* ThirdPartyNotices.txt */,
+				F0000000000000000000000D /* PacketTunnel/PrivacyInfo.xcprivacy */,
 			);
 			path = Config;
 			sourceTree = "<group>";
@@ -247,13 +253,16 @@
 				B00000000000000000000002 /* logo-light.png in Resources */,
 				B00000000000000000000003 /* logo-dark.png in Resources */,
 				B00000000000000000000004 /* PrivacyInfo.xcprivacy in Resources */,
+				B00000000000000000000006 /* ThirdPartyNotices.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		E00000000000000000000007 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = ();
+			files = (
+				B00000000000000000000005 /* PacketTunnel/PrivacyInfo.xcprivacy in Resources */,
+			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		E0000000000000000000000A /* Resources */ = {
