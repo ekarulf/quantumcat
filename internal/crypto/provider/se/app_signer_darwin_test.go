@@ -135,3 +135,71 @@ func TestSignedAppRequirement(t *testing.T) {
 		}
 	}
 }
+
+func TestLocateQuantumCat(t *testing.T) {
+	old := signingID{"ABCDEF1234", "dev.quantumcat.mac"}
+	beta := signingID{old.team, "dev.quantumcat.ios"}
+	wrong := signingID{"9876543210", beta.bundle}
+	const first = "QuantumCat.app"
+	const second = "QuantumCat 2.app"
+	for _, tc := range []struct {
+		name      string
+		installed map[string]signingID
+		pin       signingID
+		want      string
+		fail      bool
+	}{
+		{"absent", nil, signingID{}, "", false},
+		{"missing pin target", nil, beta, "", true},
+		{"original only", map[string]signingID{first: old}, signingID{}, first, false},
+		{"numbered only", map[string]signingID{second: beta}, beta, second, false},
+		{"first beta install", map[string]signingID{second: beta}, signingID{}, second, false},
+		{"renamed by update", map[string]signingID{first: beta}, beta, first, false},
+		{"no implicit migration", map[string]signingID{first: old, second: beta}, old, first, false},
+		{"explicit migration", map[string]signingID{first: old, second: beta}, beta, second, false},
+		{"unknown signer", map[string]signingID{first: old, second: beta}, wrong, "", true},
+		{"missing selected beta", map[string]signingID{first: old}, beta, "", true},
+		{"duplicate matches", map[string]signingID{first: beta, second: beta}, beta, "", true},
+		{"ambiguous first use", map[string]signingID{first: old, second: beta}, signingID{}, "", true},
+		{"unrelated names", map[string]signingID{"QuantumCat Backup.app": beta, "QuantumCat 01.app": beta, "QuantumCat 2xapp": beta, "QuantumCat 22.app": beta}, beta, "QuantumCat 22.app", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name := range tc.installed {
+				if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := locateApp(dir, tc.pin, func(path string) (signingID, error) { return tc.installed[filepath.Base(path)], nil })
+			want := tc.want
+			if want != "" {
+				want = filepath.Join(dir, want)
+			}
+			if (err != nil) != tc.fail || got != want {
+				t.Fatalf("got %q, %v; want %q, failure %t", got, err, want, tc.fail)
+			}
+		})
+	}
+}
+
+func TestNumberedAppRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "QuantumCat 2.app")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := locateApp(dir, signingID{}, nil); err == nil {
+		t.Fatal("accepted symlink")
+	}
+}
+
+func TestBadAppPin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli-signer")
+	for _, record := range []string{"", "ABCDEF1234\n", "ABCDEF1234\ncom.test", "ABCDEF1234\ncom.test\nextra\n", "ABCDEF1234\ncom.test or true\n", "invalid\ncom.test\n"} {
+		if err := os.WriteFile(path, []byte(record), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readAppPin(path); err == nil {
+			t.Fatalf("accepted invalid signer record %q", record)
+		}
+	}
+}

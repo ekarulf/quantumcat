@@ -30,7 +30,7 @@ func codesign(ctx context.Context, args ...string) *exec.Cmd {
 func appSigner(ctx context.Context, bundle string) (signingID, error) {
 	out, err := codesign(ctx, "-dv", bundle).CombinedOutput()
 	if err != nil {
-		return signingID{}, fmt.Errorf("install a signed QuantumCat app with Command-Line Access support: %w", err)
+		return signingID{}, fmt.Errorf("install a signed QuantumCat app with qcat CLI access support: %w", err)
 	}
 	return parseSigner(string(out))
 }
@@ -64,11 +64,46 @@ func parseSigner(display string) (signingID, error) {
 	return s, nil
 }
 
-func (s signingID) requirement() string {
-	return fmt.Sprintf("-R=anchor apple generic and identifier %q and certificate leaf[subject.OU] = %q and info[CFBundleIdentifier] = %q and info[QCatCLIHelperVersion] = \"1\" and info[CFBundleExecutable] = \"QuantumCat\"", s.bundle, s.team, s.bundle)
+// TestFlight uses an Apple leaf, so its subject OU is not the developer
+// team. Require Apple's TestFlight signing OID and both signed entitlements.
+// Keep all bundle and helper checks outside the choice of certificate.
+// https://developer.apple.com/documentation/devicemanagement/allowing-and-denying-apps-and-binaries
+func (s signingID) requirement(testFlightOnly bool) string {
+	cert := fmt.Sprintf(`certificate leaf[field.1.2.840.113635.100.6.1.25.1] exists and entitlement["com.apple.developer.team-identifier"] = %q and entitlement["com.apple.application-identifier"] = %q`, s.team, s.team+"."+s.bundle)
+	if !testFlightOnly {
+		cert = fmt.Sprintf(`certificate leaf[subject.OU] = %q or (%s)`, s.team, cert)
+	}
+	return fmt.Sprintf(`-R=anchor apple generic and identifier %q and (%s) and info[CFBundleIdentifier] = %q and info[QCatCLIHelperVersion] = "1" and info[CFBundleExecutable] = "QuantumCat"`, s.bundle, cert, s.bundle)
 }
 
 func (s signingID) record() string { return s.team + "\n" + s.bundle + "\n" }
+
+// An absent record is distinct from an empty or damaged record. Discovery
+// is read-only, even when the user has never installed the app.
+func readAppPin(path string) (signingID, error) {
+	var zero signingID
+	if err := trust.Path(path, false); errors.Is(err, os.ErrNotExist) {
+		return zero, nil
+	} else if err != nil {
+		return zero, err
+	}
+	dir := filepath.Dir(path)
+	if err := trust.Path(dir, true); err != nil {
+		return zero, err
+	}
+	if err := trust.Ancestors(dir); err != nil {
+		return zero, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return zero, err
+	}
+	fields := strings.Split(string(data), "\n")
+	if len(fields) != 3 || fields[2] != "" || !validTeam.MatchString(fields[0]) || !validBundle.MatchString(fields[1]) {
+		return zero, fmt.Errorf("invalid QuantumCat signer record at %s", path)
+	}
+	return signingID{fields[0], fields[1]}, nil
+}
 
 func (s signingID) check(path string) error {
 	dir := filepath.Dir(path)
@@ -81,16 +116,11 @@ func (s signingID) check(path string) error {
 	if err := trust.Ancestors(dir); err != nil {
 		return err
 	}
-	if err := trust.Path(path, false); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	data, err := os.ReadFile(path)
+	pinned, err := readAppPin(path)
 	if err != nil {
 		return err
 	}
-	if string(data) != s.record() {
+	if pinned != (signingID{}) && pinned != s {
 		return fmt.Errorf("QuantumCat signing team or bundle identifier does not match %s; verify the app before resetting trust", path)
 	}
 	return nil
