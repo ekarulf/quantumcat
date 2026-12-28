@@ -20,6 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-26, windows-2025]
+        build: [default, release]
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-2025' && 40 || 20 }}
     steps:
@@ -30,6 +31,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: '**/go.sum'
+      - name: Use the desktop release build tags
+        if: matrix.build == 'release'
+        run: echo "GOFLAGS=-tags=$(tr -d '\r\n' < scripts/release-tags.txt)" >> "$GITHUB_ENV"
       - name: Run Windows tests in the user profile
         if: runner.os == 'Windows'
         shell: pwsh
@@ -75,7 +79,6 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: '**/go.sum'
       - uses: actions/setup-python@v6
-        if: runner.os == 'Windows'
         with:
           python-version: '3.x'
       - name: Build and package
@@ -86,6 +89,10 @@ jobs:
           # report "devel" plus the commit the toolchain stamped.
           VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: bash scripts/package-release.sh "$TARGET"
+      - name: Verify the archive includes the Tailcat license
+        env:
+          TARGET: ${{ matrix.target }}
+        run: python3 scripts/check-release-notices.py "$TARGET"
       - name: Verify and exercise the packaged Windows CLI
         if: runner.os == 'Windows'
         shell: pwsh
