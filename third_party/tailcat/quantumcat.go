@@ -106,15 +106,6 @@ func (c *Client) Probe(ctx context.Context) error {
 	}
 }
 
-func (c *Client) Status() *ipnstate.Status {
-	c.startMu.Lock()
-	defer c.startMu.Unlock()
-	if c.closed || c.lb == nil {
-		return nil
-	}
-	return c.lb.Status()
-}
-
 // AuthenticatedPeer is returned only after the caller verifies mutual key confirmation.
 type AuthenticatedPeer struct {
 	// Identity binds renewals of an existing node to the original PQ identity.

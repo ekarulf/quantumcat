@@ -16,6 +16,7 @@ import (
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/net/netmon"
 	"tailscale.com/tstest"
 	"tailscale.com/tstest/integration"
@@ -24,6 +25,67 @@ import (
 	"tailscale.com/util/eventbus"
 	"tailscale.com/wgengine/filter"
 )
+
+// TestStatusReportsPeers checks that each end reports its connected peer.
+func TestStatusReportsPeers(t *testing.T) {
+	t.Parallel()
+
+	dm := integration.RunDERPAndSTUN(t, mkLogger(t, "derpstun"), "127.0.0.1")
+	reg := dm.Regions[1]
+	if reg == nil {
+		t.Fatal("no region 1 in derpmap")
+	}
+
+	var allow KeySet
+	s := &Server{Key: key.NewNode(), Logf: mkLogger(t, "server"), Region: reg, AllowClient: allow.Contains}
+	t.Cleanup(func() { s.Close() })
+	if err := s.Start(); err != nil {
+		t.Fatalf("server Start: %v", err)
+	}
+
+	c := &Client{Server: s.TailcatAddr(), Logf: mkLogger(t, "client")}
+	t.Cleanup(func() { c.Close() })
+	if got := c.Status(); got != nil {
+		t.Fatalf("Status before start = %v, want nil", got)
+	}
+	allow.Add(c.PublicKey())
+
+	// A successful ping means the server has fully added us as a peer.
+	PingForTest(t, s, c)
+
+	checkPeer := func(status func() *ipnstate.Status, peer key.NodePublic) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			st := status()
+			if st == nil || st.Peer[peer] == nil {
+				t.Fatalf("Status missing peer %v: %v", peer, st)
+			}
+			ps := st.Peer[peer]
+			if ps.CurAddr != "" || ps.Relay != "" {
+				return
+			}
+			// The path may still be settling.
+			if time.Now().After(deadline) {
+				t.Fatalf("peer status has neither CurAddr nor Relay: %v", logger.AsJSON(ps))
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	checkPeer(s.Status, c.PublicKey())
+	checkPeer(c.Status, s.Key.Public())
+
+	// A status poll may overlap shutdown.
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close() }()
+	c.Status()
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Status(); got != nil {
+		t.Fatalf("Status after close = %v, want nil", got)
+	}
+}
 
 // TestNetmonFallback checks that a Server and Client still work when the
 // OS network state can't be monitored, as in sandboxes without netlink.

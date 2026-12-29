@@ -44,3 +44,16 @@ func TestOldestSessionForIdentity(t *testing.T) {
 		t.Fatalf("got oldest %v and count %d", got, count)
 	}
 }
+
+func TestClientStatusUnavailable(t *testing.T) {
+	// None of these states should access the engine.
+	for name, c := range map[string]*Client{
+		"partial startup": {lb: &locoBackend{}},
+		"missing backend": {started: true},
+		"closing":         {started: true, closed: true, lb: &locoBackend{}},
+	} {
+		if got := c.Status(); got != nil {
+			t.Errorf("%s: Status = %v, want nil", name, got)
+		}
+	}
+}

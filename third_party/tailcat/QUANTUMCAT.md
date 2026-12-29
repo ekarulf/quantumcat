@@ -4,6 +4,11 @@ Networking library subset from github.com/tailscale/tailcat main,
 commit 9245129f1affd5b4b838e36ea0a2276bf83fd4c4. BSD-3-Clause license retained.
 Optional SSH/file-server and CLI code is omitted.
 
+Client.Status and TestStatusReportsPeers are backported from Tailcat PR #216
+(05532c34e38ddb994294451acc41ffdd764828ec). The base revision is unchanged.
+The client also checks for a missing backend and for Close in progress before
+reading the engine. Status reports a snapshot and cannot prove LAN reachability.
+
 Both local Go modules use the Tailscale, WireGuard, and gVisor versions from
 this revision. The networking subset includes upstream's DERP map handling,
 proxy and WebSocket support, netstack shutdown changes, and legacy client
@@ -20,7 +25,7 @@ Windows to verify that full-size frames still reach the callback.
 Quantumcat modifications add a bounded DERP bootstrap callback, disable Meow
 authorization when that callback is configured, gate client WireGuard peer
 configuration until authentication, and support per-client PSKs. Additional
-hooks expire/revoke peers and expose local status. Addresses use fd7a:7163:6174::/48. Review these
+hooks expire/revoke peers. Addresses use fd7a:7163:6174::/48. Review these
 changes against the pinned upstream commit when updating.
 
 The server enables subnet processing only when OnTCPForward or OnUDPForward
