@@ -57,24 +57,33 @@ test('only an independent origin can enable a private map',()=>{
   assert.equal(submit('https://discover.example.org').id,id);
 });
 
-test('Worker and SQLite enforce one-time challenges, expiry, and signed withdrawal',async t=>{
+test('Worker enforces one-time challenges, refresh limits, expiry and signed withdrawal',async t=>{
   const dir=resolve('dist');
-  // Exercise the real lookup and alarm on the expiry boundary, without a
-  // 30-day delay or a test endpoint in the deployed Worker.
+  // Start with the original schema and advance a local clock. No test hooks
+  // or time overrides are present in the deployed Worker.
   const fixture=`
     import { Directory } from './worker.js';
     export { default } from './worker.js';
+    const realNow=Date.now;
+    let now;
+    Date.now=()=>now ?? realNow();
     export class TestDirectory extends Directory {
+      constructor(ctx,env) {
+        ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS peers (id TEXT PRIMARY KEY, nonce TEXT NOT NULL, expires INTEGER NOT NULL, body TEXT)');
+        super(ctx,env);
+      }
       async fetch(req) {
+        now ??= realNow();
+        now+=Number(req.headers.get('X-Test-Advance')||0);
         if (!req.headers.has('X-Test-Expire')) return super.fetch(req);
         const id='qpeer:'+new URL(req.url).pathname.slice(6);
         const expiry=this.sql.exec('SELECT expires FROM peers WHERE id=?',id).one().expires;
         const scheduled=await this.ctx.storage.getAlarm();
-        this.sql.exec('UPDATE peers SET expires=? WHERE id=?',Date.now(),id);
+        now=expiry;
         const status=(await super.fetch(req)).status;
         await this.alarm();
         const remaining=this.sql.exec('SELECT count(*) AS n FROM peers').one().n;
-        return Response.json({scheduled:scheduled===expiry,status,remaining});
+        return Response.json({alarmDelta:scheduled-expiry,status,remaining});
       }
     }`;
   const mf=new Miniflare(convertV4MiniflareOptions({
@@ -88,8 +97,8 @@ test('Worker and SQLite enforce one-time challenges, expiry, and signed withdraw
   }));
   t.after(()=>mf.dispose());
   const send=(method,data,path=link)=>mf.dispatchFetch(path,{method,headers:{'Content-Type':'application/json'},body:data,redirect:'manual'});
-  const head=async()=>{
-    const r=await send('HEAD');
+  const head=async(advance=0)=>{
+    const r=await mf.dispatchFetch(link,{method:'HEAD',headers:{'X-Test-Advance':String(advance)}});
     assert.equal(r.status,204);
     return [+r.headers.get('Qcat-Issued'),r.headers.get('Qcat-Nonce')];
   };
@@ -104,22 +113,50 @@ test('Worker and SQLite enforce one-time challenges, expiry, and signed withdraw
   const live=await send('GET');
   assert.equal(live.status,200);
   assert.match(live.headers.get('Cache-Control'),/no-store/);
-  assert.equal(await live.text(),status[0]===204?first:other);
-  const [stamp,challenge2]=await head();
+  const initial=status[0]===204?first:other;
+  assert.equal(await live.text(),initial);
+  const early=await head();
+  const wrongSigner=body(...early,{},ml_dsa87.keygen().secretKey);
+  assert.equal((await send('PUT',wrongSigner)).status,403);
+  const blocked=await send('PUT',body(...early));
+  assert.equal(blocked.status,429);
+  assert.equal(blocked.headers.get('Retry-After'),'1800');
+  assert.equal(await blocked.text(),initial);
+  const routeChange=body(...await head(30*minute-1),{network:'tailcat',region:301});
+  const stillBlocked=await send('PUT',routeChange);
+  assert.equal(stillBlocked.status,429);
+  assert.equal(stillBlocked.headers.get('Retry-After'),'1');
+  assert.equal(await (await send('GET')).text(),initial);
+  const [stamp,challenge2]=await head(1);
+  // An early challenge cannot become an eligible refresh by waiting.
+  assert.equal((await send('PUT',routeChange)).status,429);
   const updated=body(stamp,challenge2,{network:'tailcat',region:301});
   assert.equal((await send('PUT',updated)).status,204);
   assert.equal(await (await send('GET')).text(),updated);
   assert.equal((await send('PUT',updated)).status,409);
   assert.equal((await send('DELETE',updated)).status,400);
   assert.equal((await send('DELETE',body(...await head(),{method:'DELETE',expires:0}))).status,400);
-  const [now,proof]=await head();
-  const withdrawal=body(now,proof,{method:'DELETE',expires:now});
-  assert.equal((await send('DELETE',withdrawal)).status,204);
-  assert.equal((await send('GET')).status,404);
-  assert.equal((await send('PUT',first)).status,409);
+  const withdraw=async()=>{
+    const [now,proof]=await head();
+    const withdrawal=body(now,proof,{method:'DELETE',expires:now});
+    assert.equal((await send('DELETE',withdrawal)).status,204);
+    assert.equal((await send('GET')).status,404);
+  };
+  await withdraw();
+  assert.equal((await send('PUT',first)).status,400); // Challenge expired.
+  assert.equal((await send('PUT',updated)).status,409); // Still fresh but consumed.
+  // Permit a single immediate restart, without permitting repeated churn.
   assert.equal((await send('PUT',body(...await head()))).status,204);
+  await withdraw();
+  const churn=await send('PUT',body(...await head()));
+  assert.equal(churn.status,429);
+  assert.equal(churn.headers.get('Retry-After'),'1800');
+  assert.equal(await churn.text(),'');
+  assert.equal((await send('GET')).status,404);
+  assert.equal((await send('PUT',body(...await head(30*minute)))).status,204);
+  assert.equal((await send('PUT',body(...await head(60*minute)))).status,204);
   assert.equal((await mf.dispatchFetch(link,{headers:{Accept:'text/html'}})).status,200);
   const expired=await mf.dispatchFetch(link,{headers:{'X-Test-Expire':'yes'}});
-  assert.deepEqual(await expired.json(),{scheduled:true,status:404,remaining:0});
+  assert.deepEqual(await expired.json(),{alarmDelta:0,status:404,remaining:0});
   assert.equal((await send('GET')).status,404);
 });

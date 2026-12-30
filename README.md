@@ -248,6 +248,12 @@ shutdown attempts to withdraw the record immediately. If the server loses
 power or connectivity, its public record stays available for up to 30 days
 after the last refresh. A listing alone does not mean the server is online.
 
+Discovery accepts a refresh or route change at most once every 30 minutes
+per server. It allows one quick restart after a signed withdrawal. If you
+restart repeatedly, the server keeps running and retries publication after
+the displayed delay. If a crash left the same keys and route listed, the
+server can verify that record and show its QR code immediately.
+
 The client saves a local pairing and keeps using it even if the record
 expires or the directory goes offline. Remove the client from the server
 to revoke its pairing.

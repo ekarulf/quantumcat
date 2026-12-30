@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ekarulf/quantumcat/internal/config"
 	"github.com/ekarulf/quantumcat/internal/crypto/provider/software"
@@ -91,6 +92,15 @@ func TestDiscoveryReporter(t *testing.T) {
 	discoveryReporter(&out, link, false)(nil)
 	if !strings.HasSuffix(out.String(), link+"\n") || strings.ContainsAny(out.String(), "█▀▄") {
 		t.Fatal("--discover alone should print only a link")
+	}
+}
+
+func TestDiscoveryReporterRateLimit(t *testing.T) {
+	var out bytes.Buffer
+	report := discoveryReporter(&out, "unverified", true)
+	report(&discovery.RateLimitError{RetryAfter: 30 * time.Minute})
+	if strings.Contains(out.String(), "unverified") || !strings.Contains(out.String(), "30m") {
+		t.Fatal("expected a retry delay without an unverified QR code")
 	}
 }
 

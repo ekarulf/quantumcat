@@ -1,5 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
-import { minute, maxBody, verify, challenge } from './protocol.js';
+import { lease, minute, maxBody, verify, challenge } from './protocol.js';
+
+const minRefresh = 30 * minute;
 
 const baseHeaders = {
   'Cache-Control':'private, no-store, no-transform',
@@ -65,7 +67,11 @@ export class Directory extends DurableObject {
   constructor(ctx,env) {
     super(ctx,env);
     this.sql=ctx.storage.sql;
-    this.sql.exec('CREATE TABLE IF NOT EXISTS peers (id TEXT PRIMARY KEY, nonce TEXT NOT NULL, expires INTEGER NOT NULL, body TEXT)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS peers (id TEXT PRIMARY KEY, nonce TEXT NOT NULL, expires INTEGER NOT NULL, body TEXT, restartAfter INTEGER NOT NULL DEFAULT 0)');
+    // Existing shards can retain their signed records and outstanding challenges.
+    if (!this.sql.exec('SELECT * FROM peers LIMIT 0').columnNames.includes('restartAfter')) {
+      this.sql.exec('ALTER TABLE peers ADD COLUMN restartAfter INTEGER NOT NULL DEFAULT 0');
+    }
     this.sql.exec('CREATE INDEX IF NOT EXISTS expiry ON peers(expires)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, secret BLOB NOT NULL)');
     const seed=crypto.getRandomValues(new Uint8Array(32));
@@ -88,7 +94,7 @@ export class Directory extends DurableObject {
     // No await between reading the generation, verifying the proof and
     // consuming the challenge. Concurrent refreshes cannot both win.
     const now=Date.now();
-    const row=this.sql.exec('SELECT nonce,body FROM peers WHERE id=? AND expires>?',id,now).toArray()[0];
+    const row=this.sql.exec('SELECT nonce,body,expires,restartAfter FROM peers WHERE id=? AND expires>?',id,now).toArray()[0];
     const previous=row?.nonce||'';
     if (req.method==='HEAD') {
       return reply(204,null,{'Qcat-Nonce':challenge(this.secret,this.env.ORIGIN,id,now,previous),
@@ -102,10 +108,27 @@ export class Directory extends DurableObject {
     if (typeof r==='number') return reply(r);
     const remove=req.method==='DELETE';
     if (remove && !row?.body) return reply(404);
+    // The challenge fixes the signed issue time. Check it after authentication
+    // and before any writes, including alarm changes. A route change counts too.
+    const refreshAfter=row?.body ? row.expires-lease+minRefresh : 0;
+    const next=row?.body ? refreshAfter : (row?.restartAfter ?? 0);
+    if (!remove && r.issued<next) {
+      const headers={'Retry-After':String(Math.max(1,Math.ceil((next-now)/1000)))};
+      // A restarting publisher can verify and display an unchanged live
+      // pairing without another lookup. A withdrawal marker has no body.
+      if (row.body) headers['Content-Type']='application/json';
+      return reply(429,row.body,headers);
+    }
     if (!row && this.sql.exec('SELECT count(*) AS n FROM peers WHERE expires>?',now).one().n>=256)
       return reply(429);
-    // Keep a withdrawal marker through the validity of all older challenges.
-    this.sql.exec('INSERT OR REPLACE INTO peers VALUES (?,?,?,?)',id,r.nonce,remove?now+minute:r.expires,remove?null:raw);
+    // A signed withdrawal hides the body immediately. Retain the marker for
+    // the refresh window so deleting and re-adding cannot bypass it in a loop.
+    // One quick restart is allowed, then the next restart must wait.
+    const expires=remove ? Math.max(now+minute,refreshAfter) : r.expires;
+    const restarting=row && !row.body;
+    const restartAfter=remove ? row.restartAfter : (restarting ? r.issued+minRefresh : 0);
+    this.sql.exec('INSERT OR REPLACE INTO peers (id,nonce,expires,body,restartAfter) VALUES (?,?,?,?,?)',
+      id,r.nonce,expires,remove?null:raw,restartAfter);
     await this.schedule();
     return reply(204);
   }

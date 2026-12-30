@@ -25,6 +25,24 @@ type client struct {
 	now  func() time.Time
 }
 
+// RateLimitError describes a temporary pause requested by the directory.
+type RateLimitError struct {
+	RetryAfter time.Duration
+	matching   bool
+}
+
+func (e *RateLimitError) Error() string {
+	return "discovery rate limited, retrying in " + e.RetryAfter.String()
+}
+
+func rateLimit(res *http.Response) *RateLimitError {
+	seconds, err := strconv.ParseUint(res.Header.Get("Retry-After"), 10, 32)
+	if err != nil || seconds == 0 {
+		seconds = 60
+	}
+	return &RateLimitError{RetryAfter: min(heartbeat, time.Duration(seconds)*time.Second)}
+}
+
 func newClient() client {
 	return client{
 		http: &http.Client{
@@ -176,6 +194,9 @@ func (c client) update(ctx context.Context, link string, ident provider.Identity
 		return "", err
 	}
 	head.Body.Close()
+	if head.StatusCode == http.StatusTooManyRequests {
+		return "", rateLimit(head)
+	}
 	if head.StatusCode != 204 {
 		return "", errTemporary
 	}
@@ -217,6 +238,20 @@ func (c client) update(ctx context.Context, link string, ident provider.Identity
 	switch res.StatusCode {
 	case 204:
 		return nonce, nil
+	case http.StatusTooManyRequests:
+		limit := rateLimit(res)
+		// A crash may have left our exact route online. Verify the previous
+		// signed generation before showing its QR, without claiming the nonce.
+		if withdraw == "" && current != "" {
+			body, err := io.ReadAll(io.LimitReader(res.Body, maxBody+1))
+			if err == nil && len(body) > 0 {
+				old, err := decode(body, r.Origin, r.ID, c.now())
+				limit.matching = err == nil && base64.StdEncoding.EncodeToString(old.Nonce) == current &&
+					old.Network == r.Network && old.Region == r.Region && bytes.Equal(old.PublicKey, r.PublicKey) &&
+					bytes.Equal(old.Node, r.Node) && bytes.Equal(old.Disco, r.Disco)
+			}
+		}
+		return "", limit
 	case 400, 401, 403, 413, 422:
 		return "", errors.New("discovery rejected the signed route")
 	default:
@@ -224,8 +259,8 @@ func (c client) update(ctx context.Context, link string, ident provider.Identity
 	}
 }
 
-// Run refreshes a server lease until cancellation. The first accepted PUT
-// makes its QR usable. Transient registry failures never stop qcat serving.
+// Run refreshes a server lease until cancellation. A nil report means the
+// requested route is live. Transient registry failures never stop qcat serving.
 func Run(ctx context.Context, origin string, ident provider.Identity, p config.Peer, report func(error)) error {
 	return newClient().run(ctx, origin, ident, p, report)
 }
@@ -253,13 +288,19 @@ func (c client) run(ctx context.Context, origin string, ident provider.Identity,
 			break
 		}
 		delay := heartbeat
-		if err != nil {
-			if !errors.Is(err, errTemporary) {
-				return err
+		var limit *RateLimitError
+		switch {
+		case errors.As(err, &limit):
+			delay = limit.RetryAfter
+			if limit.matching {
+				err = nil
 			}
+		case errors.Is(err, errTemporary):
 			delay = min(backoff+rand.N(backoff/4), heartbeat)
 			backoff = min(backoff*2, heartbeat)
-		} else {
+		case err != nil:
+			return err
+		default:
 			// An existing record has plenty of time left if a refresh fails.
 			backoff = time.Minute
 		}

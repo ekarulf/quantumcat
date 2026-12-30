@@ -105,7 +105,12 @@ func discoveryReporter(w io.Writer, link string, qr bool) func(error) {
 	return func(err error) {
 		if err != nil {
 			if !retrying {
-				fmt.Fprintln(w, "qcat: discovery update failed, retrying")
+				var limit *discovery.RateLimitError
+				if errors.As(err, &limit) {
+					fmt.Fprintln(w, "qcat:", limit)
+				} else {
+					fmt.Fprintln(w, "qcat: discovery update failed, retrying")
+				}
 			}
 			retrying = true
 			return

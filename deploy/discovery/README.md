@@ -34,8 +34,27 @@ milliseconds. Responses ask clients and intermediaries to avoid caching.
 4. On shutdown the server requests a fresh challenge and signs a
    `DELETE` with equal issue and expiry times. It skips withdrawal if
    another process updated the record. Successful withdrawal makes the
-   record unreadable immediately and retains only a replay marker for
-   one minute. If withdrawal fails, normal expiry still applies.
+   record unreadable immediately. The directory retains a marker for
+   at least one minute and through the remaining refresh window to
+   prevent replay and repeated re-registration. If withdrawal fails,
+   normal expiry still applies.
+
+### Minimum refresh interval
+
+The directory accepts a new signed issue time at least 30 minutes after
+the previous one for the same ID, including when the route or transport
+keys change. A valid early `PUT` returns HTTP 429 with `Retry-After` in
+seconds. It leaves the existing nonce, expiry, row and alarm untouched.
+The publisher waits and obtains a fresh challenge. Signed withdrawals
+remain available throughout the window. A withdrawn server may republish
+once immediately. Withdrawing again within 30 minutes of that restart
+does not grant another immediate publication.
+
+If a live record exists, the cooldown response includes its signed JSON.
+The CLI can display the pairing link after checking the original signature,
+expiry, current nonce, keys and route. It does not assume ownership of
+that earlier publication or withdraw it on shutdown. A withdrawn record
+returns no body. Pairing lookups and hourly renewals work as usual.
 
 For a continuously running server, hourly refreshes use 24 `HEAD` and
 24 `PUT` requests per day. Startup, withdrawal, lookups and retries add
@@ -80,6 +99,10 @@ regions and rate limit namespaces in [wrangler.json](wrangler.json).
 Run `npm run deploy` to publish the configured domain and create the
 SQLite-backed Durable Object namespace. Keep deployment credentials
 outside the repository. Review usage and billing in Cloudflare.
+
+Each existing shard adds a `restartAfter` column to `peers` on first use.
+Older builds that insert four positional values need explicit column
+names before they can write to the upgraded table.
 
 The first base32 character chooses one of 32 shards. Each shard allows
 256 active rows including withdrawal markers. The Worker limits writes
