@@ -163,6 +163,11 @@ func TestConnectStopsOnServerRevocation(t *testing.T) {
 
 func connectEchoServer(t *testing.T, store config.Store) {
 	t.Helper()
+	connectTestServer(t, store, func(c net.Conn) { defer c.Close(); io.Copy(c, c) })
+}
+
+func connectTestServer(t *testing.T, store config.Store, handle func(net.Conn)) {
+	t.Helper()
 	ctx := t.Context()
 	if err := store.Init(ctx, "client", "software"); err != nil {
 		t.Fatal(err)
@@ -201,7 +206,7 @@ func connectEchoServer(t *testing.T, store config.Store) {
 		if port != 2222 {
 			return nil
 		}
-		return func(c net.Conn) { defer c.Close(); io.Copy(c, c) }
+		return handle
 	}
 	if err := server.Start(); err != nil {
 		t.Fatal(err)

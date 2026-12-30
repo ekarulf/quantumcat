@@ -507,20 +507,42 @@ func client(ctx context.Context, source storeOptions, command string, args []str
 	}()
 	defer func() { stopRenewal(); <-renewDone }()
 	if command == "connect" {
-		conn, err := c.DialTCPPort(ctx, opts.port)
+		// OpenSSH sends its ProxyCommand SIGHUP on normal exit. Handle
+		// that here: cancelling the client context tears down the entire
+		// userspace TCP stack before the peer can receive our FIN.
+		streamCtx, stopStream := signal.NotifyContext(ctx, syscall.SIGHUP)
+		defer stopStream()
+		// Let a failed stdout write return EPIPE instead of killing the
+		// process. A SIGPIPE from another descriptor is not a disconnect.
+		pipe := make(chan os.Signal, 1)
+		signal.Notify(pipe, syscall.SIGPIPE)
+		defer signal.Stop(pipe)
+		conn, err := c.DialTCPPort(streamCtx, opts.port)
 		if err != nil {
 			return err
 		}
-		defer conn.Close()
-		stop := context.AfterFunc(ctx, func() { conn.Close() })
-		defer stop()
 		go func() {
 			io.Copy(conn, os.Stdin)
 			if w, ok := conn.(interface{ CloseWrite() error }); ok {
 				w.CloseWrite()
 			}
 		}()
-		_, err = io.Copy(os.Stdout, conn)
+		output := make(chan error, 1)
+		go func() {
+			_, err := io.Copy(os.Stdout, conn)
+			output <- err
+		}()
+		select {
+		case err = <-output:
+		case <-streamCtx.Done():
+			err = ctx.Err()
+		}
+		conn.Close()
+		// Bound cleanup if the peer has vanished. The original context
+		// still interrupts this immediately on trust revocation.
+		drain, stop := context.WithTimeout(ctx, 2*time.Second)
+		defer stop()
+		_ = c.DrainTCP(drain)
 		return err
 	}
 	// Bind before registering the runtime so simultaneous UDP forwards on
