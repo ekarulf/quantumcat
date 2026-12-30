@@ -74,7 +74,7 @@ func usageFor(topic string) string {
 		b.WriteString("A link imports a verified snapshot. The server must separately authorize this client.\n")
 	case "serve":
 		b.WriteString("\nDiscovery is off by default. Anyone with the link can retrieve the public server keys and relay route.\n")
-		b.WriteString("When enabled, the server refreshes its record every 90 seconds. It expires after five minutes without renewal.\n")
+		b.WriteString("The server refreshes its record hourly. It expires after 30 days without renewal. Clean shutdown attempts immediate removal.\n")
 		b.WriteString("The QR code and link go to stderr. The public descriptor stays on stdout.\n")
 	case "qr":
 		b.WriteString("\nDisplay the verified discovery link and QR code for this standalone server or a paired server named NAME.\n")

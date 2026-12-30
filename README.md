@@ -243,11 +243,14 @@ server's public keys and relay region. The directory sees the ID and
 requester's IP address. The relay map provider also sees lookup requests.
 Keep the link out of public logs if you want to limit who sees it.
 
-The server signs a refresh every 90 seconds. A record expires five minutes
-after its last signed issue time. A clean shutdown attempts to withdraw it
-immediately. The client saves a local pairing and keeps using it even if
-the record expires or the directory goes offline. Removing a record does
-not revoke access. Remove the client from the server to revoke its pairing.
+The server publishes at startup and signs an hourly refresh. A clean
+shutdown attempts to withdraw the record immediately. If the server loses
+power or connectivity, its public record stays available for up to 30 days
+after the last refresh. A listing alone does not mean the server is online.
+
+The client saves a local pairing and keeps using it even if the record
+expires or the directory goes offline. Remove the client from the server
+to revoke its pairing.
 
 The default directory supports the public Tailcat map and the
 [qcat.dev map](https://qcat.dev/derpmap.json). Relay admission is separate.

@@ -24,8 +24,10 @@ milliseconds. Responses ask clients and intermediaries to avoid caching.
 2. `PUT` sends an `application/json` envelope with a signed record. The
    Worker verifies the identity, route, signature and challenge. It accepts
    one write per generation and returns 204. A 409 requires a fresh
-   challenge. The server refreshes every 90 seconds. Each record lasts
-   five minutes from the signed issue time.
+   challenge. The server publishes immediately and refreshes hourly.
+   Each record expires 30 days (720 hours) after the signed issue time.
+   Each successful refresh starts a new 30-day period. Reading a
+   record never extends its lifetime.
 3. `GET` returns the signed envelope or 404. Browsers requesting HTML
    get a pairing guide. Clients check the signature, origin, full ID,
    transport keys, route and expiry locally before saving a pairing.
@@ -34,6 +36,11 @@ milliseconds. Responses ask clients and intermediaries to avoid caching.
    another process updated the record. Successful withdrawal makes the
    record unreadable immediately and retains only a replay marker for
    one minute. If withdrawal fails, normal expiry still applies.
+
+For a continuously running server, hourly refreshes use 24 `HEAD` and
+24 `PUT` requests per day. Startup, withdrawal, lookups and retries add
+requests. Transient failures trigger exponential backoff up to one hour.
+The challenge still expires after 60 seconds.
 
 The envelope contains `record` and `signature`, in that order. Sign the
 UTF-8 encoding of the compact JSON record with ML-DSA-87 and context

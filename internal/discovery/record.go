@@ -26,8 +26,8 @@ import (
 const (
 	DefaultOrigin    = "https://discover.qcat.dev"
 	signatureContext = "qcat-discovery-v1"
-	lease            = 5 * time.Minute
-	heartbeat        = 90 * time.Second
+	lease            = 30 * 24 * time.Hour
+	heartbeat        = time.Hour
 
 	clockSkew = 30 * time.Second
 	maxBody   = 12 << 10

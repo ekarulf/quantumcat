@@ -227,10 +227,10 @@ func (c client) update(ctx context.Context, link string, ident provider.Identity
 // Run refreshes a server lease until cancellation. The first accepted PUT
 // makes its QR usable. Transient registry failures never stop qcat serving.
 func Run(ctx context.Context, origin string, ident provider.Identity, p config.Peer, report func(error)) error {
-	return newClient().run(ctx, origin, ident, p, report, heartbeat)
+	return newClient().run(ctx, origin, ident, p, report)
 }
 
-func (c client) run(ctx context.Context, origin string, ident provider.Identity, p config.Peer, report func(error), interval time.Duration) error {
+func (c client) run(ctx context.Context, origin string, ident provider.Identity, p config.Peer, report func(error)) error {
 	link, err := URL(origin, p.PeerID)
 	if err != nil {
 		return err
@@ -252,15 +252,16 @@ func (c client) run(ctx context.Context, origin string, ident provider.Identity,
 		if ctx.Err() != nil {
 			break
 		}
-		delay := interval
+		delay := heartbeat
 		if err != nil {
 			if !errors.Is(err, errTemporary) {
 				return err
 			}
-			delay = backoff + rand.N(backoff/4)
-			backoff = min(backoff*2, 45*time.Second)
+			delay = min(backoff+rand.N(backoff/4), heartbeat)
+			backoff = min(backoff*2, heartbeat)
 		} else {
-			backoff = 5 * time.Second
+			// An existing record has plenty of time left if a refresh fails.
+			backoff = time.Minute
 		}
 		if report != nil {
 			report(err)

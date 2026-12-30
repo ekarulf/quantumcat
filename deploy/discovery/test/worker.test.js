@@ -27,7 +27,9 @@ test('validate key digest, canonical envelope, issuer, scope, expiry and transpo
   const issued=Date.now(), nonce=challenge(secret,origin,id,issued,'');
   const check=(raw,now=issued)=>verify(raw,cfg.vars,id,'PUT',now,secret,'');
   const signed=body(issued,nonce);
-  assert.equal(check(signed).id,id);
+  const record=check(signed);
+  assert.equal(record.id,id);
+  assert.equal(record.expires-issued,30*24*60*60*1000);
   assert.equal(check(signed,issued+minute),400);
   assert.equal(check(signed,issued-1),400);
   assert.equal(check(signed.replace('"v":1','"v":1,"v":1')),400);
@@ -58,7 +60,7 @@ test('only an independent origin can enable a private map',()=>{
 test('Worker and SQLite enforce one-time challenges, expiry, and signed withdrawal',async t=>{
   const dir=resolve('dist');
   // Exercise the real lookup and alarm on the expiry boundary, without a
-  // five-minute delay or a test endpoint in the deployed Worker.
+  // 30-day delay or a test endpoint in the deployed Worker.
   const fixture=`
     import { Directory } from './worker.js';
     export { default } from './worker.js';

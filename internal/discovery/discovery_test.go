@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ekarulf/quantumcat/internal/config"
@@ -82,7 +83,11 @@ func TestSignedLease(t *testing.T) {
 			t.Error("noncanonical or tampered record")
 		}
 	}
-	for _, when := range []time.Time{now.Add(lease), now.Add(-clockSkew - time.Second)} {
+	deadline := now.Add(30 * 24 * time.Hour)
+	if _, err := decode(b, DefaultOrigin, r.ID, deadline.Add(-time.Millisecond)); err != nil {
+		t.Fatal("record expired early", err)
+	}
+	for _, when := range []time.Time{deadline, now.Add(-clockSkew - time.Second)} {
 		if _, err := decode(b, DefaultOrigin, r.ID, when); err == nil {
 			t.Error("expired or future")
 		}
@@ -124,6 +129,10 @@ func clientFor(f func(http.ResponseWriter, *http.Request)) client {
 }
 
 func TestServerLifecycle(t *testing.T) {
+	synctest.Test(t, testServerLifecycle)
+}
+
+func testServerLifecycle(t *testing.T) {
 	priv, r, dm := fixture(t)
 	link, _ := URL(DefaultOrigin, r.ID)
 	p, err := r.peer(dm)
@@ -131,7 +140,8 @@ func TestServerLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Name = "local-sensitive-name"
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Hour)
 	defer cancel()
 	var live []byte
 	var previous, challenge string
@@ -184,6 +194,9 @@ func TestServerLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if elapsed := time.Since(start); elapsed != time.Duration(n)*time.Hour {
+			t.Fatalf("publication %d at %v, expected immediate publication then hourly refreshes", n, elapsed)
+		}
 		n++
 		got, err := c.fetch(ctx, link)
 		if err != nil || got.PeerID != p.PeerID || got.Endpoint != p.Endpoint {
@@ -192,10 +205,43 @@ func TestServerLifecycle(t *testing.T) {
 		if n == 2 {
 			cancel()
 		}
-	}, time.Millisecond)
+	})
 	if err != nil || live != nil || strings.Join(methods, ",") != "HEAD,PUT,GET,HEAD,PUT,GET,HEAD,DELETE" {
 		t.Fatal(methods, err)
 	}
+}
+
+func TestDiscoveryOutageBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		priv, r, dm := fixture(t)
+		p, err := r.peer(dm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := clientFor(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method == "HEAD" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(dm)
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 24*time.Hour)
+		defer cancel()
+		var attempts int
+		err = c.run(ctx, DefaultOrigin, priv, p, func(err error) {
+			if !errors.Is(err, errTemporary) {
+				t.Fatal("expected temporary outage")
+			}
+			attempts++
+			if attempts > 36 {
+				t.Fatal("excessive retries during a day-long outage")
+			}
+		})
+		if err != nil || attempts < 24 {
+			t.Fatal("expected ongoing retries", attempts, err)
+		}
+	})
 }
 
 func TestNoUntrustedRoutesOrRedirects(t *testing.T) {

@@ -6,7 +6,7 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 
 export const minute = 60_000;
-export const lease = 5 * minute;
+export const lease = 30 * 24 * 60 * minute;
 export const maxBody = 12 * 1024;
 export const context = utf8ToBytes('qcat-discovery-v1');
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
