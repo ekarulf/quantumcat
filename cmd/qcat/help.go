@@ -16,10 +16,12 @@ var commandForms = []struct{ name, args string }{
 	{"identity init", "[--name NAME] [--provider software|secure-enclave]"},
 	{"identity show", ""},
 	{"peer add", "NAME FILE.qpeer"},
+	{"peer add", "NAME HTTPS_URL"},
 	{"peer list", ""},
 	{"peer show", "NAME"},
 	{"peer remove", "NAME"},
 	{"serve", "[OPTIONS]"},
+	{"qr", "[--discovery-url ORIGIN] [NAME]"},
 	{"forward", "[--verbose] [--json] [--exit-on-stdin-close] PEER LOCALPORT:HOST:PORT"},
 	{"forward", "--udp [--verbose] [--json] [--exit-on-stdin-close] [--udp-idle-timeout 2m] PEER LOCALPORT:TUNNELPORT"},
 	{"socks", "[--verbose] [--listen 127.0.0.1:1080] PEER"},
@@ -43,7 +45,7 @@ func usageFor(topic string) string {
 		config := "--config DIR"
 		if runtime.GOOS == "darwin" {
 			switch form.name {
-			case "identity show", "peer list", "peer show", "connect", "forward", "socks", "status", "down":
+			case "identity show", "peer list", "peer show", "qr", "connect", "forward", "socks", "status", "down":
 				config += " | --app"
 			}
 		}
@@ -61,8 +63,22 @@ func usageFor(topic string) string {
 			b.WriteString("Manage app pairings in QuantumCat. --config DIR selects a standalone store.\n")
 			b.WriteString("Status and down apply only to CLI sessions for the selected store. They leave the VPN alone.\n")
 		}
-		b.WriteString("Pair identity show output out of band; serve --export includes public reachability.\n")
+		b.WriteString("Pair identity show output out of band. The serve --export file includes public reachability.\n")
+		b.WriteString("Use serve --qr to publish a signed discovery link and display it as a QR code.\n")
 		b.WriteString("Ctrl-C closes the tunnel.\n")
+	}
+	switch topic {
+	case "peer add":
+		b.WriteString("\nUse a trusted file or the full HTTPS link shown by the server. Verify the peer ID before adding it.\n")
+		b.WriteString("Adding a peer also authorizes it to access services you serve from this store.\n")
+		b.WriteString("A link imports a verified snapshot. The server must separately authorize this client.\n")
+	case "serve":
+		b.WriteString("\nDiscovery is off by default. Anyone with the link can retrieve the public server keys and relay route.\n")
+		b.WriteString("When enabled, the server refreshes its record every 90 seconds. It expires after five minutes without renewal.\n")
+		b.WriteString("The QR code and link go to stderr. The public descriptor stays on stdout.\n")
+	case "qr":
+		b.WriteString("\nDisplay the verified discovery link and QR code for this standalone server or a paired server named NAME.\n")
+		b.WriteString("The server must be running with serve --discover or --qr. This command does not publish or refresh a record.\n")
 	}
 	return b.String()
 }

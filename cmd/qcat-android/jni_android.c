@@ -66,6 +66,30 @@ JNIEXPORT jstring JNICALL METHOD(describe)(JNIEnv *env, jclass type, jstring jso
     return text(env,out,"Choose 1 to 4 distinct, valid server .qpeer files.");
 }
 
+JNIEXPORT jbyteArray JNICALL METHOD(serverQR)(JNIEnv *env, jclass type, jstring peerID, jstring saved) {
+    const char *id = peerID ? (*env)->GetStringUTFChars(env, peerID, NULL) : NULL;
+    const char *pin = id && saved ? (*env)->GetStringUTFChars(env, saved, NULL) : NULL;
+    int length = 0;
+    void *png = pin ? QServerQR((char*)id, (char*)pin, &length) : NULL;
+    if (pin) (*env)->ReleaseStringUTFChars(env, saved, pin);
+    if (id) (*env)->ReleaseStringUTFChars(env, peerID, id);
+    if (!png) {
+        invalid(env, "Could not verify the registered server keys.");
+        return NULL;
+    }
+    jbyteArray result = (*env)->NewByteArray(env, length);
+    if (result) (*env)->SetByteArrayRegion(env, result, 0, length, (jbyte*)png);
+    free(png);
+    return result;
+}
+
+JNIEXPORT jstring JNICALL METHOD(discover)(JNIEnv *env, jclass type, jstring peerID) {
+    const char *id = peerID ? (*env)->GetStringUTFChars(env, peerID, NULL) : NULL;
+    char *out = id ? QDiscover((char*)id) : NULL;
+    if (id) (*env)->ReleaseStringUTFChars(env, peerID, id);
+    return text(env, out, "Could not verify a current server registration.");
+}
+
 // A session keeps only the predicate. Wi-Fi names never cross JNI.
 typedef struct {
     JavaVM *vm;

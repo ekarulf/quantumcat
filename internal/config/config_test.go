@@ -10,6 +10,25 @@ import (
 	"github.com/ekarulf/quantumcat/internal/protocol"
 )
 
+func TestWriteNewSizeLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "peers", "test.qpeer")
+	// JSON quotes and the trailing newline add three bytes.
+	value := strings.Repeat("x", MaxFile-3)
+	if err := WriteNew(path, value+"x"); err == nil {
+		t.Fatal("accepted oversized config")
+	}
+	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+		t.Fatal("created a directory before checking the size")
+	}
+	if err := WriteNew(path, value); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := Read(path, &got, false); err != nil || got != value {
+		t.Fatalf("could not read config at the size limit: %v", err)
+	}
+}
+
 func TestPairingAndStorage(t *testing.T) {
 	s := Store{Dir: t.TempDir()}
 	ctx := context.Background()

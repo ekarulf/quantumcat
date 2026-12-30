@@ -6,6 +6,8 @@ final class Bridge {
     static native byte[] generate();
     static native String publicPeer(byte[] seed);
     static native String describe(String servers);
+    static native byte[] serverQR(String peerID, String saved);
+    static native String discover(String peerID);
     static native long newTimeline();
     static native void event(long timeline, int kind, int route);
     static native String timeline(long timeline, boolean finish);

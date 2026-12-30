@@ -210,6 +210,50 @@ Host my-server
     ProxyCommand qcat connect my-server %p
 ```
 
+## Pair with a QR code or link
+
+Use discovery to share the server side of a pairing. First authorize the
+client on the server as [above](#pairing-and-first-ssh-connection). Then
+add `--qr` to your usual server command.
+
+```sh
+qcat serve --qr --tcp 22=127.0.0.1:22
+```
+
+After registration, the server prints a link and QR code to stderr. The
+public descriptor still goes to stdout. Use `--discover` for just the link.
+To show the code again, run `qcat qr` in another terminal with the same
+configuration. To share an existing pairing, run `qcat qr my-server`.
+Both commands verify the live record against the saved keys.
+
+Scan in the [iOS app](ios/README.md#pair-by-qr-code-or-link) or paste the
+link in [macOS](macos/README.md#pair-by-link-or-share-a-qr-code),
+[iOS](ios/README.md#pair-by-qr-code-or-link) or
+[Android](android/README.md#pair-with-a-discovery-link). On another
+computer, copy the server's entire link into the following command.
+Compare the full ID in the link with the operator's `qcat identity show`
+over a trusted channel before adding the peer.
+
+```sh
+qcat peer add my-server 'https://discover.qcat.dev/peer/<FULL_BASE32_ID>'
+```
+
+**Discovery is opt-in and public.** Anyone with the ID can look up the
+server's public keys and relay region. The directory sees the ID and
+requester's IP address. The relay map provider also sees lookup requests.
+Keep the link out of public logs if you want to limit who sees it.
+
+The server signs a refresh every 90 seconds. A record expires five minutes
+after its last signed issue time. A clean shutdown attempts to withdraw it
+immediately. The client saves a local pairing and keeps using it even if
+the record expires or the directory goes offline. Removing a record does
+not revoke access. Remove the client from the server to revoke its pairing.
+
+The default directory supports the public Tailcat map and the
+[qcat.dev map](https://qcat.dev/derpmap.json). Relay admission is separate.
+For private relay maps, use a public descriptor file or
+[host a discovery service](deploy/discovery/README.md#private-relay-maps).
+
 ## Mosh, forwarding, and SOCKS5
 
 For each service you want, add its flags to the server's `qcat serve` command. Keep

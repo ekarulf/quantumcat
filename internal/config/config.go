@@ -141,6 +141,9 @@ func WriteNew(path string, v any) error {
 	}
 	b = append(b, '\n')
 	defer clear(b)
+	if len(b) > MaxFile {
+		return fmt.Errorf("config file exceeds %d bytes", MaxFile)
+	}
 	if err = mkdirPrivate(filepath.Dir(path)); err != nil {
 		return err
 	}
@@ -282,14 +285,24 @@ func (s Store) Peers() ([]Peer, error) {
 	return peers, nil
 }
 func (s Store) Add(name, path string) error {
+	return s.AddPeer(name, func() (Peer, error) {
+		var p Peer
+		err := Read(path, &p, false)
+		return p, err
+	})
+}
+
+// AddPeer validates the destination before loading a trusted descriptor from
+// a file or a signed discovery record. Both paths use the same pinning rules.
+func (s Store) AddPeer(name string, load func() (Peer, error)) error {
 	if err := checkPeerAlias(name); err != nil {
 		return err
 	}
 	if err := s.createStore(); err != nil {
 		return err
 	}
-	var p Peer
-	if err := Read(path, &p, false); err != nil {
+	p, err := load()
+	if err != nil {
 		return err
 	}
 	if err := p.Validate(); err != nil {

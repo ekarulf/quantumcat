@@ -121,7 +121,8 @@ remains available for review and removal.
    qcat serve --tcp 22=127.0.0.1:22 --tcp 18080=127.0.0.1:8080 --export server.qpeer
    ```
 
-4. Import the public server file on the phone or paste its JSON. Compare
+4. Import the public server file on the phone, paste its JSON or use a
+   [pairing QR code](#pair-by-qr-code-or-link). Compare
    the **entire** server ID with `qcat identity show` on the server over an
    independent channel. Confirm the pairing and tap **Connect**. iOS asks
    permission to add the VPN configuration. This can affect another active VPN.
@@ -135,6 +136,30 @@ remains available for review and removal.
 | Safari | Open `http://[address]:18080/` with the copied IPv6 address between the brackets. |
 | UDP app | Publish a UDP service, for example with `--udp 1053=127.0.0.1:53` for a test DNS server. Use the copied host and UDP port 1053. |
 | SOCKS5 client | Use the copied IPv6 host, port 1, no proxy credentials, and proxy-side DNS. TCP CONNECT works for exact `--tcp` destinations and `--allow-target` entries. |
+
+## Pair by QR code or link
+
+On the server, add `--qr` to `qcat serve` to publish a signed, expiring
+registration and display its link in the terminal. Anyone with the link
+can look up the server's public details while it keeps the registration
+active. Leave the server running.
+
+1. Choose **Scan QR code or paste link** under **Pair the server** or
+   **Add server**. Tap **Scan QR code** on supported devices or paste the
+   complete `https://discover.qcat.dev/peer/…` link. The camera reads
+   the code locally.
+2. Review the ID and tap **Check server**. This sends the server ID to
+   the discovery service. QuantumCat verifies the signature and expiry
+   and obtains the relay addresses from the provider's map.
+3. Compare the entire ID with the server over a trusted channel and
+   confirm the pairing. Each device needs its own server authorization.
+   Use **Rename Locally** to choose a more memorable name.
+
+For an existing pairing, open **Pairing details → Show server QR code**.
+Choose **Check and show QR code** to verify that the registered server
+still matches your saved keys. The app never publishes your pairings or
+device identity to discovery. Use the file flow for offline pairing or
+other discovery domains. Saved pairings keep working when a link expires.
 
 ## VPN On Demand
 

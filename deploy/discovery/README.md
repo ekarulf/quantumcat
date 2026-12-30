@@ -1,0 +1,105 @@
+# QuantumCat discovery
+
+This Cloudflare Worker serves the [QR pairing flow](../../README.md#pair-with-a-qr-code-or-link)
+at `https://discover.qcat.dev/peer/<FULL_BASE32_ID>`. It has no index or
+search endpoint. Anyone who knows a server ID can read the active record.
+The same link works again if that identity publishes a new record.
+
+Discovery is independent of the relay allowlist and the server's own client
+list. A heartbeat proves recent use of the identity key. It cannot guarantee
+reachability, identify the human operator or grant relay admission. A peer
+can advertise transport keys it does not control. Clients still verify the
+server when connecting and operators must authorize each client.
+
+## Register, refresh, withdraw
+
+Use the same URL for every request. The path holds the 52 uppercase base32
+characters following `qpeer:`, without padding. Timestamps are Unix
+milliseconds. Responses ask clients and intermediaries to avoid caching.
+
+1. `HEAD` issues a challenge, including for an unlisted ID. A 204 response
+   carries `Qcat-Issued`, `Qcat-Nonce` and `Qcat-Current`. The last header is
+   the last accepted nonce or the empty string. Requesting a challenge
+   leaves other pending challenges valid.
+2. `PUT` sends an `application/json` envelope with a signed record. The
+   Worker verifies the identity, route, signature and challenge. It accepts
+   one write per generation and returns 204. A 409 requires a fresh
+   challenge. The server refreshes every 90 seconds. Each record lasts
+   five minutes from the signed issue time.
+3. `GET` returns the signed envelope or 404. Browsers requesting HTML
+   get a pairing guide. Clients check the signature, origin, full ID,
+   transport keys, route and expiry locally before saving a pairing.
+4. On shutdown the server requests a fresh challenge and signs a
+   `DELETE` with equal issue and expiry times. It skips withdrawal if
+   another process updated the record. Successful withdrawal makes the
+   record unreadable immediately and retains only a replay marker for
+   one minute. If withdrawal fails, normal expiry still applies.
+
+The envelope contains `record` and `signature`, in that order. Sign the
+UTF-8 encoding of the compact JSON record with ML-DSA-87 and context
+`qcat-discovery-v1`. Its fields, in order, are `v` (1), `origin`, `method`,
+`id` (including the prefix), `publicKey`, `node`, `disco`, `network`,
+`region`, `issued`, `expires` and `nonce`. Use standard padded base64 for
+binary values. See the [Go client](../../internal/discovery/record.go) and
+[Worker verifier](src/protocol.js) for the exact encoding.
+
+Both sides recompute the ID from the SHA-512/256 digest of the bytes
+`qcat-peer-v1` followed by the public identity key. The Worker binds a
+60-second challenge to the origin, ID, issue time and previous accepted
+nonce using HMAC-SHA-256 with a per-shard secret. The signed method keeps
+publication and withdrawal distinct.
+
+The public directory accepts only configured region IDs from the
+[Tailcat](https://tailcat.dev/derpmap.json) and
+[QuantumCat](https://qcat.dev/derpmap.json) maps. The publisher matches
+the server's exported route against the map, including node order and TLS
+settings. Clients reconstruct the endpoint from the provider's map. The
+directory accepts no user-supplied hostnames, map URLs, names, client
+lists or service definitions. Discovery and map requests expose source
+IP addresses to the respective operators.
+
+## Operate the Worker
+
+Run these commands from this directory with a recent Node.js and npm.
+Tests use disposable identities and Miniflare's local SQLite storage.
+
+```sh
+npm ci
+npm test
+```
+
+Check the Cloudflare account, Worker name, domain, origin, accepted
+regions and rate limit namespaces in [wrangler.json](wrangler.json).
+Run `npm run deploy` to publish the configured domain and create the
+SQLite-backed Durable Object namespace. Keep deployment credentials
+outside the repository. Review usage and billing in Cloudflare.
+
+The first base32 character chooses one of 32 shards. Each shard allows
+256 active rows including withdrawal markers. The Worker limits writes
+to 12 KiB and configures per-IP rate limits for reads and writes.
+These bounds reduce abuse but a caller can still create many identities
+and exhaust a shard. Lookup filters expired rows even if a
+[cleanup alarm](https://developers.cloudflare.com/durable-objects/api/alarms/)
+has been delayed. Avoid logging full request paths, headers or bodies.
+
+## Private relay maps
+
+Use a separate Worker and domain. Change the name, custom domain,
+`vars.ORIGIN` and rate limit namespaces. Set `vars.REGIONS.private` to
+the permitted numeric region IDs. Set `vars.PRIVATE_MAP` to the DERP map
+JSON object. The Worker serves this map publicly at `/derpmap.json`.
+Only include relay information you intend to disclose. To accept just
+your own map, remove the other networks from `vars.REGIONS`.
+
+```sh
+qcat serve --qr --tcp 22=127.0.0.1:22 \
+  --discovery-url https://discover.example.org \
+  --derp-map https://discover.example.org/derpmap.json --region 101
+qcat qr --discovery-url https://discover.example.org
+```
+
+Replace the example origin and region with your own. Use a specific
+region to preserve the map's node order. Only import links with
+`qcat peer add` from operators you trust to supply relay addresses.
+The apps accept links on the built-in domain only. Use a verified
+`.qpeer` file for app pairing with other domains.

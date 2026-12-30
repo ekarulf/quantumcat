@@ -19,6 +19,7 @@
 		B10000000000000000000041 /* PeerSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000041 /* PeerSync.swift */; };
 		B10000000000000000000042 /* PeerSyncView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000042 /* PeerSyncView.swift */; };
 		B10000000000000000000043 /* DataUseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000043 /* DataUseView.swift */; };
+		B10000000000000000000044 /* DiscoveryLinkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000044 /* DiscoveryLinkView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -60,6 +61,7 @@
 		F10000000000000000000041 /* PeerSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PeerSync.swift"; path = "App/PeerSync.swift"; sourceTree = "<group>"; };
 		F10000000000000000000042 /* PeerSyncView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PeerSyncView.swift"; path = "App/PeerSyncView.swift"; sourceTree = "<group>"; };
 		F10000000000000000000043 /* DataUseView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DataUseView.swift"; path = "App/DataUseView.swift"; sourceTree = "<group>"; };
+		F10000000000000000000044 /* DiscoveryLinkView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DiscoveryLinkView.swift"; path = "App/DiscoveryLinkView.swift"; sourceTree = "<group>"; };
 		F10000000000000000000007 /* QCat.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = "QCat.h"; path = "Bridge/QCat.h"; sourceTree = "<group>"; };
 		F10000000000000000000008 /* PacketTunnel-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "PacketTunnel-Info.plist"; path = "Config/PacketTunnel-Info.plist"; sourceTree = "<group>"; };
 		F10000000000000000000009 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = "PrivacyInfo.xcprivacy"; path = "Config/PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
@@ -134,6 +136,7 @@
 				F10000000000000000000041 /* PeerSync.swift */,
 				F10000000000000000000042 /* PeerSyncView.swift */,
 				F10000000000000000000043 /* DataUseView.swift */,
+				F10000000000000000000044 /* DiscoveryLinkView.swift */,
 				F10000000000000000000007 /* QCat.h */,
 				F10000000000000000000008 /* PacketTunnel-Info.plist */,
 				F10000000000000000000009 /* PrivacyInfo.xcprivacy */,
@@ -256,6 +259,7 @@
 				B10000000000000000000041 /* PeerSync.swift in Sources */,
 				B10000000000000000000042 /* PeerSyncView.swift in Sources */,
 				B10000000000000000000043 /* DataUseView.swift in Sources */,
+				B10000000000000000000044 /* DiscoveryLinkView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

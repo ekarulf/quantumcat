@@ -59,6 +59,8 @@ private struct HomeView: View {
     private var connectionAction: ConnectionApproval.Action { tunnel.idle ? .start : .add }
     @State private var candidate: Candidate?
     @State private var picking = false
+    @State private var discovery: DiscoveryRequest?
+    @State private var discoveredServer: Peer?
     @State private var approval: ConnectionApproval?
     @State private var removing = false
     @State private var working = false
@@ -153,6 +155,9 @@ private struct HomeView: View {
                     }
                 }
             }
+            .sheet(item: $discovery, onDismiss: reviewDiscovery) { request in
+                DiscoveryLinkView(request: request) { discoveredServer = $0 }
+            }
             .sheet(item: $candidate, onDismiss: { Task { await reload() } }) { pending in
                 VerificationView(server: pending.peer) {
                     do {
@@ -241,7 +246,7 @@ private struct HomeView: View {
                 Label("Authorize this device", systemImage: "1.circle.fill")
             }
             Section {
-                Text("Publish the services you want, then bring the exported file back to this device.")
+                Text("Add --qr to the server command to share a live pairing link, or bring the exported file back to this device.")
                 CopyValue(title: "Example for SSH", value: "qcat serve --tcp 22=127.0.0.1:22 --export server.qpeer")
                 importActions
             } header: {
@@ -275,6 +280,10 @@ private struct HomeView: View {
     }
 
     @ViewBuilder private var importActions: some View {
+        Button { discovery = DiscoveryRequest() } label: {
+            Label("Scan QR code or paste link", systemImage: "qrcode.viewfinder")
+        }
+        .accessibilityIdentifier("discovery.open")
         Button { picking = true } label: {
             Label("Import server.qpeer", systemImage: "folder")
         }
@@ -282,12 +291,16 @@ private struct HomeView: View {
             guard let text = strings.first else { return }
             do {
                 guard text.utf8.count <= Candidate.limit else { throw CocoaError(.fileReadTooLarge) }
+                if let link = DiscoveryLink(text: text) {
+                    discovery = DiscoveryRequest(text: link.text)
+                    return
+                }
                 try review(Data(text.utf8))
             } catch {
                 tunnel.errorMessage = "Paste the public server descriptor. \(error.localizedDescription)"
             }
         }
-        .accessibilityLabel("Paste server descriptor")
+        .accessibilityLabel("Paste server descriptor or pairing link")
     }
 
     @ViewBuilder private func identityDetails(_ local: Peer) -> some View {
@@ -345,7 +358,7 @@ private struct HomeView: View {
             .buttonStyle(.bordered)
 
             DisclosureGroup(isExpanded: $adding) {
-                Text("Authorize this device on the new server, then import its public .qpeer file.")
+                Text("Authorize this device on the new server, then use its QR code, link or public .qpeer file.")
                     .font(.footnote).foregroundStyle(.secondary)
                 ShareLink(item: PublicDescriptor(data: local.descriptor), preview: SharePreview("phone.qpeer")) {
                     Label("Share public identity", systemImage: "square.and.arrow.up")
@@ -456,6 +469,10 @@ private struct HomeView: View {
                 identityDetails(local)
                 CopyValue(title: "Server ID", value: server.peerID)
                     .accessibilityIdentifier("server.peerID")
+                Button("Show server QR code", systemImage: "qrcode") {
+                    discovery = DiscoveryRequest(server: server)
+                }
+                .accessibilityIdentifier("discovery.share")
                 RenamePeerButton(peer: server) { alias in
                     updateServers(try await tunnel.edit(server, change: .rename(alias), servers: servers, local: local))
                 }
@@ -554,6 +571,13 @@ private struct HomeView: View {
                 loadError = error.localizedDescription
             }
         }
+    }
+
+    private func reviewDiscovery() {
+        defer { discoveredServer = nil }
+        guard let discoveredServer, loaded, local != nil, loadError == nil else { return }
+        do { try review(discoveredServer.descriptor) }
+        catch { tunnel.errorMessage = error.localizedDescription }
     }
 
     private func review(_ data: Data) throws {

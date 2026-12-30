@@ -4,6 +4,14 @@ This private Chromebook pilot supplies a single IPv4 web proxy over an Android V
 
 **Trust boundary.** The app connects only to server port 4750. A pairing on a shared qcat server authorizes its entire service list. Verify all public descriptors before provisioning. The app generates its own ML-DSA identity, wraps the seed with an Android Keystore AES-GCM key and keeps the encrypted record in no-backup storage. Signing runs in Go with a decrypted key in process memory. Reinstalling or clearing data requires a new pairing. Revoke a lost or replaced device on every server.
 
+## Pair with a discovery link
+
+For local setup, disconnect the VPN and choose **Import server link**. Paste a complete link from a trusted server operator. **Look up** sends the public server ID to `discover.qcat.dev` and verifies the signed registration and relay route. Compare the full ID with the operator’s copy before saving. This adds one server to the local list, up to four, and leaves other saved entries intact. To authorize this Chromebook separately, choose **Save public file** and give it to the server operator.
+
+To share a saved server, choose **Show server QR**, select the server and press **Verify and show**. QuantumCat checks the current registration against the saved identity and transport keys before displaying the code. Scan the code with a compatible client or use **Copy link**. The server needs to be running with `--discover` on the default discovery service.
+
+These actions leave the Chromebook’s own identity private and remain hidden when the administrator manages the server list. Discovery runs only at your request. Continue using files for private discovery domains, offline enrollment or replacement of an existing pin.
+
 ## Prefer a home server
 
 The optional managed app restriction `home` is a JSON **string**. Its object contains `server`, a verified public server export, and `lanAddress`, its exact private IPv4 address. Keep one to three other peers in the original `servers` list. Never put the home peer in both lists. An earlier app ignores the extra field, so it continues using the ordinary peers.
@@ -100,11 +108,12 @@ go test -race -timeout=5m ./internal/chromeproxy ./cmd/qcat-android ./internal/m
 go vet ./cmd/qcat-android ./internal/chromeproxy
 ```
 
-For the optional emulator test, first install the debug and androidTest APKs on a disposable emulator. Select it with ANDROID_SERIAL. The first run checks the real Keystore and writes a public descriptor under files. Only the test APK contains this runner.
+For the optional emulator test, first install the debug and androidTest APKs on a disposable emulator. Select it with ANDROID_SERIAL. The discovery check exercises link parsing and local rejection of invalid IDs without going online. The identity check exercises the real Keystore and writes a public descriptor under files. Only the test APK contains this runner.
 
 ```sh
 pkg=dev.qcat.smokescreen.pilot.debug
 runner="$pkg.test/com.quantumcat.smokescreen.PilotCheck"
+adb shell am instrument -w -e check discovery "$runner"
 adb shell am instrument -w -e check identity "$runner"
 adb exec-out run-as "$pkg" cat files/emulator.qpeer > emulator.qpeer
 ```

@@ -71,6 +71,8 @@ private struct HomeView: View {
     @State private var loadError: String?
     @State private var rejectedPin: RejectedServerPin?
     @State private var candidate: Peer?
+    @State private var discovery: DiscoveryRequest?
+    @State private var discoveredServer: Peer?
     @State private var importing = false
     @State private var exporting = false
     @State private var approval: ConnectionApproval?
@@ -91,7 +93,7 @@ private struct HomeView: View {
             .overlay { if loaded && (working || tunnel.busy) { ProgressView().controlSize(.large) } }
             .modifier(PeerSyncLifecycle(sync: peerSync, servers: loaded && loadError == nil && local != nil ? servers : nil))
             .task(id: phase) {
-                guard phase == .active, candidate == nil, !importing, !exporting else { return }
+                guard phase == .active, candidate == nil, discovery == nil, !importing, !exporting else { return }
                 await reload()
             }
             .onReceive(NotificationCenter.default.publisher(for: .NEVPNStatusDidChange)) {
@@ -113,6 +115,9 @@ private struct HomeView: View {
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
                 Task { await review(result) }
+            }
+            .sheet(item: $discovery, onDismiss: reviewDiscovery) { request in
+                DiscoveryLinkView(request: request) { discoveredServer = $0 }
             }
             .sheet(item: $candidate) { peer in
                 VerificationView(peer: peer) {
@@ -250,8 +255,12 @@ private struct HomeView: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            Button("Add Server…", systemImage: "plus") { importing = true }
-                .keyboardShortcut("o").frame(maxWidth: .infinity, alignment: .leading).padding()
+            Menu("Add Server", systemImage: "plus") {
+                Button("Import Server File…", systemImage: "folder") { importing = true }
+                    .keyboardShortcut("o")
+                Button("Paste Server Link…", systemImage: "link") { discovery = DiscoveryRequest() }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding()
         }
     }
 
@@ -372,6 +381,8 @@ private struct HomeView: View {
             CopyField("Authorize this Mac", "qcat peer add mac mac.qpeer")
             CopyField("Example for SSH", "qcat serve --tcp 22=127.0.0.1:22 --export server.qpeer")
             Button("Import Server File…", systemImage: "folder") { importing = true }
+            Button("Paste Server Link…", systemImage: "link") { discovery = DiscoveryRequest() }
+                .accessibilityIdentifier("discovery.open")
         }
         Section("Privacy and testing") { DataUseView() }
     }
@@ -464,6 +475,10 @@ private struct HomeView: View {
         }
         Section("Pairing") {
             CopyField("Server ID", peer.peerID)
+            Button("Show Server QR Code…", systemImage: "qrcode") {
+                discovery = DiscoveryRequest(server: peer)
+            }
+            .accessibilityIdentifier("discovery.share")
             RenamePeerButton(peer: peer) { alias in
                 servers = try await tunnel.edit(peer, change: .rename(alias), servers: servers, local: local)
             }
@@ -535,6 +550,13 @@ private struct HomeView: View {
             rejectedPin = error as? RejectedServerPin
         }
         if let local { await tunnel.refresh(servers: loadError == nil ? servers : nil, local: local) }
+    }
+
+    private func reviewDiscovery() {
+        defer { discoveredServer = nil }
+        guard let discoveredServer, let local, loaded, loadError == nil else { return }
+        do { try review(discoveredServer, local: local) }
+        catch { tunnel.errorMessage = error.localizedDescription }
     }
 
     private func review(_ result: Result<URL, Error>) async {

@@ -11,6 +11,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -20,6 +22,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
@@ -28,12 +31,14 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -55,13 +60,13 @@ public final class MainActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView status, identity, serverList, guidance, source, routeDetail, wifiInfo, startupPolicy;
-    private Button toggle, export, choose, notifications, wifiPermission;
-    private boolean busy, configured, managed;
+    private Button toggle, export, choose, importLink, serverQR, notifications, wifiPermission;
+    private boolean busy, configured, managed, checkingRegistration;
     private boolean connectOnBoot, rememberOnConsent;
     private String localId = "";
     private Set<String> wifiDevices = Collections.emptySet();
     private boolean foreground;
-    private AlertDialog diagnosticsDialog, eventDialog;
+    private AlertDialog diagnosticsDialog, eventDialog, discoveryDialog;
     private Diagnostics.Report eventSnapshot;
     private TextView diagnosticsText, previousRoute;
     private Diagnostics.Report report;
@@ -113,6 +118,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (discoveryDialog != null) discoveryDialog.dismiss();
         if (eventDialog != null) eventDialog.dismiss();
         if (diagnosticsDialog != null) diagnosticsDialog.dismiss();
         // Let an in-flight key creation finish its atomic write across resizes.
@@ -157,7 +163,7 @@ public final class MainActivity extends Activity {
                 boolean valid = false;
                 if (saved.json.isEmpty()) {
                     description = saved.managed ? "Waiting for the administrator’s settings."
-                            : "Select up to four .qpeer files from your administrator.";
+                            : "Choose server files or paste a discovery link from your administrator.";
                 } else {
                     try {
                         description = Bridge.describe(saved.json).replace(" qpeer:", "\nqpeer:");
@@ -198,6 +204,9 @@ public final class MainActivity extends Activity {
         serverList.setText(message);
         choose.setVisibility(managed ? View.GONE : View.VISIBLE);
         choose.setText(ready ? "Replace servers" : "Choose server files");
+        importLink.setVisibility(managed ? View.GONE : View.VISIBLE);
+        serverQR.setVisibility(!managed && ready ? View.VISIBLE : View.GONE);
+        if (managed && discoveryDialog != null) discoveryDialog.dismiss();
         render();
     }
 
@@ -238,8 +247,11 @@ public final class MainActivity extends Activity {
             if (!wifiInfo.getText().toString().equals(info)) wifiInfo.setText(info);
         }
         choose.setEnabled(!managed && !running && !busy);
+        importLink.setEnabled(!managed && !running && !busy);
+        serverQR.setEnabled(!managed && configured && !busy);
         export.setEnabled(hasKey && !busy);
         String notice = managed ? "Your administrator manages this list."
+                : checkingRegistration ? "Verifying the server registration…"
                 : running ? "Disconnect before replacing servers." : "Verify each server ID before saving.";
         if (!guidance.getText().toString().equals(notice)) guidance.setText(notice);
     }
@@ -411,13 +423,143 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void importLink() {
+        if (managed || TunnelService.running(this) || busy) return;
+        EditText field = new EditText(this);
+        field.setSingleLine();
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setHint("https://discover.qcat.dev/peer/…");
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        LinearLayout body = group(LinearLayout.VERTICAL);
+        body.setPadding(dp(24), dp(8), dp(24), 0);
+        label(body, "Choosing Look up sends this server ID to discover.qcat.dev. "
+                + "The directory and relay map provider see your IP address. Review the verified ID before saving.", 15, MUTED, 0, false);
+        body.addView(field, size(-1, 12));
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Add a server from a link")
+                .setView(body)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Look up", null).create();
+        discoveryDialog = dialog;
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String id;
+            try {
+                id = DiscoveryLink.peerID(field.getText().toString().trim());
+            } catch (IllegalArgumentException invalid) {
+                field.setError("Paste a complete discover.qcat.dev server link.");
+                return;
+            }
+            dialog.dismiss();
+            if (managed || TunnelService.running(this) || busy) return;
+            checkingRegistration = true;
+            runFileTask("Couldn’t verify this server. Check the link and the server’s registration.", () -> {
+                Profile.Selection saved = Profile.selection(this);
+                if (saved.managed || TunnelService.running(this)) throw new IOException();
+                if (!saved.json.isEmpty()) {
+                    String[] current = Bridge.describe(saved.json).split("\n");
+                    for (String line : current) {
+                        if (line.endsWith(" " + id)) return () -> tell("This server is already saved.");
+                    }
+                    if (current.length >= 4) return () -> tell("Four servers are saved. Replace the list first.");
+                }
+                String servers = DiscoveryLink.append(saved.json, Bridge.discover(id));
+                String ids = Bridge.describe(servers);
+                if (Profile.selection(this).managed) throw new IOException();
+                return () -> confirm(servers, ids, true);
+            });
+        });
+    }
+
+    private void chooseQR() {
+        if (managed || busy) return;
+        runFileTask("Couldn’t read the saved servers.", () -> {
+            Profile.Selection saved = Profile.selection(this);
+            if (saved.managed) throw new IOException();
+            String[] servers = Bridge.describe(saved.json).split("\n");
+            return () -> {
+                if (managed) return;
+                if (servers.length == 1) {
+                    confirmQR(servers[0], 0);
+                    return;
+                }
+                discoveryDialog = new AlertDialog.Builder(this)
+                        .setTitle("Choose a server")
+                        .setItems(servers, (dialog, index) -> confirmQR(servers[index], index))
+                        .setNegativeButton("Cancel", null).show();
+            };
+        });
+    }
+
+    private void confirmQR(String server, int index) {
+        if (managed) return;
+        String name = server.substring(0, server.lastIndexOf(' '));
+        String id = server.substring(server.lastIndexOf(' ') + 1);
+        discoveryDialog = new AlertDialog.Builder(this)
+                .setTitle("Show QR for " + name + "?")
+                .setMessage("QuantumCat will send this server ID to discover.qcat.dev to verify "
+                        + "the current registration against your saved keys. The directory and relay map provider see your IP address.\n\n" + id)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Verify and show", (dialog, which) -> prepareQR(name, id, index))
+                .show();
+    }
+
+    private void prepareQR(String name, String id, int index) {
+        if (managed || busy) return;
+        checkingRegistration = true;
+        runFileTask("No matching registration. Check that the server is running with --discover.", () -> {
+            Profile.Selection saved = Profile.selection(this);
+            if (saved.managed) throw new IOException();
+            String pin = new JSONArray(saved.json).getJSONObject(index).toString();
+            String link = DiscoveryLink.forServer(id);
+            byte[] bytes = Bridge.serverQR(id, pin);
+            Bitmap image = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            if (image == null || Profile.selection(this).managed) throw new IOException();
+            return () -> showQR(name, link, image);
+        });
+    }
+
+    private void showQR(String name, String link, Bitmap image) {
+        if (managed) return;
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout body = group(LinearLayout.VERTICAL);
+        body.setPadding(dp(22), dp(8), dp(22), dp(12));
+        scroll.addView(body);
+        ImageView code = new ImageView(this);
+        code.setImageBitmap(image);
+        code.setContentDescription("Server discovery QR code");
+        code.setAdjustViewBounds(true);
+        code.setMaxHeight(dp(320));
+        code.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        body.addView(code, size(-1, 0));
+        TextView url = label(body, link, 13, INK, 8, false);
+        url.setTypeface(Typeface.MONOSPACE);
+        url.setTextIsSelectable(true);
+        label(body, "This code works while the server is registered with discover.qcat.dev. "
+                + "Your administrator must still authorize the new device.", 15, MUTED, 12, false);
+        discoveryDialog = new AlertDialog.Builder(this)
+                .setTitle(name)
+                .setView(scroll)
+                .setNeutralButton("Copy link", (dialog, which) -> {
+                    if (!managed) getSystemService(ClipboardManager.class)
+                            .setPrimaryClip(ClipData.newPlainText("Server link", link));
+                })
+                .setPositiveButton("Close", null).show();
+    }
+
     private void confirm(String servers, String ids) {
+        confirm(servers, ids, false);
+    }
+
+    private void confirm(String servers, String ids, boolean appending) {
         if (managed || TunnelService.running(this)) {
             tell("Server changes are unavailable while connected or managed.");
             return;
         }
         String prompt = "Compare every ID with your administrator’s copy. Only save exact matches.";
-        if (configured) prompt += " This replaces the entire saved list.";
+        if (configured) prompt += appending ? " This adds the last server to your list."
+                : " This replaces the entire saved list.";
         new AlertDialog.Builder(this)
                 .setTitle("Verify server IDs")
                 .setMessage(prompt + "\n\n" + ids.replace("\n", "\n\n").replace(" qpeer:", "\nqpeer:"))
@@ -441,6 +583,7 @@ public final class MainActivity extends Activity {
             } finally {
                 post(() -> {
                     busy = false;
+                    checkingRegistration = false;
                     render();
                 });
             }
@@ -692,6 +835,10 @@ public final class MainActivity extends Activity {
         if (wide) servers.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
         choose = action(servers, "Choose server files", false, () -> pick(false));
         choose.setVisibility(View.GONE);
+        importLink = action(servers, "Import server link", false, this::importLink);
+        importLink.setVisibility(View.GONE);
+        serverQR = action(servers, "Show server QR", false, this::chooseQR);
+        serverQR.setVisibility(View.GONE);
 
         label(column, "Wi-Fi sign-in", 16, INK, 20, true).setAccessibilityHeading(true);
         label(column, "On a hotspot, open the ChromeOS network sign-in prompt and finish there. "

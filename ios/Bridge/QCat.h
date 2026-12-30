@@ -22,6 +22,9 @@ typedef void (*QCRenewalOperation)(uint64_t handle, uint64_t stream, int32_t ope
 // Descriptor and open return JSON, using {"error":"..."} on failure.
 char *qc_local(const uint8_t *publicKey, int32_t count);
 char *qc_server(const uint8_t *descriptor, int32_t count);
+// Blocking. Look up a full ID at the built-in discovery origin. With a
+// saved descriptor, require the same identity and both transport keys.
+char *qc_discover_server(const char *peerID, const uint8_t *saved, int32_t count);
 // Only allow an unsigned qcat-handshake-client-v1 message for this pairing.
 int32_t qc_check_client_hello(const uint8_t *msg, int32_t count, const char *localID, const char *serverID);
 char *qc_open(const char *path, const char *peerID, const char *identityID,

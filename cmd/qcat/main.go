@@ -22,6 +22,7 @@ import (
 	"github.com/ekarulf/quantumcat/internal/config"
 	"github.com/ekarulf/quantumcat/internal/control"
 	"github.com/ekarulf/quantumcat/internal/crypto/provider/se"
+	"github.com/ekarulf/quantumcat/internal/discovery"
 	"github.com/ekarulf/quantumcat/internal/protocol"
 	"github.com/ekarulf/quantumcat/internal/proxy"
 	"github.com/ekarulf/quantumcat/internal/transport"
@@ -110,6 +111,8 @@ func run(ctx context.Context, args []string) error {
 		return initIdentity(ctx, source, args)
 	case "serve":
 		return serve(ctx, source, args)
+	case "qr":
+		return showQR(ctx, source, args)
 	case "forward", "socks", "connect":
 		return client(ctx, source, name, args)
 	}
@@ -163,7 +166,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return editPeers(s, name, args)
+		return editPeers(ctx, s, name, args)
 	case "status", "down":
 		dir, app, err := source.selection(ctx, false)
 		if err != nil {
@@ -254,9 +257,17 @@ func showIdentity(ctx context.Context, s clientStore) error {
 	return emit(config.Peer{Version: config.PeerVersion, Name: meta.Name, PeerID: protocol.ID(pub).String(), PublicKey: pub})
 }
 
-func editPeers(s config.Store, name string, args []string) error {
+func editPeers(ctx context.Context, s config.Store, name string, args []string) error {
 	switch {
 	case name == "peer add" && len(args) == 2:
+		if strings.Contains(args[1], "://") {
+			if !strings.HasPrefix(args[1], "https://") {
+				return errors.New("discovery links require HTTPS")
+			}
+			return s.AddPeer(args[0], func() (config.Peer, error) {
+				return discovery.Fetch(ctx, args[1])
+			})
+		}
 		return s.Add(args[0], args[1])
 	case name == "peer remove" && len(args) == 1:
 		if err := s.Remove(args[0]); err != nil {
@@ -288,11 +299,26 @@ func serve(ctx context.Context, source storeOptions, args []string) error {
 	region := f.Int("region", 0, "DERP region ID")
 	dm := f.String("derp-map", "", "DERP map URL")
 	export := f.String("export", "", "new public .qpeer file")
+	discover := f.Bool("discover", false, "publish and refresh a signed public server record")
+	qr := f.Bool("qr", false, "show a pairing QR code on stderr after registration (implies --discover)")
+	origin := discoveryFlag(f)
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 0 {
 		return errors.New("unexpected arguments")
+	}
+	publish := *discover || *qr
+	if !publish {
+		var provided bool
+		f.Visit(func(fl *flag.Flag) {
+			if fl.Name == "discovery-url" {
+				provided = true
+			}
+		})
+		if provided {
+			return errors.New("--discovery-url requires --discover or --qr")
+		}
 	}
 	if *udpIdle <= 0 {
 		return errors.New("UDP idle timeout must be positive")
@@ -337,14 +363,22 @@ func serve(ctx context.Context, source storeOptions, args []string) error {
 	if len(allowed) == 0 && len(udpTargets) == 0 {
 		return errors.New("specify at least one --tcp, --udp or --allow-target")
 	}
-	i, _, meta, close, err := s.Identity(ctx)
+	i, _, meta, closeIdentity, err := s.Identity(ctx)
 	if err != nil {
 		return err
 	}
-	defer close()
+	defer closeIdentity()
 	pub, err := i.PublicKey(ctx)
 	if err != nil {
 		return err
+	}
+	peerID := protocol.ID(pub).String()
+	var link string
+	if publish {
+		link, err = discovery.URL(*origin, peerID)
+		if err != nil {
+			return err
+		}
 	}
 	paired, err := s.Peers()
 	if err != nil {
@@ -411,7 +445,7 @@ func serve(ctx context.Context, source storeOptions, args []string) error {
 		return err
 	}
 	defer closeControl()
-	descriptor := config.Peer{Version: config.PeerVersion, Name: meta.Name, PeerID: protocol.ID(pub).String(), PublicKey: pub, Endpoint: server.TailcatAddr()}
+	descriptor := config.Peer{Version: config.PeerVersion, Name: meta.Name, PeerID: peerID, PublicKey: pub, Endpoint: server.TailcatAddr()}
 	if err = descriptor.Validate(); err != nil {
 		return err
 	}
@@ -422,6 +456,20 @@ func serve(ctx context.Context, source storeOptions, args []string) error {
 	}
 	if err = emit(descriptor); err != nil {
 		return err
+	}
+	if publish {
+		// A rejected registration must never take an existing SSH path down.
+		var publisher sync.WaitGroup
+		publisher.Go(func() {
+			if err := discovery.Run(ctx, *origin, i, descriptor, discoveryReporter(os.Stderr, link, *qr)); err != nil {
+				fmt.Fprintln(os.Stderr, "qcat: discovery stopped, continuing to serve:", err)
+			}
+		})
+		// Keep the signer alive until the publisher has finished withdrawing.
+		defer func() {
+			cancel()
+			publisher.Wait()
+		}()
 	}
 	var identityDone <-chan struct{}
 	if monitored, ok := i.(interface{ Done() <-chan struct{} }); ok {
