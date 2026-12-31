@@ -45,6 +45,10 @@ export default {
   async fetch(req,env) {
     try {
       const url=new URL(req.url);
+      if (env.ORIGIN==='https://discover.qcat.dev' && url.origin===env.ORIGIN &&
+          url.pathname==='/' && (req.method==='GET'||req.method==='HEAD')) {
+        return reply(302,null,{Location:'https://qcat.dev/'});
+      }
       if (env.ORIGIN!=='https://discover.qcat.dev' && env.PRIVATE_MAP &&
           req.url===env.ORIGIN+'/derpmap.json' && req.method==='GET') {
         return reply(200,JSON.stringify(env.PRIVATE_MAP),{'Content-Type':'application/json'});

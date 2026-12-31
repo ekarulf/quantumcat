@@ -1,8 +1,9 @@
 # QuantumCat discovery
 
 This Cloudflare Worker serves the [QR pairing flow](../../README.md#pair-with-a-qr-code-or-link)
-at `https://discover.qcat.dev/peer/<FULL_BASE32_ID>`. It has no index or
-search endpoint. Anyone who knows a server ID can read the active record.
+at `https://discover.qcat.dev/peer/<FULL_BASE32_ID>`. The public root
+redirects visitors to [qcat.dev](https://qcat.dev/). There is no peer index
+or search endpoint. Anyone who knows a server ID can read the active record.
 The same link works again if that identity publishes a new record.
 
 Discovery is independent of the relay allowlist and the server's own client

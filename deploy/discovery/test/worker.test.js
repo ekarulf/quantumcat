@@ -97,6 +97,18 @@ test('Worker enforces one-time challenges, refresh limits, expiry and signed wit
   }));
   t.after(()=>mf.dispose());
   const send=(method,data,path=link)=>mf.dispatchFetch(path,{method,headers:{'Content-Type':'application/json'},body:data,redirect:'manual'});
+  await t.test('only root reads redirect to the homepage, without forwarding query parameters',async()=>{
+    for (const method of ['GET','HEAD']) {
+      for (const path of ['/','/?next=https://example.org/']) {
+        const response=await send(method,undefined,origin+path);
+        assert.equal(response.status,302);
+        assert.equal(response.headers.get('Location'),'https://qcat.dev/');
+      }
+    }
+    assert.equal((await send('POST',undefined,origin+'/')).status,404);
+    assert.equal((await send('GET',undefined,origin+'/peer/')).status,404);
+    assert.equal((await send('GET',undefined,'https://discover.example.org/')).status,404);
+  });
   const head=async(advance=0)=>{
     const r=await mf.dispatchFetch(link,{method:'HEAD',headers:{'X-Test-Advance':String(advance)}});
     assert.equal(r.status,204);
