@@ -22,6 +22,18 @@ public final class DiscoveryLinkCheck {
             if (!id.equals(DiscoveryLink.peerID(link)) || !link.equals(DiscoveryLink.forServer(id))) {
                 throw new AssertionError("Canonical link failed to round trip");
             }
+            String invitation = link + "#pair=";
+            String token = stem.substring(0, 40) + "-_";
+            for (char suffix : "AEIMQUYcgkosw048".toCharArray()) {
+                String parsed = DiscoveryLink.peerID(invitation + token + suffix);
+                if (!id.equals(parsed) || !link.equals(DiscoveryLink.forServer(parsed))) {
+                    throw new AssertionError("Invitation fragment leaked into the public link");
+                }
+            }
+            for (String bad : new String[]{"", token, token + "B", token + "A=", token + "/",
+                    token + "A#pair=", token + "A?", token + "A\n", token + "A "}) {
+                reject(() -> DiscoveryLink.peerID(invitation + bad));
+            }
         }
         for (String bad : new String[]{"", stem, stem + "B", stem + "AA", stem + "1",
                 "qpeer:" + stem + "A", stem + "A/", stem + "A?query", stem + "A#fragment",
@@ -47,5 +59,24 @@ public final class DiscoveryLinkCheck {
         reject(() -> Bridge.discover("invalid"));
         reject(() -> Bridge.serverQR("invalid", "{}"));
         reject(() -> Bridge.serverQR("invalid", null));
+        long handle = Bridge.newPairing();
+        Bridge.cancelPairing(handle);
+        Bridge.cancelPairing(handle);
+        reject(() -> Bridge.pairingCode(handle));
+        reject(() -> Bridge.pairingServer(handle));
+        byte[] seed = Bridge.generate();
+        handleInvalidInvitation(seed);
+    }
+
+    private static void handleInvalidInvitation(byte[] seed) {
+        long handle = Bridge.newPairing();
+        try {
+            Bridge.requestPairing(handle, seed, "invalid");
+            reject(() -> Bridge.pairingCode(handle));
+            reject(() -> Bridge.pairingServer(handle));
+        } finally {
+            java.util.Arrays.fill(seed, (byte) 0);
+            Bridge.cancelPairing(handle);
+        }
     }
 }

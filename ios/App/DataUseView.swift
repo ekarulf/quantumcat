@@ -9,6 +9,7 @@ struct DataUseView: View {
             Text("Your signing key stays on this device. Paired servers use your public ID to authorize access and can see the destinations you request.")
             Text("Relays help set up connections and can carry encrypted traffic. Relay operators can see your IP address, port and server ID.")
             Text("When you check a pairing link or QR code, discover.qcat.dev sees your IP address and the server ID. The relay map provider sees your IP address. You can pair offline with a public server file.")
+            Text("Requesting pairing with a private invitation sends your public identity and device type to the server in an encrypted request. Keep the invitation private.")
             Text("The VPN routes only paired servers and their private names. Other apps can try to reach published services. VPN On Demand can reconnect automatically.")
             if PeerCloud.configured {
                 Text("If you enable iCloud sync, your private iCloud database stores server names, IDs, public keys and network endpoints.")

@@ -295,6 +295,12 @@ func (s Store) Add(name, path string) error {
 // AddPeer validates the destination before loading a trusted descriptor from
 // a file or a signed discovery record. Both paths use the same pinning rules.
 func (s Store) AddPeer(name string, load func() (Peer, error)) error {
+	return s.AddPeerContext(context.Background(), name, load)
+}
+
+// AddPeerContext additionally checks that a live approval is still valid
+// after loading the peer and scanning the store, immediately before saving.
+func (s Store) AddPeerContext(ctx context.Context, name string, load func() (Peer, error)) error {
 	if err := checkPeerAlias(name); err != nil {
 		return err
 	}
@@ -318,6 +324,9 @@ func (s Store) AddPeer(name string, load func() (Peer, error)) error {
 		}
 	}
 	p.Name = name
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return WriteNew(filepath.Join(s.Dir, "peers", name+".qpeer"), p)
 }
 

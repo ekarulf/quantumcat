@@ -98,6 +98,47 @@ func QDiscover(peerID *C.char) *C.char {
 	return C.CString(string(peer.Descriptor))
 }
 
+var pairings sync.Map
+
+//export QNewPairing
+func QNewPairing() C.int64_t {
+	id := next.Add(1)
+	pairings.Store(id, newPairing())
+	return C.int64_t(id)
+}
+
+//export QRequestPairing
+func QRequestPairing(id C.int64_t, data *C.char, length C.int, link *C.char) C.int {
+	seed := C.GoBytes(unsafe.Pointer(data), length)
+	defer clear(seed)
+	if v, ok := pairings.Load(int64(id)); ok && v.(*pairing).start(seed, C.GoString(link), mobile.JoinPairing) {
+		return 1
+	}
+	return 0
+}
+
+//export QPairingResult
+func QPairingResult(id C.int64_t, approved C.int) *C.char {
+	if v, ok := pairings.Load(int64(id)); ok {
+		p := v.(*pairing)
+		ch := p.code
+		if approved != 0 {
+			ch = p.server
+		}
+		if value := p.wait(ch); value != "" {
+			return C.CString(value)
+		}
+	}
+	return nil
+}
+
+//export QCancelPairing
+func QCancelPairing(id C.int64_t) {
+	if v, ok := pairings.LoadAndDelete(int64(id)); ok {
+		v.(*pairing).cancel()
+	}
+}
+
 type session struct {
 	cancel  context.CancelFunc
 	done    chan struct{}

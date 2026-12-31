@@ -57,6 +57,15 @@ func TestPairingAndStorage(t *testing.T) {
 	if err = s.Add("../escape", file); err == nil {
 		t.Fatal("accepted path traversal")
 	}
+	prompt, cancel := context.WithCancel(ctx)
+	defer cancel()
+	err = s.AddPeerContext(prompt, "test", func() (Peer, error) {
+		cancel()
+		return p, nil
+	})
+	if err != context.Canceled {
+		t.Fatalf("canceled grant: %v", err)
+	}
 	if err = s.Add("test", file); err != nil {
 		t.Fatal(err)
 	}

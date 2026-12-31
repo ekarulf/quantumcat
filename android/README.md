@@ -6,7 +6,13 @@ This private Chromebook pilot supplies a single IPv4 web proxy over an Android V
 
 ## Pair with a discovery link
 
-For local setup, disconnect the VPN and choose **Import server link**. Paste a complete link from a trusted server operator. **Look up** sends the public server ID to `discover.qcat.dev` and verifies the signed registration and relay route. Compare the full ID with the operator’s copy before saving. This adds one server to the local list, up to four, and leaves other saved entries intact. To authorize this Chromebook separately, choose **Save public file** and give it to the server operator.
+For local setup, disconnect and choose **Import server link**. Paste the complete link from a trusted server operator and choose **Look up**. A successful import adds one server to the local list, up to four, and leaves other saved entries intact.
+
+For a private invitation from `qcat pair`, compare the full server ID with the operator, then choose **Request pairing**. QuantumCat verifies the signed registration and requests access with this device’s public identity and the name `Chromebook`. Keep the app in the foreground. Compare all six digits with the operator’s terminal before they approve. Review the server ID and choose **IDs match · Save**. Keep the invitation private. It works for a single request during the two-minute window.
+
+Cancelling stops the local wait. If the operator already approved, they must revoke access on the server to undo that approval. Ask for a new invitation if the request times out or the app leaves the foreground.
+
+For an ordinary server link, **Look up** sends the public server ID to `discover.qcat.dev` and verifies the signed registration and relay route. Compare the full ID with the operator’s copy before saving. To authorize this Chromebook separately, choose **Save public file** and give it to the server operator.
 
 To share a saved server, choose **Show server QR**, select the server and press **Verify and show**. QuantumCat checks the current registration against the saved identity and transport keys before displaying the code. Scan the code with a compatible client or use **Copy link**. The server needs to be running with `--discover` on the default discovery service.
 
@@ -108,7 +114,7 @@ go test -race -timeout=5m ./internal/chromeproxy ./cmd/qcat-android ./internal/m
 go vet ./cmd/qcat-android ./internal/chromeproxy
 ```
 
-For the optional emulator test, first install the debug and androidTest APKs on a disposable emulator. Select it with ANDROID_SERIAL. The discovery check exercises link parsing and local rejection of invalid IDs without going online. The identity check exercises the real Keystore and writes a public descriptor under files. Only the test APK contains this runner.
+For the optional emulator test, first install the debug and androidTest APKs on a disposable emulator. Select it with ANDROID_SERIAL. The discovery check exercises link and invitation parsing, cancellation and rejection of invalid IDs without going online. The identity check exercises the real Keystore and writes a public descriptor under files. Only the test APK contains this runner.
 
 ```sh
 pkg=dev.qcat.smokescreen.pilot.debug

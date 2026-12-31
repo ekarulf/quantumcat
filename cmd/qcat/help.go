@@ -22,6 +22,8 @@ var commandForms = []struct{ name, args string }{
 	{"peer remove", "NAME"},
 	{"serve", "[OPTIONS]"},
 	{"qr", "[--discovery-url ORIGIN] [NAME]"},
+	{"pair", "[--discovery-url ORIGIN] [CLIENT_NAME]"},
+	{"join", "[--discovery-url ORIGIN] [--device LABEL] SERVER_NAME"},
 	{"forward", "[--verbose] [--json] [--exit-on-stdin-close] PEER LOCALPORT:HOST:PORT"},
 	{"forward", "--udp [--verbose] [--json] [--exit-on-stdin-close] [--udp-idle-timeout 2m] PEER LOCALPORT:TUNNELPORT"},
 	{"socks", "[--verbose] [--listen 127.0.0.1:1080] PEER"},
@@ -65,6 +67,7 @@ func usageFor(topic string) string {
 		}
 		b.WriteString("Pair identity show output out of band. The serve --export file includes public reachability.\n")
 		b.WriteString("Use serve --qr to publish a signed discovery link and display it as a QR code.\n")
+		b.WriteString("Use pair on a running discovery server and join on a new client to authorize one device.\n")
 		b.WriteString("Ctrl-C closes the tunnel.\n")
 	}
 	switch topic {
@@ -76,6 +79,13 @@ func usageFor(topic string) string {
 		b.WriteString("\nDiscovery is off by default. Anyone with the link can retrieve the public server keys and relay route.\n")
 		b.WriteString("The server refreshes its record hourly. It expires after 30 days without renewal. Clean shutdown attempts immediate removal.\n")
 		b.WriteString("The QR code and link go to stderr. The public descriptor stays on stdout.\n")
+	case "pair":
+		b.WriteString("\nWith serve --discover running, open a private two-minute invitation from a second terminal.\n")
+		b.WriteString("Choose the local client name at the prompt or supply CLIENT_NAME in advance.\n")
+		b.WriteString("Scan in QuantumCat or paste into qcat join. Compare both codes before granting access to all published services.\n")
+	case "join":
+		b.WriteString("\nPaste the one-use link from qcat pair at the prompt. Compare both codes before approving on the server.\n")
+		b.WriteString("The server receives your public identity and device label. Saving a peer authorizes it for services you serve from this store.\n")
 	case "qr":
 		b.WriteString("\nDisplay the verified discovery link and QR code for this standalone server or a paired server named NAME.\n")
 		b.WriteString("The server must be running with serve --discover or --qr. This command does not publish or refresh a record.\n")

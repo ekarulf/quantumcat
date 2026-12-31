@@ -6,12 +6,18 @@ import java.util.regex.Pattern;
 final class DiscoveryLink {
     private static final String BASE = "https://discover.qcat.dev/peer/";
     private static final Pattern ID = Pattern.compile("qpeer:[A-Z2-7]{51}[AQ]");
+    // The last base64url digit of 32 bytes has two zero padding bits.
+    private static final Pattern INVITE = Pattern.compile("pair=[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]");
 
     private DiscoveryLink() {}
 
     static String peerID(String link) {
         if (!link.startsWith(BASE)) throw new IllegalArgumentException();
-        String id = "qpeer:" + link.substring(BASE.length());
+        int fragment = link.indexOf('#');
+        if (fragment != -1 && !INVITE.matcher(link.substring(fragment + 1)).matches()) {
+            throw new IllegalArgumentException();
+        }
+        String id = "qpeer:" + link.substring(BASE.length(), fragment == -1 ? link.length() : fragment);
         if (!ID.matcher(id).matches()) throw new IllegalArgumentException();
         return id;
     }

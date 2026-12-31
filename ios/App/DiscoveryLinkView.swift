@@ -5,11 +5,14 @@ import AVFoundation
 import VisionKit
 #endif
 
-/// Only a canonical ID crosses the Go bridge. Scanned URLs are never opened.
+/// Scanned URLs are never opened. Only an explicit pairing request can
+/// pass the private invitation fragment to the in-process Go client.
 struct DiscoveryLink {
     private static let prefix = "https://discover.qcat.dev/peer/"
     let peerID: String
-    var text: String { Self.prefix + peerID.dropFirst("qpeer:".count) }
+    private var fragment = ""
+    var isInvitation: Bool { !fragment.isEmpty }
+    var text: String { Self.prefix + peerID.dropFirst("qpeer:".count) + fragment }
 
     init?(peerID: String) {
         guard peerID.wholeMatch(of: #/qpeer:[A-Z2-7]{51}[AQ]/#) != nil else { return nil }
@@ -19,10 +22,17 @@ struct DiscoveryLink {
     init?(text: String) {
         let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard raw.hasPrefix(Self.prefix) else { return nil }
-        self.init(peerID: "qpeer:" + raw.dropFirst(Self.prefix.count))
+        let parts = raw.dropFirst(Self.prefix.count).split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        self.init(peerID: "qpeer:" + parts[0])
+        if parts.count == 2 {
+            // 32 bytes as unpadded base64url. Require zero low padding bits.
+            guard parts[1].wholeMatch(of: #/pair=[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]/#) != nil else { return nil }
+            fragment = "#" + parts[1]
+        }
     }
 
     func lookup(matching saved: Peer?) throws -> Peer {
+        guard !isInvitation else { throw QCatError("Use Request pairing for an invitation.") }
         if let saved {
             guard saved.peerID == peerID, (1...128 * 1024).contains(saved.descriptor.count) else {
                 throw QCatError("Invalid saved server.")
@@ -35,6 +45,7 @@ struct DiscoveryLink {
     }
 
     func qrImage() -> CGImage? {
+        guard !isInvitation else { return nil }
         let code = CIFilter.qrCodeGenerator()
         code.message = Data(text.utf8)
         code.correctionLevel = "M"
@@ -43,6 +54,52 @@ struct DiscoveryLink {
         let padded = matrix.composited(over: CIImage(color: .white)).cropped(to: matrix.extent.insetBy(dx: -4, dy: -4))
         let scaled = padded.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
         return CIContext().createCGImage(scaled, from: scaled.extent)
+    }
+}
+
+/// Owns one blocking call. Only its device key may sign, and only in the
+/// pairing request context. No key reference crosses the network.
+private final class PairingClient {
+    let key: DeviceIdentity
+    let display: (String) -> Void
+
+    init(display: @escaping (String) -> Void) throws {
+        guard let key = try DeviceIdentity.load(in: Pairing.directory()) else {
+            throw QCatError("Create a device identity before requesting pairing.")
+        }
+        self.key = key
+        self.display = display
+    }
+
+    private static let sign: QCKeyOperation = { token, operation, input, count, output, capacity in
+        let label = Data("qcat-pair-request-v1".utf8)
+        guard let pointer = UnsafeRawPointer(bitPattern: token), operation == QCSign,
+              let input, let output, count > label.count + 1, input[0] == label.count,
+              Data(bytes: input + 1, count: label.count) == label else { return -1 }
+        let client = Unmanaged<PairingClient>.fromOpaque(pointer).takeUnretainedValue()
+        let offset = label.count + 1
+        let message = Data(bytes: input + offset, count: Int(count) - offset)
+        guard let signature = try? client.key.sign(context: label, message: message),
+              signature.count == capacity else { return -1 }
+        signature.copyBytes(to: output, count: signature.count)
+        return capacity
+    }
+
+    private static let show: QCPairingCode = { token, code in
+        guard let pointer = UnsafeRawPointer(bitPattern: token), let code else { return }
+        let client = Unmanaged<PairingClient>.fromOpaque(pointer).takeUnretainedValue()
+        client.display(String(cString: code))
+    }
+
+    func join(_ invitation: DiscoveryLink, handle: UInt64, device: String) throws -> Peer {
+        guard invitation.isInvitation else { throw QCatError("Scan a new invitation from qcat pair.") }
+        let token = UInt(bitPattern: Unmanaged.passUnretained(self).toOpaque())
+        return try withExtendedLifetime(self) {
+            try key.publicKey.withUnsafeBytes { bytes in
+                try decodeQCat(qc_pairing_join(handle, invitation.text, device,
+                    bytes.bindMemory(to: UInt8.self).baseAddress, Int32(bytes.count), token, Self.sign, Self.show))
+            }
+        }
     }
 }
 
@@ -61,6 +118,8 @@ struct DiscoveryLinkView: View {
     @State private var error: String?
     @State private var checking = false
     @State private var code: CGImage?
+    @State private var attempt: UInt64?
+    @State private var verificationCode: String?
     #if os(iOS)
     @State private var scanning = false
     #endif
@@ -72,6 +131,46 @@ struct DiscoveryLinkView: View {
 
     private var title: String { request.server == nil ? "Pair from a link" : "Server QR code" }
 
+    private var action: String {
+        if request.server != nil { return "Check and show QR code" }
+        return link?.isInvitation == true ? "Request pairing" : "Check server"
+    }
+
+    private func close() {
+        if let attempt { qc_pairing_cancel(attempt) }
+        attempt = nil
+        dismiss()
+    }
+
+    private func join(_ invitation: DiscoveryLink) async throws -> Peer {
+        #if os(macOS)
+        let device = "Mac"
+        #else
+        let device = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        #endif
+        let handle = qc_pairing_begin()
+        attempt = handle
+        defer {
+            qc_pairing_cancel(handle)
+            verificationCode = nil
+            attempt = nil
+        }
+        return try await withTaskCancellationHandler {
+            let peer = try await Task.detached {
+                let client = try PairingClient { value in
+                    Task { @MainActor in
+                        if attempt == handle { verificationCode = value }
+                    }
+                }
+                return try client.join(invitation, handle: handle, device: device)
+            }.value
+            guard attempt == handle, peer.peerID == invitation.peerID else { throw CancellationError() }
+            return peer
+        } onCancel: {
+            qc_pairing_cancel(handle)
+        }
+    }
+
     var body: some View {
         #if os(macOS)
         VStack(alignment: .leading, spacing: 16) {
@@ -79,7 +178,7 @@ struct DiscoveryLinkView: View {
             content
             HStack {
                 Spacer()
-                Button(code == nil ? "Cancel" : "Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(code == nil ? "Cancel" : "Done", action: close).keyboardShortcut(.cancelAction)
             }
         }
         .padding(24).frame(width: 480)
@@ -92,7 +191,7 @@ struct DiscoveryLinkView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(code == nil ? "Cancel" : "Done") { dismiss() }
+                    Button(code == nil ? "Cancel" : "Done", action: close)
                 }
             }
             .sheet(isPresented: $scanning) {
@@ -117,7 +216,14 @@ struct DiscoveryLinkView: View {
             if let server = request.server {
                 Label(server.effectiveName, systemImage: "server.rack").font(.headline)
             }
-            if let code, let link {
+            if let verificationCode {
+                Text("Compare this code with the server").font(.headline)
+                Text(verbatim: verificationCode)
+                    .font(.largeTitle.monospacedDigit().bold())
+                    .accessibilityIdentifier("discovery.verificationCode")
+                Text("Approve in the server terminal only if both codes match. Cancel if they differ.")
+                ProgressView("Waiting for approval…")
+            } else if let code, let link {
                 Image(decorative: code, scale: 1)
                     .interpolation(.none).resizable().scaledToFit().frame(maxWidth: 264)
                     .frame(maxWidth: .infinity)
@@ -126,7 +232,11 @@ struct DiscoveryLinkView: View {
                 Text(verbatim: link.text).font(.footnote.monospaced()).textSelection(.enabled)
                 ShareLink(item: link.text) { Label("Share link", systemImage: "square.and.arrow.up") }
             } else {
-                if request.server == nil { input }
+                if link?.isInvitation == true {
+                    Label("Private invitation", systemImage: "lock.fill")
+                        .font(.headline)
+                    if !checking { Button("Clear invitation") { text = ""; error = nil } }
+                } else if request.server == nil { input }
                 if let link {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Server ID").foregroundStyle(.secondary)
@@ -136,6 +246,9 @@ struct DiscoveryLinkView: View {
                     Text("Use the complete https://discover.qcat.dev/peer/ link from the server.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
+                if link?.isInvitation == true {
+                    Text("Request pairing only from a server you trust. It will receive this device’s public identity and device type. Compare the code on both screens before approving.")
+                }
                 Text("QuantumCat sends the server ID to discover.qcat.dev, verifies the signature, then fetches the relay map from qcat.dev or tailcat.dev. Both services see your IP address.")
                     .font(.callout).foregroundStyle(.secondary)
                 if let error {
@@ -144,7 +257,7 @@ struct DiscoveryLinkView: View {
                 if checking {
                     ProgressView("Verifying registration…")
                 } else {
-                    Button(request.server == nil ? "Check server" : "Check and show QR code") { checking = true }
+                    Button(action) { checking = true }
                         .accessibilityIdentifier("discovery.check")
                         .buttonStyle(.borderedProminent)
                         .disabled(link == nil)
@@ -160,7 +273,12 @@ struct DiscoveryLinkView: View {
             defer { checking = false }
             do {
                 let saved = request.server
-                let peer = try await Task.detached { try link.lookup(matching: saved) }.value
+                let peer: Peer
+                if link.isInvitation {
+                    peer = try await join(link)
+                } else {
+                    peer = try await Task.detached { try link.lookup(matching: saved) }.value
+                }
                 try Task.checkCancellation()
                 if saved == nil {
                     review(peer)

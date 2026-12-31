@@ -19,6 +19,8 @@ func TestCommandHelp(t *testing.T) {
 		{"help serve", "-max-sessions-per-identity int", "unexpected arguments"},
 		{"serve --help", "-qr", "unexpected arguments"},
 		{"qr --help", "https://discover.qcat.dev", "unexpected arguments"},
+		{"help pair", "two-minute invitation", "unexpected arguments"},
+		{"join --help", "one-use link", "unexpected arguments"},
 		{"status -h", "status", "takes no arguments"},
 		{"identity init --help", "-provider", "peer add"},
 		{"help peer", "peer remove NAME", "identity init"},

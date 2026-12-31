@@ -30,6 +30,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
@@ -67,6 +69,7 @@ public final class MainActivity extends Activity {
     private Set<String> wifiDevices = Collections.emptySet();
     private boolean foreground;
     private AlertDialog diagnosticsDialog, eventDialog, discoveryDialog;
+    private long activePairing;
     private Diagnostics.Report eventSnapshot;
     private TextView diagnosticsText, previousRoute;
     private Diagnostics.Report report;
@@ -74,6 +77,7 @@ public final class MainActivity extends Activity {
 
     private final BroadcastReceiver policyChanged = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
+            cancelPairing();
             refresh();
         }
     };
@@ -112,6 +116,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         foreground = false;
+        cancelPairing();
         unregisterReceiver(policyChanged);
         main.removeCallbacks(poll);
         super.onPause();
@@ -431,10 +436,16 @@ public final class MainActivity extends Activity {
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         field.setHint("https://discover.qcat.dev/peer/…");
         field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        if (Build.VERSION.SDK_INT >= 30) {
+            field.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
+        }
+        field.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        field.setSaveEnabled(false);
         LinearLayout body = group(LinearLayout.VERTICAL);
         body.setPadding(dp(24), dp(8), dp(24), 0);
-        label(body, "Choosing Look up sends this server ID to discover.qcat.dev. "
-                + "The directory and relay map provider see your IP address. Review the verified ID before saving.", 15, MUTED, 0, false);
+        label(body, "Paste a server link or a private invitation from qcat pair. "
+                + "Lookup sends the server ID to discover.qcat.dev. The directory and relay map provider see your IP address. "
+                + "Invitations require a separate confirmation.", 15, MUTED, 0, false);
         body.addView(field, size(-1, 12));
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Add a server from a link")
@@ -442,18 +453,22 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Look up", null).create();
         discoveryDialog = dialog;
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String link = field.getText().toString().trim();
             String id;
             try {
-                id = DiscoveryLink.peerID(field.getText().toString().trim());
+                id = DiscoveryLink.peerID(link);
             } catch (IllegalArgumentException invalid) {
                 field.setError("Paste a complete discover.qcat.dev server link.");
                 return;
             }
+            field.setText("");
             dialog.dismiss();
             if (managed || TunnelService.running(this) || busy) return;
-            checkingRegistration = true;
+            boolean invite = link.contains("#pair=");
+            checkingRegistration = !invite;
             runFileTask("Couldn’t verify this server. Check the link and the server’s registration.", () -> {
                 Profile.Selection saved = Profile.selection(this);
                 if (saved.managed || TunnelService.running(this)) throw new IOException();
@@ -464,11 +479,93 @@ public final class MainActivity extends Activity {
                     }
                     if (current.length >= 4) return () -> tell("Four servers are saved. Replace the list first.");
                 }
+                if (invite) return () -> confirmPairing(id, link, saved.json);
                 String servers = DiscoveryLink.append(saved.json, Bridge.discover(id));
                 String ids = Bridge.describe(servers);
                 if (Profile.selection(this).managed) throw new IOException();
                 return () -> confirm(servers, ids, true);
             });
+        });
+    }
+
+    private void confirmPairing(String id, String link, String previous) {
+        if (!foreground || managed || TunnelService.running(this)) return;
+        if (localId.isEmpty()) {
+            tell("Open QuantumCat again to load your device identity before pairing.");
+            return;
+        }
+        discoveryDialog = new AlertDialog.Builder(this)
+                .setTitle("Request access to this server?")
+                .setMessage("Check this ID with the operator first. QuantumCat will verify the server "
+                        + "and send it this device’s public identity under the name Chromebook. "
+                        + "Keep this window open to compare codes.\n\n" + id)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Request pairing", (dialog, which) -> requestPairing(link, previous))
+                .show();
+    }
+
+    private void cancelPairing() {
+        if (activePairing == 0) return;
+        Bridge.cancelPairing(activePairing);
+        activePairing = 0;
+        discoveryDialog.dismiss();
+        busy = false;
+        render();
+    }
+
+    private void requestPairing(String link, String previous) {
+        if (!foreground || managed || TunnelService.running(this) || busy || localId.isEmpty()) return;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Pair Chromebook")
+                .setMessage("Verifying the invitation…")
+                .setNegativeButton("Cancel", null).create();
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        discoveryDialog = dialog;
+        long handle = Bridge.newPairing();
+        activePairing = handle;
+        busy = true;
+        render();
+        dialog.setOnDismissListener(ignored -> {
+            if (activePairing == handle) cancelPairing();
+        });
+        dialog.show();
+        worker.execute(() -> {
+            try {
+                Profile.Selection saved = Profile.selection(this);
+                if (saved.managed || !previous.equals(saved.json) || TunnelService.running(this)) throw new IOException();
+                byte[] seed = Profile.existingSeed(this);
+                try {
+                    Bridge.requestPairing(handle, seed, link);
+                } finally {
+                    Arrays.fill(seed, (byte) 0);
+                }
+                String code = Bridge.pairingCode(handle);
+                post(() -> {
+                    if (activePairing == handle && dialog.isShowing()) {
+                        dialog.setMessage("Verification code\n\n" + code + "\n\nOnly approve on the server if both codes match. "
+                                + "Waiting for approval…");
+                    }
+                });
+                String servers = DiscoveryLink.append(previous, Bridge.pairingServer(handle));
+                String ids = Bridge.describe(servers);
+                saved = Profile.selection(this);
+                if (saved.managed || !previous.equals(saved.json)) throw new IOException();
+                post(() -> {
+                    if (activePairing == handle && dialog.isShowing()) {
+                        cancelPairing();
+                        confirm(servers, ids, true);
+                    }
+                });
+            } catch (Exception error) {
+                post(() -> {
+                    if (activePairing == handle && dialog.isShowing()) {
+                        cancelPairing();
+                        tell("Pairing wasn’t approved or the invitation expired. Ask for a fresh invitation.");
+                    }
+                });
+            } finally {
+                Bridge.cancelPairing(handle);
+            }
         });
     }
 

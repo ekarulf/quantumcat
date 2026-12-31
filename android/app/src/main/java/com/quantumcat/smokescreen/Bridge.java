@@ -8,6 +8,11 @@ final class Bridge {
     static native String describe(String servers);
     static native byte[] serverQR(String peerID, String saved);
     static native String discover(String peerID);
+    static native long newPairing();
+    static native void requestPairing(long handle, byte[] seed, String invitation);
+    static native String pairingCode(long handle);
+    static native String pairingServer(long handle);
+    static native void cancelPairing(long handle);
     static native long newTimeline();
     static native void event(long timeline, int kind, int route);
     static native String timeline(long timeline, boolean finish);

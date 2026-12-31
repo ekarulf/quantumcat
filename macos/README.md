@@ -49,6 +49,23 @@ server authorization.
 
 ## Pair the Mac
 
+### Request access with a private invitation
+
+1. Choose **Create Secure Enclave Identity** if needed. Keep the server
+   running with `qcat serve --discover` and its usual service flags.
+2. Run `qcat pair` in a second terminal on the server. Keep the two-minute
+   invitation private. Choose **Add Server → Paste Server Link** on the Mac
+   and paste the complete invitation.
+3. Choose **Request pairing** to send this Mac’s public identity and device
+   type to the server in an encrypted request. Compare all six digits on
+   both screens. Approve in the server terminal only if they match.
+4. Compare the full server ID with the server operator, then choose
+   **Pair Server**. After approval, cancelling local setup does not revoke
+   this Mac on the server. To replace an expired or cancelled invitation,
+   run `qcat pair` again.
+
+### Exchange public files
+
 1. Choose **Create Secure Enclave Identity**, then **This Mac → Export Public
    Identity**. Send `mac.qpeer` over a trusted channel. The Mac app keeps an
    opaque key reference in the shared data protection Keychain. It never
@@ -68,6 +85,9 @@ server authorization.
    give one public descriptor a distinct `Name` before importing it.
 
 ## Pair by link or share a QR code
+
+For a two-minute invitation that also requests authorization, follow
+[Request access with a private invitation](#request-access-with-a-private-invitation).
 
 Add `--qr` to the server command to publish a signed, expiring registration
 and print its pairing link and QR code. Choose **Add Server → Paste Server

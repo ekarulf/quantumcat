@@ -359,14 +359,19 @@ private struct HomeView: View {
     }
 
     @ViewBuilder private func identity(_ local: Peer) -> some View {
+        Section("Pair with an invitation") {
+            Text("With qcat serve --discover running, open another terminal on the server and run qcat pair. Paste the two-minute invitation here and compare the codes before approving.")
+            Button("Paste Server Link…", systemImage: "link") { discovery = DiscoveryRequest() }
+                .accessibilityIdentifier("discovery.open")
+        }
         Section {
             Label("Secure Enclave", systemImage: "key.fill")
             CopyField("Mac ID", local.peerID)
             Button("Export Public Identity…", systemImage: "square.and.arrow.up") { exporting = true }
         } header: {
-            Text("Authorize this Mac")
+            Text("Mac identity")
         } footer: {
-            Text("Send mac.qpeer over a trusted channel. Compare the full Mac ID before granting access on the server.")
+            Text("For file pairing, send mac.qpeer over a trusted channel. Compare the full Mac ID before granting access on the server.")
         }
         commandLineAccess(local)
         if PeerCloud.configured {
@@ -377,12 +382,10 @@ private struct HomeView: View {
                 catch { tunnel.errorMessage = error.localizedDescription }
             }
         }
-        Section("On the server") {
+        Section("Pair with files") {
             CopyField("Authorize this Mac", "qcat peer add mac mac.qpeer")
             CopyField("Example for SSH", "qcat serve --tcp 22=127.0.0.1:22 --export server.qpeer")
             Button("Import Server File…", systemImage: "folder") { importing = true }
-            Button("Paste Server Link…", systemImage: "link") { discovery = DiscoveryRequest() }
-                .accessibilityIdentifier("discovery.open")
         }
         Section("Privacy and testing") { DataUseView() }
     }

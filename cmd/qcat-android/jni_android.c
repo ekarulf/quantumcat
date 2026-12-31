@@ -90,6 +90,24 @@ JNIEXPORT jstring JNICALL METHOD(discover)(JNIEnv *env, jclass type, jstring pee
     return text(env, out, "Could not verify a current server registration.");
 }
 
+JNIEXPORT jlong JNICALL METHOD(newPairing)(JNIEnv *env, jclass type) {return QNewPairing();}
+JNIEXPORT void JNICALL METHOD(requestPairing)(JNIEnv *env, jclass type, jlong id, jbyteArray seed, jstring link) {
+    char buf[MAX_SEED];
+    int len = copySeed(env, seed, buf);
+    const char *s = len && link ? (*env)->GetStringUTFChars(env, link, NULL) : NULL;
+    int ok = s && QRequestPairing(id, buf, len, (char*)s);
+    wipe(buf, sizeof(buf));
+    if (s) (*env)->ReleaseStringUTFChars(env, link, s);
+    if (!ok) invalid(env, "Could not start pairing.");
+}
+JNIEXPORT jstring JNICALL METHOD(pairingCode)(JNIEnv *env, jclass type, jlong id) {
+    return text(env, QPairingResult(id, 0), "Could not verify the pairing invitation.");
+}
+JNIEXPORT jstring JNICALL METHOD(pairingServer)(JNIEnv *env, jclass type, jlong id) {
+    return text(env, QPairingResult(id, 1), "Pairing was not approved.");
+}
+JNIEXPORT void JNICALL METHOD(cancelPairing)(JNIEnv *env, jclass type, jlong id) {QCancelPairing(id);}
+
 // A session keeps only the predicate. Wi-Fi names never cross JNI.
 typedef struct {
     JavaVM *vm;

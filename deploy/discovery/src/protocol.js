@@ -9,6 +9,7 @@ export const minute = 60_000;
 export const lease = 30 * 24 * 60 * minute;
 export const maxBody = 12 * 1024;
 export const context = utf8ToBytes('qcat-discovery-v1');
+const openContext = utf8ToBytes('qcat-pair-open-v1');
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 export function peerID(key) {
@@ -44,6 +45,15 @@ function transportKey(text) {
 export function challenge(secret, origin, id, issued, previous) {
   const input = JSON.stringify([origin,id,issued,previous]);
   return encode(hmac(sha256, secret, utf8ToBytes(input)));
+}
+
+// The one-time invitation stays in the QR fragment. Only its channel
+// commitment and the owner's signature are visible at the directory.
+export function validOpen(signature, publicKey, origin, id, channel, issued) {
+  try {
+    const data = utf8ToBytes(JSON.stringify([origin,id,channel,issued]));
+    return ml_dsa87.verify(decode(signature,4627),data,decode(publicKey,2592),{context:openContext});
+  } catch { return false; }
 }
 
 // Rebuild a fixed, flat ASCII representation. Re-encoding the entire envelope

@@ -238,19 +238,18 @@ private struct HomeView: View {
         .listRowInsets(EdgeInsets())
         .listRowBackground(Color.clear)
         if let local {
-            Section {
+            Section("This device") {
                 identityDetails(local)
-                Text("Send phone.qpeer to your server over a trusted channel. Compare the full ID before authorizing this device.")
-                CopyValue(title: "Run on the server", value: "qcat peer add phone phone.qpeer")
-            } header: {
-                Label("Authorize this device", systemImage: "1.circle.fill")
             }
-            Section {
-                Text("Add --qr to the server command to share a live pairing link, or bring the exported file back to this device.")
-                CopyValue(title: "Example for SSH", value: "qcat serve --tcp 22=127.0.0.1:22 --export server.qpeer")
+            Section("Pair the server") {
+                Text("With qcat serve --discover running, open another terminal on the server and run qcat pair. Scan the two-minute invitation and compare the codes before approving.")
                 importActions
-            } header: {
-                Label("Pair the server", systemImage: "2.circle.fill")
+                DisclosureGroup("Pair with files or a public link") {
+                    Text("Send phone.qpeer over a trusted channel. Compare the full ID before authorizing this device.")
+                    CopyValue(title: "Run on the server", value: "qcat peer add phone phone.qpeer")
+                    Text("Add --qr to the server command to share a public link, or bring the exported file back to this device.")
+                    CopyValue(title: "Example for SSH", value: "qcat serve --tcp 22=127.0.0.1:22 --export server.qpeer")
+                }
             }
         } else {
             Section("Privacy and testing") { DataUseView() }

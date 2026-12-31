@@ -85,6 +85,53 @@ directory accepts no user-supplied hostnames, map URLs, names, client
 lists or service definitions. Discovery and map requests expose source
 IP addresses to the respective operators.
 
+## Interactive pairing
+
+Run `qcat pair` in another terminal using the same configuration as
+`qcat serve --discover`. The printed invitation includes a private
+`#pair=` fragment. Share it only with the device being enrolled. Both
+devices display a code. The server operator must compare the codes and
+approve the request before the server saves the client. Anyone with a
+copy of the invitation can occupy the single slot. If a code differs,
+decline and generate a fresh invitation.
+
+The directory accepts secure WebSocket upgrades at
+`/peer/<FULL_BASE32_ID>/pair` for active records only. Both endpoints
+use the existing write rate limit. Browser requests with an `Origin`
+header are rejected. The native clients send the following headers.
+
+| Header | Value |
+| --- | --- |
+| `Qcat-Pair-Channel` | SHA-256 of the 32-byte invitation secret, encoded as unpadded base64url |
+| `Qcat-Pair-Role` | `server` or `client` |
+| `Qcat-Pair-Issued` | Server only, increasing Unix milliseconds within 30 seconds of directory time |
+| `Qcat-Pair-Signature` | Server only, standard padded base64 signature over the compact UTF-8 JSON array `[origin,id,channel,issued]` using ML-DSA-87 context `qcat-pair-open-v1` |
+
+The array uses the full `qpeer:` ID and a numeric timestamp. The server
+opens one session per active record. One client with the matching channel
+can join that session. The Worker forwards one encrypted binary request
+and one encrypted binary reply, each at most 12 KiB. The endpoints verify
+the messages locally. The Worker closes both sockets after the reply,
+on disconnect, on withdrawal, on registration expiry or after two minutes.
+Reconnects require a new invitation.
+
+The directory sees the server ID, channel, connection addresses, timing
+and message sizes. The invitation secret stays on the endpoints. Only
+the latest accepted opening timestamp is added to the registration row
+to reject replay. WebSocket attachments hold temporary session state
+during hibernation. The Worker does not queue requests, persist messages
+or change relay grants. Normal hourly refreshes need no pairing socket.
+
+The [client and server](../../internal/discovery/pair.go) seal each message
+with AES-256-GCM using the invitation secret, a fresh random nonce and the
+signature context as additional authenticated data. The client signs the
+server link, channel, transport keys, device label, client identity key and
+a fresh 32-byte nonce with ML-DSA-87 under `qcat-pair-request-v1`. The
+displayed code comes from the first eight bytes of the request's SHA-256
+digest interpreted as a big-endian integer modulo one million. The server
+signs the full digest and its decision under `qcat-pair-decision-v1`.
+Only a verified approval for this request completes the client import.
+
 ## Operate the Worker
 
 Run these commands from this directory with a recent Node.js and npm.
@@ -101,8 +148,8 @@ Run `npm run deploy` to publish the configured domain and create the
 SQLite-backed Durable Object namespace. Keep deployment credentials
 outside the repository. Review usage and billing in Cloudflare.
 
-Each existing shard adds a `restartAfter` column to `peers` on first use.
-Older builds that insert four positional values need explicit column
+Each existing shard adds missing `restartAfter` and `lastOpen` columns to
+`peers` on first use. Older builds that use positional inserts need explicit column
 names before they can write to the upgraded table.
 
 The first base32 character chooses one of 32 shards. Each shard allows

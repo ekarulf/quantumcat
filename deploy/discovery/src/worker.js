@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { lease, minute, maxBody, verify, challenge } from './protocol.js';
+import { validUpgrade, openPair, pairMessage, closePair, withdrawPairs, nextPairExpiry } from './pair.js';
 
 const minRefresh = 30 * minute;
 
@@ -53,12 +54,14 @@ export default {
           req.url===env.ORIGIN+'/derpmap.json' && req.method==='GET') {
         return reply(200,JSON.stringify(env.PRIVATE_MAP),{'Content-Type':'application/json'});
       }
-      const id=url.pathname.match(/^\/peer\/([A-Z2-7]{51}[AQ])$/)?.[1];
-      if (!id || req.url!==env.ORIGIN+'/peer/'+id || url.protocol!=='https:') return reply(404);
+      const path=url.pathname.match(/^\/peer\/([A-Z2-7]{51}[AQ])(\/pair)?$/);
+      if (!path || req.url!==env.ORIGIN+path[0] || url.protocol!=='https:') return reply(404);
+      const [,id,pair]=path;
+      if (pair && !validUpgrade(req)) return reply(400);
       const write=req.method==='PUT'||req.method==='DELETE';
       if (!write && !['GET','HEAD'].includes(req.method)) return reply(405);
       if (write && req.headers.get('Content-Type')!=='application/json') return reply(415);
-      const limit=write?env.WRITES:env.READS;
+      const limit=write||pair?env.WRITES:env.READS;
       if (!(await limit.limit({key:req.headers.get('CF-Connecting-IP')||'unknown'})).success)
         return reply(429,null,{'Retry-After':'60'});
       // Bound the number of objects even when callers invent random IDs.
@@ -71,10 +74,13 @@ export class Directory extends DurableObject {
   constructor(ctx,env) {
     super(ctx,env);
     this.sql=ctx.storage.sql;
-    this.sql.exec('CREATE TABLE IF NOT EXISTS peers (id TEXT PRIMARY KEY, nonce TEXT NOT NULL, expires INTEGER NOT NULL, body TEXT, restartAfter INTEGER NOT NULL DEFAULT 0)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS peers (id TEXT PRIMARY KEY, nonce TEXT NOT NULL, expires INTEGER NOT NULL, body TEXT, restartAfter INTEGER NOT NULL DEFAULT 0, lastOpen INTEGER NOT NULL DEFAULT 0)');
     // Existing shards can retain their signed records and outstanding challenges.
     if (!this.sql.exec('SELECT * FROM peers LIMIT 0').columnNames.includes('restartAfter')) {
       this.sql.exec('ALTER TABLE peers ADD COLUMN restartAfter INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!this.sql.exec('SELECT * FROM peers LIMIT 0').columnNames.includes('lastOpen')) {
+      this.sql.exec('ALTER TABLE peers ADD COLUMN lastOpen INTEGER NOT NULL DEFAULT 0');
     }
     this.sql.exec('CREATE INDEX IF NOT EXISTS expiry ON peers(expires)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, secret BLOB NOT NULL)');
@@ -83,22 +89,33 @@ export class Directory extends DurableObject {
     this.secret=new Uint8Array(this.sql.exec('SELECT secret FROM settings WHERE id=1').one().secret);
   }
   async schedule() {
-    const deadline=this.sql.exec('SELECT min(expires) AS deadline FROM peers').one().deadline;
-    if (deadline!==null) await this.ctx.storage.setAlarm(deadline);
+    const expiry=this.sql.exec('SELECT min(expires) AS deadline FROM peers').one().deadline;
+    const deadline=Math.min(expiry??Infinity,nextPairExpiry(this.ctx,Date.now()));
+    if (Number.isFinite(deadline)) await this.ctx.storage.setAlarm(deadline);
   }
   async alarm() {
     this.sql.exec('DELETE FROM peers WHERE expires <= ?',Date.now());
     await this.schedule();
   }
+  webSocketMessage(ws,message) { pairMessage(this.ctx,ws,message); }
+  webSocketClose(ws) { closePair(this.ctx,ws); }
+  webSocketError(ws) { closePair(this.ctx,ws); }
   async fetch(req) {
-    const id='qpeer:'+new URL(req.url).pathname.slice(6);
+    const path=new URL(req.url).pathname;
+    const id='qpeer:'+path.split('/')[2];
     const write=req.method==='PUT'||req.method==='DELETE';
     const raw=write?await read(req):null;
     if (write && raw===null) return reply(413);
     // No await between reading the generation, verifying the proof and
     // consuming the challenge. Concurrent refreshes cannot both win.
     const now=Date.now();
-    const row=this.sql.exec('SELECT nonce,body,expires,restartAfter FROM peers WHERE id=? AND expires>?',id,now).toArray()[0];
+    const row=this.sql.exec('SELECT nonce,body,expires,restartAfter,lastOpen FROM peers WHERE id=? AND expires>?',id,now).toArray()[0];
+    if (path.endsWith('/pair')) {
+      const response=openPair(this.ctx,req.headers,this.env.ORIGIN,id,row,now);
+      if (typeof response==='number') return reply(response);
+      if (req.headers.get('Qcat-Pair-Role')==='server') await this.schedule();
+      return response;
+    }
     const previous=row?.nonce||'';
     if (req.method==='HEAD') {
       return reply(204,null,{'Qcat-Nonce':challenge(this.secret,this.env.ORIGIN,id,now,previous),
@@ -131,8 +148,9 @@ export class Directory extends DurableObject {
     const expires=remove ? Math.max(now+minute,refreshAfter) : r.expires;
     const restarting=row && !row.body;
     const restartAfter=remove ? row.restartAfter : (restarting ? r.issued+minRefresh : 0);
-    this.sql.exec('INSERT OR REPLACE INTO peers (id,nonce,expires,body,restartAfter) VALUES (?,?,?,?,?)',
-      id,r.nonce,expires,remove?null:raw,restartAfter);
+    this.sql.exec('INSERT OR REPLACE INTO peers (id,nonce,expires,body,restartAfter,lastOpen) VALUES (?,?,?,?,?,?)',
+      id,r.nonce,expires,remove?null:raw,restartAfter,row?.lastOpen??0);
+    if (remove) withdrawPairs(this.ctx,id);
     await this.schedule();
     return reply(204);
   }

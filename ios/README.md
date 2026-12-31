@@ -101,6 +101,25 @@ remains available for review and removal.
 
 ## Pair and connect
 
+### Request access with a private invitation
+
+1. Choose **Create Secure Enclave identity** if needed. Keep the server
+   running with `qcat serve --discover` and its usual service flags.
+2. In a second terminal on the server, run `qcat pair`. Keep the resulting
+   two-minute invitation private.
+3. Choose **Scan QR code or paste link** on the phone or tablet. Scan the
+   invitation in QuantumCat or paste the complete link. Tap **Request
+   pairing** to send your public identity and device type to the server
+   in an encrypted request.
+4. Compare the six digits on both screens. Approve in the server terminal
+   only if they match. If the request expires or you cancel, run
+   `qcat pair` again to generate a new invitation.
+5. Compare the full server ID with the server operator, then tap **Pair
+   server** and connect. After approval, cancelling local setup does not
+   revoke the device on the server.
+
+### Exchange public files
+
 1. On the phone, choose **Create Secure Enclave identity**. Use **Share public
    identity** to transfer `phone.qpeer` over a trusted channel. Compare its
    full `PeerID` with the phone before authorizing it on the server. Every
@@ -138,6 +157,9 @@ remains available for review and removal.
 | SOCKS5 client | Use the copied IPv6 host, port 1, no proxy credentials, and proxy-side DNS. TCP CONNECT works for exact `--tcp` destinations and `--allow-target` entries. |
 
 ## Pair by QR code or link
+
+For a two-minute invitation that also requests authorization, follow
+[Request access with a private invitation](#request-access-with-a-private-invitation).
 
 On the server, add `--qr` to `qcat serve` to publish a signed, expiring
 registration and display its link in the terminal. Anyone with the link

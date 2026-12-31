@@ -113,6 +113,10 @@ func run(ctx context.Context, args []string) error {
 		return serve(ctx, source, args)
 	case "qr":
 		return showQR(ctx, source, args)
+	case "pair":
+		return pair(ctx, source, args)
+	case "join":
+		return join(ctx, source, args)
 	case "forward", "socks", "connect":
 		return client(ctx, source, name, args)
 	}
@@ -263,6 +267,9 @@ func editPeers(ctx context.Context, s config.Store, name string, args []string) 
 		if strings.Contains(args[1], "://") {
 			if !strings.HasPrefix(args[1], "https://") {
 				return errors.New("discovery links require HTTPS")
+			}
+			if strings.Contains(args[1], "#pair=") {
+				return errors.New("private invitation: use qcat join NAME and paste the link at the prompt")
 			}
 			return s.AddPeer(args[0], func() (config.Peer, error) {
 				return discovery.Fetch(ctx, args[1])

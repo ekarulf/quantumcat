@@ -166,6 +166,65 @@ installation and ignores helper overrides. Set-ID processes cannot launch the he
 
 ## Pairing and first SSH connection
 
+You can [pair with a one-use invitation](#pair-with-a-one-use-invitation)
+or exchange public files. Both methods leave SSH host key checks and
+login authentication in place.
+
+### Pair with a one-use invitation
+
+On a new server, initialize the identity once. Keep the service running
+with discovery enabled. This example shares SSH on the loopback interface.
+
+```sh
+qcat identity init --name home
+qcat serve --discover --tcp 22=127.0.0.1:22
+```
+
+If the server is already running with `--discover` or `--qr`, keep using it.
+In a second terminal on the server, use the same account and configuration.
+
+```sh
+qcat pair
+```
+
+This opens a two-minute window for one device. To choose a local name
+for the new client in advance, use `qcat pair laptop`. Send the invitation
+only to the intended device. Keep it out of logs and browser history.
+
+* **iPhone or iPad** — Scan the QR code inside QuantumCat.
+* **Mac or Android** — Paste the complete invitation in the server link
+  dialog. In the app, choose **Request pairing**.
+* **Standalone CLI** — Create a client identity once, then paste the
+  invitation at the prompt. The optional device label is shown on the server.
+
+```sh
+qcat identity init --name laptop
+qcat join --device laptop home
+```
+
+Compare all six digits on the client and the server. Press Ctrl-C if
+they differ. Choose a local name in the server terminal or press Enter
+to accept the suggestion. The device label is self-reported. If the
+codes match and you trust the device, enter
+`y` in the server terminal to authorize it for **all published services**.
+Otherwise press Enter to decline. If the invitation expires or either
+side disconnects, start a fresh `qcat pair`. The server reloads grants
+automatically. In the app, review the server ID and finish saving.
+With the standalone CLI, connect using your SSH username.
+
+```sh
+ssh -o 'ProxyCommand=qcat connect home %p' alice@home
+```
+
+Approval saves the client's public identity on the server. Cancelling a
+local import after approval does not revoke access. Use `qcat peer remove`
+with the client's local alias on the server to revoke it. A standalone
+client's peer store also authorizes peers for any services it publishes.
+See [discovery privacy and lifetime](#pair-with-a-qr-code-or-link) before
+publishing. Relay access is managed separately.
+
+### Exchange public files
+
 This example connects a laptop to a server called `my-server` with SSH listening
 on `127.0.0.1:22`. The name is a local alias. Each device keeps its own
 `identity.json`. Exchange only the public `.qpeer` files over an authenticated
@@ -211,6 +270,10 @@ Host my-server
 ```
 
 ## Pair with a QR code or link
+
+For a private invitation that also requests client authorization, use
+[`qcat pair`](#pair-with-a-one-use-invitation). The public links below
+only share the server's published details.
 
 Use discovery to share the server side of a pairing. First authorize the
 client on the server as [above](#pairing-and-first-ssh-connection). Then

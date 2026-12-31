@@ -57,7 +57,7 @@ test('only an independent origin can enable a private map',()=>{
   assert.equal(submit('https://discover.example.org').id,id);
 });
 
-test('Worker enforces one-time challenges, refresh limits, expiry and signed withdrawal',async t=>{
+function environment(t) {
   const dir=resolve('dist');
   // Start with the original schema and advance a local clock. No test hooks
   // or time overrides are present in the deployed Worker.
@@ -75,13 +75,21 @@ test('Worker enforces one-time challenges, refresh limits, expiry and signed wit
       async fetch(req) {
         now ??= realNow();
         now+=Number(req.headers.get('X-Test-Advance')||0);
+        if (req.headers.has('X-Test-Count')) {
+          return Response.json(this.ctx.getWebSockets().filter(ws=>ws.readyState===WebSocket.OPEN).length);
+        }
+        if (req.headers.has('X-Test-Alarm')) {
+          const deadline=await this.ctx.storage.getAlarm();
+          await this.alarm();
+          return Response.json({until:deadline-now});
+        }
         if (!req.headers.has('X-Test-Expire')) return super.fetch(req);
         const id='qpeer:'+new URL(req.url).pathname.slice(6);
         const expiry=this.sql.exec('SELECT expires FROM peers WHERE id=?',id).one().expires;
         const scheduled=await this.ctx.storage.getAlarm();
         now=expiry;
         const status=(await super.fetch(req)).status;
-        await this.alarm();
+          await this.alarm();
         const remaining=this.sql.exec('SELECT count(*) AS n FROM peers').one().n;
         return Response.json({alarmDelta:scheduled-expiry,status,remaining});
       }
@@ -97,6 +105,16 @@ test('Worker enforces one-time challenges, refresh limits, expiry and signed wit
   }));
   t.after(()=>mf.dispose());
   const send=(method,data,path=link)=>mf.dispatchFetch(path,{method,headers:{'Content-Type':'application/json'},body:data,redirect:'manual'});
+  const head=async(advance=0)=>{
+    const r=await mf.dispatchFetch(link,{method:'HEAD',headers:{'X-Test-Advance':String(advance)}});
+    assert.equal(r.status,204);
+    return [+r.headers.get('Qcat-Issued'),r.headers.get('Qcat-Nonce')];
+  };
+  return {mf,head,send};
+}
+
+test('Worker enforces one-time challenges, refresh limits, expiry and signed withdrawal',async t=>{
+  const {mf,head,send}=environment(t);
   await t.test('only root reads redirect to the homepage, without forwarding query parameters',async()=>{
     for (const method of ['GET','HEAD']) {
       for (const path of ['/','/?next=https://example.org/']) {
@@ -109,11 +127,6 @@ test('Worker enforces one-time challenges, refresh limits, expiry and signed wit
     assert.equal((await send('GET',undefined,origin+'/peer/')).status,404);
     assert.equal((await send('GET',undefined,'https://discover.example.org/')).status,404);
   });
-  const head=async(advance=0)=>{
-    const r=await mf.dispatchFetch(link,{method:'HEAD',headers:{'X-Test-Advance':String(advance)}});
-    assert.equal(r.status,204);
-    return [+r.headers.get('Qcat-Issued'),r.headers.get('Qcat-Nonce')];
-  };
   assert.equal((await send('GET')).status,404);
   assert.equal((await send('GET',undefined,link+'?x')).status,404);
   assert.equal((await send('GET',undefined,link.slice(0,-1)+'B')).status,404);
@@ -171,4 +184,162 @@ test('Worker enforces one-time challenges, refresh limits, expiry and signed wit
   const expired=await mf.dispatchFetch(link,{headers:{'X-Test-Expire':'yes'}});
   assert.deepEqual(await expired.json(),{alarmDelta:0,status:404,remaining:0});
   assert.equal((await send('GET')).status,404);
+});
+
+const makeChannel=()=>Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+const clientHeaders=channel=>({
+  Upgrade:'websocket','Qcat-Pair-Role':'client','Qcat-Pair-Channel':channel
+});
+function ownerHeaders(channel,issued,key=keys.secretKey) {
+  const data=Buffer.from(JSON.stringify([origin,id,channel,issued]));
+  return {
+    ...clientHeaders(channel),'Qcat-Pair-Role':'server','Qcat-Pair-Issued':String(issued),
+    'Qcat-Pair-Signature':b64(ml_dsa87.sign(data,key,{context:Buffer.from('qcat-pair-open-v1')}))
+  };
+}
+
+function pairing(t) {
+  const {mf,head,send}=environment(t);
+  const upgrade=headers=>mf.dispatchFetch(link+'/pair',{headers,redirect:'manual'});
+  async function connect(headers) {
+    const res=await upgrade(headers);
+    assert.equal(res.status,101);
+    const ws=res.webSocket;
+    const received=[];
+    const closed=new Promise(resolve=>ws.addEventListener('close',event=>{
+      if (ws.readyState===2) ws.close();
+      resolve(event);
+    }));
+    ws.addEventListener('message',event=>received.push(event.data));
+    ws.accept();
+    return {ws,received,closed};
+  }
+  async function open() {
+    const channel=makeChannel();
+    const [now]=await head(1);
+    const server=await connect(ownerHeaders(channel,now));
+    const client=await connect(clientHeaders(channel));
+    return {server,client,channel};
+  }
+  // When neither side exchanged a data frame, Miniflare's Node adapter
+  // delays its close event. Check both sockets at the Worker instead.
+  async function closed() {
+    for (let i=0;i<30;i++) {
+      const res=await mf.dispatchFetch(link,{headers:{'X-Test-Count':'yes'}});
+      if (await res.json()===0) return;
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    assert.fail('socket still open');
+  }
+  return {mf,head,send,upgrade,connect,open,closed};
+}
+
+test('only the owner of a live record can invite one client for a single exchange',{timeout:8000},async t=>{
+  const {mf,head,send,upgrade,connect}=pairing(t);
+  const channel=makeChannel();
+  const [issued,proof]=await head();
+  const owner=ownerHeaders(channel,issued);
+  const client=clientHeaders(channel);
+  assert.equal((await upgrade(owner)).status,404);
+  assert.equal((await send('PUT',body(issued,proof))).status,204);
+  assert.equal((await send('GET',undefined,link+'/pair')).status,400);
+  assert.equal((await send('DELETE',undefined,link+'/pair')).status,400);
+  assert.equal((await mf.dispatchFetch(link+'/pair?a',{headers:owner})).status,404);
+  assert.equal((await upgrade({...owner,Origin:'https://example.org'})).status,400);
+  assert.equal((await upgrade({...owner,'Qcat-Pair-Role':'client'})).status,400);
+  assert.equal((await upgrade({...owner,'Qcat-Pair-Channel':channel.slice(0,-1)+'B'})).status,400);
+  assert.equal((await upgrade({...owner,'Qcat-Pair-Channel':makeChannel()})).status,403);
+  assert.equal((await upgrade(ownerHeaders(channel,issued,ml_dsa87.keygen().secretKey))).status,403);
+  assert.equal((await upgrade(ownerHeaders(channel,issued-30001))).status,409);
+  assert.equal((await upgrade(ownerHeaders(channel,issued+30001))).status,409);
+  assert.equal((await upgrade(client)).status,404);
+  const a=await connect(owner);
+  assert.equal((await upgrade(ownerHeaders(makeChannel(),issued+1,ml_dsa87.keygen().secretKey))).status,403);
+  assert.equal((await upgrade(ownerHeaders(makeChannel(),issued+1))).status,409);
+  assert.equal((await upgrade(clientHeaders(makeChannel()))).status,404);
+  const b=await connect(client);
+  assert.equal((await upgrade(client)).status,404);
+  const request=crypto.getRandomValues(new Uint8Array(12288));
+  const response=crypto.getRandomValues(new Uint8Array(100));
+  a.ws.addEventListener('message',()=>a.ws.send(response));
+  b.ws.send(request);
+  await Promise.all([a.closed,b.closed]);
+  assert.deepEqual(a.received,[request.buffer]);
+  assert.deepEqual(b.received,[response.buffer]);
+  assert.equal((await upgrade(client)).status,404);
+  assert.equal((await upgrade(owner)).status,409);
+  assert.equal((await send('GET')).status,200);
+});
+
+test('pairing closes both ends on cancellation or invalid frame order and size',{timeout:8000},async t=>{
+  const {send,head,open,upgrade,closed}=pairing(t);
+  assert.equal((await send('PUT',body(...await head()))).status,204);
+  for (const cancel of ['client','server']) {
+    const pair=await open();
+    pair[cancel].ws.close(4001,'local private reason');
+    await closed();
+    assert.equal((await upgrade(clientHeaders(pair.channel))).status,404);
+  }
+  for (const bad of ['text',new Uint8Array(0),new Uint8Array(12289)]) {
+    const {server,client}=await open();
+    client.ws.send(bad);
+    await closed();
+    assert.equal(server.received.length,0);
+  }
+  {
+    const {server,client}=await open();
+    server.ws.send(new Uint8Array([42]));
+    await closed();
+    assert.equal(client.received.length,0);
+  }
+  {
+    const {server,client}=await open();
+    client.ws.send(new Uint8Array([1]));
+    client.ws.send(new Uint8Array([2]));
+    await closed();
+    assert.deepEqual(server.received,[new Uint8Array([1]).buffer]);
+  }
+});
+
+test('pairing respects the two-minute alarm, registration deadline and withdrawal',{timeout:8000},async t=>{
+  const {mf,head,send,upgrade,open,connect,closed}=pairing(t);
+  const alarm=async advance=>{
+    const res=await mf.dispatchFetch(link,{headers:{'X-Test-Advance':String(advance),'X-Test-Alarm':'yes'}});
+    return (await res.json()).until;
+  };
+  const [first,proof]=await head();
+  assert.equal((await send('PUT',body(first,proof))).status,204);
+  {
+    const {channel}=await open();
+    assert.equal(await alarm(2*minute-1),1);
+    assert.equal(await alarm(1),0);
+    await closed();
+    assert.equal((await upgrade(clientHeaders(channel))).status,404);
+    assert.equal(await alarm(0),lease-2*minute-1);
+  }
+  {
+    const {server,client}=await open();
+    // Expiry is enforced even when the scheduler is late.
+    await head(2*minute);
+    client.ws.send(new Uint8Array([1]));
+    await closed();
+    assert.equal(server.received.length,0);
+  }
+  {
+    const {channel}=await open();
+    const [now,nonce]=await head();
+    assert.equal((await send('DELETE',body(now,nonce,{method:'DELETE',expires:now}))).status,204);
+    await closed();
+    assert.equal((await upgrade(clientHeaders(channel))).status,404);
+    assert.equal((await send('PUT',body(...await head()))).status,204);
+    assert.equal((await upgrade(ownerHeaders(channel,now))).status,409);
+  }
+  {
+    const [now]=await head(lease-1000);
+    const channel=makeChannel();
+    await connect(ownerHeaders(channel,now));
+    assert.equal(await alarm(1000),0);
+    await closed();
+    assert.equal((await send('GET')).status,404);
+  }
 });

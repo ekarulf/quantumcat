@@ -10,6 +10,9 @@ enum { QCSign = 1, QCNewKEM, QCDecapsulate, QCDestroyKEM };
 typedef int32_t (*QCKeyOperation)(uintptr_t context, int32_t operation,
     const uint8_t *input, int32_t count, uint8_t *output, int32_t capacity);
 
+// The displayed code is valid only for the duration of this callback.
+typedef void (*QCPairingCode)(uintptr_t context, const char *code);
+
 // Queue one asynchronous operation. Match mobile.RenewalOp. Only writes
 // carry input and the callback must copy it before returning.
 enum { QCRenewalOpen = 1, QCRenewalRead, QCRenewalWrite, QCRenewalClose,
@@ -25,6 +28,14 @@ char *qc_server(const uint8_t *descriptor, int32_t count);
 // Blocking. Look up a full ID at the built-in discovery origin. With a
 // saved descriptor, require the same identity and both transport keys.
 char *qc_discover_server(const char *peerID, const uint8_t *saved, int32_t count);
+// Allocate before starting the blocking join so cancellation can race startup.
+// Call qc_pairing_cancel on dismissal or completion. Callbacks are synchronous
+// and never outlive qc_pairing_join. Only the approved peer is returned.
+uint64_t qc_pairing_begin(void);
+void qc_pairing_cancel(uint64_t handle);
+char *qc_pairing_join(uint64_t handle, const char *invitation, const char *device,
+    const uint8_t *publicKey, int32_t count, uintptr_t context, QCKeyOperation sign,
+    QCPairingCode show);
 // Only allow an unsigned qcat-handshake-client-v1 message for this pairing.
 int32_t qc_check_client_hello(const uint8_t *msg, int32_t count, const char *localID, const char *serverID);
 char *qc_open(const char *path, const char *peerID, const char *identityID,
