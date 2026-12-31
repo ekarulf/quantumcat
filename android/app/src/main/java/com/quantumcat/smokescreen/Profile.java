@@ -276,8 +276,20 @@ final class Profile {
         return new Selection(false, json);
     }
 
-    static synchronized void save(Context context, String servers) throws IOException {
-        if (selection(context).managed || TunnelService.running(context)) {
+    static void save(Context context, String servers) throws IOException {
+        save(context, servers, null);
+    }
+
+    static void appendApproved(Context context, String previous, String descriptor) throws IOException {
+        save(context, DiscoveryLink.append(previous, descriptor), previous);
+    }
+
+    // Pairing can take two minutes. Recheck the snapshot under the same lock
+    // as the write so a late approval cannot overwrite another server change.
+    private static synchronized void save(Context context, String servers, String expected) throws IOException {
+        Selection current = selection(context);
+        if (current.managed || TunnelService.running(context)
+                || (expected != null && !expected.equals(current.json))) {
             throw new IOException("Server settings locked");
         }
         requireArray(servers);

@@ -26,6 +26,8 @@
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>QuantumCat connects directly to your paired computer when it is on the same network.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Scan a server’s pairing QR code. Camera images stay on this device.</string>
     <key>QCatAppGroup</key>
     <string>$(QCAT_APP_GROUP)</string>
     <key>QCatCloudContainer</key>

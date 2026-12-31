@@ -71,6 +71,8 @@ private struct HomeView: View {
     @State private var loadError: String?
     @State private var rejectedPin: RejectedServerPin?
     @State private var candidate: Peer?
+    @State private var discovery: DiscoveryRequest?
+    @State private var discoveredServer: DiscoveryResult?
     @State private var importing = false
     @State private var exporting = false
     @State private var approval: ConnectionApproval?
@@ -91,7 +93,7 @@ private struct HomeView: View {
             .overlay { if loaded && (working || tunnel.busy) { ProgressView().controlSize(.large) } }
             .modifier(PeerSyncLifecycle(sync: peerSync, servers: loaded && loadError == nil && local != nil ? servers : nil))
             .task(id: phase) {
-                guard phase == .active, candidate == nil, !importing, !exporting else { return }
+                guard phase == .active, candidate == nil, discovery == nil, !importing, !exporting else { return }
                 await reload()
             }
             .onReceive(NotificationCenter.default.publisher(for: .NEVPNStatusDidChange)) {
@@ -113,6 +115,9 @@ private struct HomeView: View {
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
                 Task { await review(result) }
+            }
+            .sheet(item: $discovery, onDismiss: reviewDiscovery) { request in
+                DiscoveryLinkView(request: request) { discoveredServer = $0 }
             }
             .sheet(item: $candidate) { peer in
                 VerificationView(peer: peer) {
@@ -250,8 +255,12 @@ private struct HomeView: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            Button("Add Server…", systemImage: "plus") { importing = true }
-                .keyboardShortcut("o").frame(maxWidth: .infinity, alignment: .leading).padding()
+            Menu("Add Server", systemImage: "plus") {
+                Button("Import Server File…", systemImage: "folder") { importing = true }
+                    .keyboardShortcut("o")
+                Button("Paste Server Link…", systemImage: "link") { discovery = DiscoveryRequest() }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding()
         }
     }
 
@@ -350,14 +359,19 @@ private struct HomeView: View {
     }
 
     @ViewBuilder private func identity(_ local: Peer) -> some View {
+        Section("Pair with an invitation") {
+            Text("With qcat serve --discover running, open another terminal on the server and run qcat pair. Paste the two-minute invitation here. If all six digits match, approve on both devices.")
+            Button("Paste Server Link…", systemImage: "link") { discovery = DiscoveryRequest() }
+                .accessibilityIdentifier("discovery.open")
+        }
         Section {
             Label("Secure Enclave", systemImage: "key.fill")
             CopyField("Mac ID", local.peerID)
             Button("Export Public Identity…", systemImage: "square.and.arrow.up") { exporting = true }
         } header: {
-            Text("Authorize this Mac")
+            Text("Mac identity")
         } footer: {
-            Text("Send mac.qpeer over a trusted channel. Compare the full Mac ID before granting access on the server.")
+            Text("For file pairing, send mac.qpeer over a trusted channel. Compare the full Mac ID before granting access on the server.")
         }
         commandLineAccess(local)
         if PeerCloud.configured {
@@ -368,7 +382,7 @@ private struct HomeView: View {
                 catch { tunnel.errorMessage = error.localizedDescription }
             }
         }
-        Section("On the server") {
+        Section("Pair with files") {
             CopyField("Authorize this Mac", "qcat peer add mac mac.qpeer")
             CopyField("Example for SSH", "qcat serve --tcp 22=127.0.0.1:22 --export server.qpeer")
             Button("Import Server File…", systemImage: "folder") { importing = true }
@@ -464,6 +478,10 @@ private struct HomeView: View {
         }
         Section("Pairing") {
             CopyField("Server ID", peer.peerID)
+            Button("Show Server QR Code…", systemImage: "qrcode") {
+                discovery = DiscoveryRequest(server: peer)
+            }
+            .accessibilityIdentifier("discovery.share")
             RenamePeerButton(peer: peer) { alias in
                 servers = try await tunnel.edit(peer, change: .rename(alias), servers: servers, local: local)
             }
@@ -537,6 +555,20 @@ private struct HomeView: View {
         if let local { await tunnel.refresh(servers: loadError == nil ? servers : nil, local: local) }
     }
 
+    private func reviewDiscovery() {
+        defer { discoveredServer = nil }
+        guard let discoveredServer, let local, loaded, loadError == nil else { return }
+        do {
+            switch discoveredServer {
+            case .approvedInvitation(let peer):
+                try checkNewServer(peer, local: local)
+                Task { await pair(peer) }
+            case .review(let peer):
+                try review(peer, local: local)
+            }
+        } catch { tunnel.errorMessage = error.localizedDescription }
+    }
+
     private func review(_ result: Result<URL, Error>) async {
         guard !working, let local else { return }
         working = true
@@ -548,12 +580,16 @@ private struct HomeView: View {
         } catch { tunnel.errorMessage = "Couldn’t import this server. \(error.localizedDescription)" }
     }
 
-    private func review(_ peer: Peer, local: Peer) throws {
+    private func checkNewServer(_ peer: Peer, local: Peer) throws {
         guard peer.peerID != local.peerID else { throw QCatError("Choose a server file from another device.") }
         guard !servers.contains(where: { $0.peerID == peer.peerID || $0.address == peer.address }) else {
             throw QCatError("This server identity or IPv6 address is already paired.")
         }
         _ = try OnDemand(servers: servers + [peer])
+    }
+
+    private func review(_ peer: Peer, local: Peer) throws {
+        try checkNewServer(peer, local: local)
         candidate = peer
     }
 

@@ -6,8 +6,9 @@ import NetworkExtension
 // Keychain or change the Mac's DNS and network configuration in these tests.
 @main
 struct OnDemandTests {
-    static func main() throws {
+    static func main() async throws {
         PeerDNSTests.run()
+        try await checkDiscoveryLinks()
         try checkConnectionReports()
         checkPingHistory()
         let mini = Peer(name: "MiNi", peerID: "qpeer:" + String(repeating: "A", count: 52),

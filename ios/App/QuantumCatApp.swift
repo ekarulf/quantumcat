@@ -59,6 +59,8 @@ private struct HomeView: View {
     private var connectionAction: ConnectionApproval.Action { tunnel.idle ? .start : .add }
     @State private var candidate: Candidate?
     @State private var picking = false
+    @State private var discovery: DiscoveryRequest?
+    @State private var discoveredServer: DiscoveryResult?
     @State private var approval: ConnectionApproval?
     @State private var removing = false
     @State private var working = false
@@ -153,16 +155,12 @@ private struct HomeView: View {
                     }
                 }
             }
+            .sheet(item: $discovery, onDismiss: reviewDiscovery) { request in
+                DiscoveryLinkView(request: request) { discoveredServer = $0 }
+            }
             .sheet(item: $candidate, onDismiss: { Task { await reload() } }) { pending in
                 VerificationView(server: pending.peer) {
-                    do {
-                        try Pairing.saveServer(pending.peer)
-                        updateServers(servers + [pending.peer])
-                        focusID = pending.peer.peerID
-                        adding = false
-                    } catch {
-                        tunnel.errorMessage = "Couldn’t save this server. \(error.localizedDescription)"
-                    }
+                    save(pending.peer)
                     candidate = nil
                 }
             }
@@ -233,19 +231,18 @@ private struct HomeView: View {
         .listRowInsets(EdgeInsets())
         .listRowBackground(Color.clear)
         if let local {
-            Section {
+            Section("This device") {
                 identityDetails(local)
-                Text("Send phone.qpeer to your server over a trusted channel. Compare the full ID before authorizing this device.")
-                CopyValue(title: "Run on the server", value: "qcat peer add phone phone.qpeer")
-            } header: {
-                Label("Authorize this device", systemImage: "1.circle.fill")
             }
-            Section {
-                Text("Publish the services you want, then bring the exported file back to this device.")
-                CopyValue(title: "Example for SSH", value: "qcat serve --tcp 22=127.0.0.1:22 --export server.qpeer")
+            Section("Pair the server") {
+                Text("With qcat serve --discover running, open another terminal on the server and run qcat pair. Scan the two-minute invitation. If all six digits match, approve on both devices.")
                 importActions
-            } header: {
-                Label("Pair the server", systemImage: "2.circle.fill")
+                DisclosureGroup("Pair with files or a public link") {
+                    Text("Send phone.qpeer over a trusted channel. Compare the full ID before authorizing this device.")
+                    CopyValue(title: "Run on the server", value: "qcat peer add phone phone.qpeer")
+                    Text("Add --qr to the server command to share a public link, or bring the exported file back to this device.")
+                    CopyValue(title: "Example for SSH", value: "qcat serve --tcp 22=127.0.0.1:22 --export server.qpeer")
+                }
             }
         } else {
             Section("Privacy and testing") { DataUseView() }
@@ -275,6 +272,10 @@ private struct HomeView: View {
     }
 
     @ViewBuilder private var importActions: some View {
+        Button { discovery = DiscoveryRequest() } label: {
+            Label("Scan QR code or paste link", systemImage: "qrcode.viewfinder")
+        }
+        .accessibilityIdentifier("discovery.open")
         Button { picking = true } label: {
             Label("Import server.qpeer", systemImage: "folder")
         }
@@ -282,12 +283,16 @@ private struct HomeView: View {
             guard let text = strings.first else { return }
             do {
                 guard text.utf8.count <= Candidate.limit else { throw CocoaError(.fileReadTooLarge) }
+                if let link = DiscoveryLink(text: text) {
+                    discovery = DiscoveryRequest(text: link.text)
+                    return
+                }
                 try review(Data(text.utf8))
             } catch {
                 tunnel.errorMessage = "Paste the public server descriptor. \(error.localizedDescription)"
             }
         }
-        .accessibilityLabel("Paste server descriptor")
+        .accessibilityLabel("Paste server descriptor or pairing link")
     }
 
     @ViewBuilder private func identityDetails(_ local: Peer) -> some View {
@@ -345,7 +350,7 @@ private struct HomeView: View {
             .buttonStyle(.bordered)
 
             DisclosureGroup(isExpanded: $adding) {
-                Text("Authorize this device on the new server, then import its public .qpeer file.")
+                Text("Authorize this device on the new server, then use its QR code, link or public .qpeer file.")
                     .font(.footnote).foregroundStyle(.secondary)
                 ShareLink(item: PublicDescriptor(data: local.descriptor), preview: SharePreview("phone.qpeer")) {
                     Label("Share public identity", systemImage: "square.and.arrow.up")
@@ -456,6 +461,10 @@ private struct HomeView: View {
                 identityDetails(local)
                 CopyValue(title: "Server ID", value: server.peerID)
                     .accessibilityIdentifier("server.peerID")
+                Button("Show server QR code", systemImage: "qrcode") {
+                    discovery = DiscoveryRequest(server: server)
+                }
+                .accessibilityIdentifier("discovery.share")
                 RenamePeerButton(peer: server) { alias in
                     updateServers(try await tunnel.edit(server, change: .rename(alias), servers: servers, local: local))
                 }
@@ -556,17 +565,47 @@ private struct HomeView: View {
         }
     }
 
-    private func review(_ data: Data) throws {
-        let peer = try Pairing.parseServer(data)
+    private func reviewDiscovery() {
+        defer { discoveredServer = nil }
+        guard let discoveredServer, loaded, local != nil, loadError == nil else { return }
+        switch discoveredServer {
+        case .approvedInvitation(let peer):
+            guard canAddServer(peer) else { return }
+            save(peer)
+            Task { await reload() }
+        case .review(let peer):
+            do { try review(peer.descriptor) }
+            catch { tunnel.errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func canAddServer(_ peer: Peer) -> Bool {
         guard peer.peerID != local?.peerID else {
             tunnel.errorMessage = "Choose the server’s identity instead of this device’s identity."
-            return
+            return false
         }
         guard !servers.contains(where: { $0.peerID == peer.peerID || $0.address == peer.address }) else {
             tunnel.errorMessage = "This server identity or IPv6 address is already paired."
-            return
+            return false
         }
+        return true
+    }
+
+    private func review(_ data: Data) throws {
+        let peer = try Pairing.parseServer(data)
+        guard canAddServer(peer) else { return }
         candidate = Candidate(peer: peer)
+    }
+
+    private func save(_ peer: Peer) {
+        do {
+            try Pairing.saveServer(peer)
+            updateServers(servers + [peer])
+            focusID = peer.peerID
+            adding = false
+        } catch {
+            tunnel.errorMessage = "Couldn’t save this server. \(error.localizedDescription)"
+        }
     }
 }
 

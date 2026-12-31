@@ -28,6 +28,12 @@ public final class PilotCheck extends Instrumentation {
         Context c = getTargetContext();
         try {
             if (!c.getPackageName().endsWith(".pilot.debug")) throw new AssertionError("debug only");
+            if ("discovery".equals(mode)) {
+                DiscoveryLinkCheck.checkBridge();
+                result.putString("discovery", "Canonical link and local JNI checks passed");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if ("wifiBridge".equals(mode)) {
                 WifiBridgeCheck.run(c);
                 result.putString("wifiBridge", "JNI shared device approval, exclusion, revocation and shutdown passed");

@@ -11,7 +11,7 @@ for tool in tamarin-prover maude; do
     fi
 done
 
-for theory in Handshake Replay Lifecycle Renewal RenewalClient Relay Mesh; do
+for theory in Handshake Replay Lifecycle Renewal RenewalClient Relay Mesh Pairing PairingWindow; do
     file="$theory.spthy"
     log="$logs/$theory.log"
     echo "Verifying $file"

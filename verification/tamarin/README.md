@@ -1,6 +1,7 @@
-# Quantumcat bootstrap v1 and qrelay in Tamarin
+# QuantumCat pairing, bootstrap v1 and qrelay in Tamarin
 
-Three models check the [v1 protocol](../../PROTOCOL.md), two check
+Two models check [interactive pairing](#interactive-pairing),
+three check the [v1 protocol](../../PROTOCOL.md), two check
 [renewal over SOCKS5](#renewal-over-socks5) and two check
 [qrelay](../../cmd/qrelay/README.md) forwarding and its optional mesh.
 Each theory has its own state and proofs. The links between them are modeling
@@ -30,6 +31,89 @@ that theory. An `exists-trace` result shows that at least one specified executio
 is possible. Witnesses check that important paths are reachable. They give no
 guarantee that an exchange will finish on a network that can drop traffic.
 See the [Tamarin guide to trace properties](https://tamarin-prover.com/manual/master/book/007_property-specification.html).
+
+## Interactive pairing
+
+[Pairing.spthy](Pairing.spthy) follows the
+[endpoint protocol](../../internal/discovery/pair.go) and the
+[terminal decision](../../cmd/qcat/pair.go). An operator opens a fresh
+invitation for a registered server. A trusted scan or paste supplies the
+intended server ID and invitation secret. Multiple clients can receive
+the same invitation. The network controls delivery, including replay
+and concurrency. It sees the signed public descriptor, channel and opening
+proof. Either signing key and the invitation can leak independently.
+
+Compare all six digits on the client and the server. If they match, the
+client user chooses **Codes match** and the server operator approves the
+request. Either person can go first. If the codes differ or one screen
+is unavailable, cancel. This applies to scanned and pasted private
+invitations, including `qcat join`.
+
+| Event | What it represents |
+| --- | --- |
+| `Requested` | The client verified the published transport keys and signed a request with a fresh nonce. |
+| `Displayed` | The server checked the client signature, channel, server ID and both transport keys before showing the prompt. |
+| `Confirmed` | The client user explicitly confirmed the code comparison for this request. The client signed the full request digest and sent the encrypted confirmation. |
+| `Approved` | The operator explicitly approved the displayed request under a locally chosen name. |
+| `CheckedConfirmation` | The server decrypted the confirmation under the invitation key and verified the signature with the requesting client's key. |
+| `Granted` | The server committed the authorization after both operator approval and confirmation verification. |
+| `Accepted` | The client verified the signed affirmative decision against its request digest and the digest of its exact encrypted confirmation. |
+| `Pinned` | The client saved the server locally. |
+
+The opening proof uses v1. The request, confirmation and decision each
+use a distinct v2 signature context. The confirmation frame includes a
+fresh public IV. The server signs the hash of that complete frame in its
+approval. A denial can be issued immediately and carries no confirmation
+hash. `SavePin` can follow `VerifyDecision` immediately. The proofs assume
+the user obtained the invitation from the intended server and require no
+additional manual server ID check. Public links, public QR codes and
+`.qpeer` imports follow separate verification flows outside this model.
+
+The lemmas check the origin of signed transport keys and requests,
+invitation secrecy until disclosure, one grant per invitation and one
+pin per request. The stored alias must be the one the operator chose
+for this client. The client-supplied label remains in the signed request.
+
+* A grant always needs an explicit operator choice and a verified client
+  confirmation for the same request. Anyone with a copied invitation may
+  submit a request under their own key. A grant for a modeled device
+  without its user's confirmation requires disclosure of both the
+  device's signing key and the invitation secret.
+* A pin always needs the client's explicit choice. Unless the server
+  signing key was compromised, a pin also requires the server to have
+  checked the exact confirmation frame sent by this client and then
+  granted access.
+* An aborted window cannot grant access. Cancelling the client comparison
+  prevents a pin for that request. A later failure to save the pin leaves
+  an already committed server grant in place.
+
+Witnesses cover both orders of the two choices, cancellation after the
+operator approves, refusal before or after the client confirms, and a
+server grant that survives cancellation of the client's final save.
+
+The screen events compare the complete digest used to compute the
+displayed code. The model makes no inference from equality of six
+digits. It does not quantify guessing, code collisions, human mistakes
+or substitution of a QR code or pasted link. Each user can choose
+independently. The model uses ideal signatures, hashing and tagged encryption,
+one origin and a fixed transport descriptor per server. It abstracts
+registration validation, the clock and the final store write. Revocation
+after a grant is a separate lifecycle concern.
+
+[PairingWindow.spthy](PairingWindow.spthy) models the
+[Worker](../../deploy/discovery/src/pair.js) during one registration
+interval. It treats a valid owner proof and fresh opening timestamp as a
+single-use permit. The channel is public and the frames are opaque.
+Linear socket states allow a single client to send one request and at
+most one subsequent confirmation. The server can send a single reply
+after the request, including an early denial. The endpoints enforce the
+confirmation requirement for positive decisions. Disconnect, expiry and
+withdrawal close the window. The deadline is a state transition,
+independent of alarm delivery. Witnesses cover both reply paths,
+disconnection after a request, expiry after a confirmation and opening
+a new window after expiry. The model assumes serialized state
+changes and omits timestamp arithmetic, frame sizes and network delivery.
+The endpoint proofs do not depend on the Worker enforcing these limits.
 
 ## Handshake and key disclosure
 

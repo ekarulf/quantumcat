@@ -166,6 +166,81 @@ installation and ignores helper overrides. Set-ID processes cannot launch the he
 
 ## Pairing and first SSH connection
 
+You can [pair with a one-use invitation](#pair-with-a-one-use-invitation)
+or exchange public files. Both methods leave SSH host key checks and
+login authentication in place.
+
+### Pair with a one-use invitation
+
+On a new server, initialize the identity once. Keep the service running
+with discovery enabled. This example shares SSH on the loopback interface.
+
+```sh
+qcat identity init --name home
+qcat serve --discover --tcp 22=127.0.0.1:22
+```
+
+If the server is already running with `--discover` or `--qr`, keep using it.
+In a second terminal on the server, use the same account and configuration.
+
+```sh
+qcat pair
+```
+
+This opens a two-minute window for one device. To choose a local name
+for the new client in advance, use `qcat pair laptop`. Scan the invitation
+directly from the intended server or get the complete link from its
+operator over a trusted, private channel. Keep it out of logs and browser
+history.
+
+* **Scan** — On iPhone or iPad, choose **Scan QR code or paste link** in
+  QuantumCat. Tap **Scan QR code**, scan the invitation, then tap
+  **Request pairing**.
+* **Paste** — On Mac, Android, iPhone or iPad, paste the entire private
+  link, including `#pair=`, and choose **Request pairing**.
+* **Standalone CLI** — Create a client identity once, then paste the
+  invitation at the prompt. The optional device label is shown on the server.
+
+```sh
+qcat identity init --name laptop
+qcat join --device laptop home
+```
+
+Compare all six digits on the client and the server. Cancel if any digit
+differs. If they match, confirm on **both devices**, in either order.
+
+* **Client** — Choose **Codes match** in the app or enter `y` at the
+  interactive `qcat join` prompt.
+* **Server** — Choose a local name or press Enter to accept the suggestion.
+  The device label is self-reported. Enter `y` to allow this device to
+  access **all published services**, or press Enter to decline.
+
+The server waits for both confirmations before granting access. Both
+devices must support this flow. If either side uses an older invitation
+protocol, update both before trying again. Existing pairings still work.
+
+Whether you scan or paste a private invitation, the app or `qcat join`
+verifies the server's signed approval for this request and saves the server
+automatically. [Public links and QR codes](#pair-with-a-qr-code-or-link)
+and [`.qpeer` files](#exchange-public-files) still require a full server ID
+comparison.
+
+With the standalone CLI, connect using your SSH username.
+
+```sh
+ssh -o 'ProxyCommand=qcat connect home %p' alice@home
+```
+
+After both confirmations, a lost reply or local save failure can leave the
+server grant in place. Check the server before retrying. To revoke access,
+run `qcat --app=false peer remove ALIAS` in the server's configuration,
+replacing `ALIAS` with the local name you chose for the client. A standalone
+client's peer store also authorizes peers for any services it publishes.
+See [discovery privacy and lifetime](#pair-with-a-qr-code-or-link) before
+publishing. Relay access is managed separately.
+
+### Exchange public files
+
 This example connects a laptop to a server called `my-server` with SSH listening
 on `127.0.0.1:22`. The name is a local alias. Each device keeps its own
 `identity.json`. Exchange only the public `.qpeer` files over an authenticated
@@ -209,6 +284,64 @@ Host my-server
     User alice
     ProxyCommand qcat connect my-server %p
 ```
+
+## Pair with a QR code or link
+
+For a private invitation that also requests client authorization, use
+[`qcat pair`](#pair-with-a-one-use-invitation). The public links below
+only share the server's published details.
+
+Use discovery to share the server side of a pairing. First authorize the
+client on the server as [above](#pairing-and-first-ssh-connection). Then
+add `--qr` to your usual server command.
+
+```sh
+qcat serve --qr --tcp 22=127.0.0.1:22
+```
+
+After registration, the server prints a link and QR code to stderr. The
+public descriptor still goes to stdout. Use `--discover` for just the link.
+To show the code again, run `qcat qr` in another terminal with the same
+configuration. To share an existing pairing, run `qcat qr my-server`.
+Both commands verify the live record against the saved keys.
+
+Scan in the [iOS app](ios/README.md#pair-by-qr-code-or-link) or paste the
+link in [macOS](macos/README.md#pair-by-link-or-share-a-qr-code),
+[iOS](ios/README.md#pair-by-qr-code-or-link) or
+[Android](android/README.md#pair-with-a-discovery-link). On another
+computer, copy the server's entire link into the following command.
+For every public link, including one scanned as a QR code, compare the full
+ID with the operator's `qcat identity show` over a trusted channel before
+adding the peer.
+
+```sh
+qcat peer add my-server 'https://discover.qcat.dev/peer/<FULL_BASE32_ID>'
+```
+
+**Discovery is opt-in and public.** Anyone with the ID can look up the
+server's public keys and relay region. The directory sees the ID and
+requester's IP address. The relay map provider also sees lookup requests.
+Keep the link out of public logs if you want to limit who sees it.
+
+The server publishes at startup and signs an hourly refresh. A clean
+shutdown attempts to withdraw the record immediately. If the server loses
+power or connectivity, its public record stays available for up to 30 days
+after the last refresh. A listing alone does not mean the server is online.
+
+Discovery accepts a refresh or route change at most once every 30 minutes
+per server. It allows one quick restart after a signed withdrawal. If you
+restart repeatedly, the server keeps running and retries publication after
+the displayed delay. If a crash left the same keys and route listed, the
+server can verify that record and show its QR code immediately.
+
+The client saves a local pairing and keeps using it even if the record
+expires or the directory goes offline. Remove the client from the server
+to revoke its pairing.
+
+The default directory supports the public Tailcat map and the
+[qcat.dev map](https://qcat.dev/derpmap.json). Relay admission is separate.
+For private relay maps, use a public descriptor file or
+[host a discovery service](deploy/discovery/README.md#private-relay-maps).
 
 ## Mosh, forwarding, and SOCKS5
 

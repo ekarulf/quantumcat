@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "qcat-discovery",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-15",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "routes": [{ "pattern": "discover.qcat.dev", "custom_domain": true }],
+  "vars": {
+    "ORIGIN": "https://discover.qcat.dev",
+    "REGIONS": { "tailcat": [301, 302, 303, 304], "qcat": [901, 902, 903, 904] }
+  },
+  "ratelimits": [
+    {"name":"READS","namespace_id":"804201","simple":{"limit":120,"period":60}},
+    {"name":"WRITES","namespace_id":"804202","simple":{"limit":60,"period":60}}
+  ],
+  "durable_objects": { "bindings": [ { "name": "DIRECTORY", "class_name": "Directory" } ] },
+  "migrations": [{ "tag":"v1","new_sqlite_classes":["Directory"] }]
+}

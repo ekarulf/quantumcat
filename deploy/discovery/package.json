@@ -1,0 +1,19 @@
+{
+  "name": "qcat-discovery",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "deploy": "wrangler deploy",
+    "pretest": "wrangler deploy --dry-run --outdir dist"
+  },
+  "dependencies": {
+    "@noble/curves": "2.5.2",
+    "@noble/hashes": "2.5.1",
+    "@noble/post-quantum": "0.8.1"
+  },
+  "devDependencies": {
+    "miniflare": "5.20260925.0-alpha",
+    "wrangler": "4.141.0"
+  }
+}

@@ -101,6 +101,33 @@ remains available for review and removal.
 
 ## Pair and connect
 
+### Request access with a private invitation
+
+1. Choose **Create Secure Enclave identity** if needed. Keep the server
+   running with `qcat serve --discover` and its usual service flags.
+2. In a second terminal on the server, run `qcat pair`. Keep the resulting
+   two-minute invitation private.
+3. Choose **Scan QR code or paste link** on the phone or tablet. Tap
+   **Scan QR code** to scan the invitation directly from the intended
+   server terminal, or paste the entire link including `#pair=` from a
+   trusted, private channel. Tap **Request pairing** to send your public
+   identity and device type to the server in an encrypted request.
+4. Compare all six digits on both screens. If they differ, tap **Cancel**
+   or press Ctrl-C on the server. Run `qcat pair` again after a cancellation
+   or timeout.
+5. If the codes match and you trust the device, tap **Codes match** in
+   the app. In the server terminal, name the device and enter `y`. Either
+   side can confirm first. The server grants access to all published
+   services only after both sides confirm.
+6. QuantumCat verifies the server's signed approval for this request and
+   saves the server automatically. Tap **Connect** when you're ready.
+
+After approval, cancelling local setup leaves the server's grant in place.
+To revoke access, run `qcat --app=false peer remove ALIAS` in the server's
+configuration, replacing `ALIAS` with the local name you chose for the device.
+
+### Exchange public files
+
 1. On the phone, choose **Create Secure Enclave identity**. Use **Share public
    identity** to transfer `phone.qpeer` over a trusted channel. Compare its
    full `PeerID` with the phone before authorizing it on the server. Every
@@ -121,7 +148,8 @@ remains available for review and removal.
    qcat serve --tcp 22=127.0.0.1:22 --tcp 18080=127.0.0.1:8080 --export server.qpeer
    ```
 
-4. Import the public server file on the phone or paste its JSON. Compare
+4. Import the public server file on the phone, paste its JSON or use a
+   [pairing QR code](#pair-by-qr-code-or-link). Compare
    the **entire** server ID with `qcat identity show` on the server over an
    independent channel. Confirm the pairing and tap **Connect**. iOS asks
    permission to add the VPN configuration. This can affect another active VPN.
@@ -135,6 +163,34 @@ remains available for review and removal.
 | Safari | Open `http://[address]:18080/` with the copied IPv6 address between the brackets. |
 | UDP app | Publish a UDP service, for example with `--udp 1053=127.0.0.1:53` for a test DNS server. Use the copied host and UDP port 1053. |
 | SOCKS5 client | Use the copied IPv6 host, port 1, no proxy credentials, and proxy-side DNS. TCP CONNECT works for exact `--tcp` destinations and `--allow-target` entries. |
+
+## Pair by QR code or link
+
+For a two-minute invitation that also requests authorization, follow
+[Request access with a private invitation](#request-access-with-a-private-invitation).
+
+On the server, add `--qr` to `qcat serve` to publish a signed, expiring
+registration and display its link in the terminal. Anyone with the link
+can look up the server's public details while it keeps the registration
+active. Leave the server running.
+
+1. Choose **Scan QR code or paste link** under **Pair the server** or
+   **Add server**. Tap **Scan QR code** on supported devices or paste the
+   complete `https://discover.qcat.dev/peer/…` link. The camera reads
+   the code locally.
+2. Review the ID and tap **Check server**. This sends the server ID to
+   the discovery service. QuantumCat verifies the signature and expiry
+   and obtains the relay addresses from the provider's map.
+3. Compare the entire ID with the server over a trusted channel, even if
+   you scanned the public QR code. Confirm the pairing only if the IDs
+   match. Each device needs its own server authorization.
+   Use **Rename Locally** to choose a more memorable name.
+
+For an existing pairing, open **Pairing details → Show server QR code**.
+Choose **Check and show QR code** to verify that the registered server
+still matches your saved keys. The app never publishes your pairings or
+device identity to discovery. Use the file flow for offline pairing or
+other discovery domains. Saved pairings keep working when a link expires.
 
 ## VPN On Demand
 
@@ -203,9 +259,9 @@ SSH host verification in the client.
 
 ## Connect to several servers
 
-1. Open **Add server**. Share the same public phone identity with the new
-   server and authorize it there. Import or paste that server's descriptor
-   and verify its full ID separately. Existing pairings remain available.
+1. Open **Add server** and [use a private invitation](#request-access-with-a-private-invitation)
+   or [exchange public files](#exchange-public-files). Existing pairings
+   remain available.
 2. Tap a name and choose **Connect** in that server's details. Confirm its
    hostname. To add a second server, tap its name and repeat. **Connect All**
    connects the remaining servers. Starting the VPN from Settings uses the
@@ -213,7 +269,8 @@ SSH host verification in the client.
 3. Tap a name to see its details without changing the connection. Tap the
    address to copy it or expand **SOCKS5 proxy** or **Pairing details**.
    Two SSH servers can both use port 22 because their addresses differ.
-   Short IDs distinguish matching names. Verify the full ID when pairing.
+   Short IDs distinguish matching names. Verify the full ID when importing
+   public links, public QR codes or files.
 
 **Disconnect** closes just the displayed server's session. The other servers
 keep their routes and open connections. Disconnecting the last server or

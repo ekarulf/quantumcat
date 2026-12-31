@@ -1,0 +1,128 @@
+theory PairingWindow
+begin
+
+/*
+ * One live registration interval per fresh s, with any number of
+ * invitations. ValidateOwner abstracts checking the signed opening
+ * headers. The linear permit and fresh t model the lastOpen check
+ * for one accepted issue time. No timestamp arithmetic or key model.
+ *
+ * Socket is the atomic Worker state for the two hibernating sockets.
+ * Public channel names allow any client to race for the invitation.
+ * Frames are opaque. Events describe forwarding, not delivery.
+ * Expiry is a linear transition at the deadline, even if the alarm
+ * runs late. Disconnect includes malformed and out-of-order messages.
+ */
+
+rule Register:
+  [ Fr(~s) ] --> [ !Registration(~s), Idle(~s) ]
+
+rule ValidateOwner:
+  [ !Registration(s), Fr(~t) ]
+  --[ Validated(s,~t,$channel) ]->
+  [ Permit(s,~t,$channel) ]
+
+rule Open:
+  [ Idle(s)[-,no_precomp], Permit(s,t,k) ]
+  --[ Opened(s,t,k), Step(t) ]->
+  [ Socket(s,t,k,'waiting') ]
+
+rule Join:
+  [ Socket(s,t,$channel,'waiting'), Fr(~c) ]
+  --[ Joined(s,t,$channel,~c), Step(t) ]->
+  [ Socket(s,t,$channel,<'joined',~c>) ]
+
+rule ForwardRequest:
+  [ Socket(s,t,k,<'joined',c>) ]
+  --[ Request(s,t,k,c,$m), Step(t) ]->
+  [ Socket(s,t,k,<'requested',c>) ]
+
+rule ForwardConfirmation:
+  [ Socket(s,t,k,<'requested',c>) ]
+  --[ Confirmation(s,t,k,c,$m), Step(t) ]->
+  [ Socket(s,t,k,<'confirmed',c>) ]
+
+// Allow an early reply so a server can refuse immediately. The Worker
+// cannot distinguish a signed denial from any other opaque reply.
+rule ForwardEarlyReply:
+  [ Socket(s,t,k,<'requested',c>) ]
+  --[ Reply(s,t,k,c,$r), Step(t), Ended(s,t) ]->
+  [ Idle(s) ]
+
+rule ForwardReply:
+  [ Socket(s,t,k,<'confirmed',c>) ]
+  --[ Reply(s,t,k,c,$r), Step(t), Ended(s,t) ]->
+  [ Idle(s) ]
+
+rule Disconnect:
+  [ Socket(s,t,k,phase) ]
+  --[ Disconnected(s,t), Ended(s,t) ]->
+  [ Idle(s) ]
+
+rule Expire:
+  [ Socket(s,t,k,phase) ]
+  --[ Expired(s,t), Ended(s,t) ]->
+  [ Idle(s) ]
+
+// Withdrawal or registration expiry also invalidates the owner's slot.
+rule Withdraw:
+  [ Socket(s,t,k,phase) ]
+  --[ Withdrawn(s), Ended(s,t) ]->
+  [ ]
+
+lemma authenticated_open:
+  "All s t k #j. Opened(s,t,k)@j ==>
+     (Ex #i. Validated(s,t,k)@i & #i < #j)"
+
+lemma one_open:
+  "All s t k l #i #j. Opened(s,t,k)@i & Opened(s,t,l)@j ==> #i = #j"
+
+lemma one_matching_client:
+  "All s t k c #j. Joined(s,t,k,c)@j ==>
+     (Ex #i. Opened(s,t,k)@i & #i < #j) &
+     (All l d #n. Joined(s,t,l,d)@n ==> #n = #j)"
+
+lemma one_request:
+  "All s t k c m #j. Request(s,t,k,c,m)@j ==>
+     (Ex #i. Joined(s,t,k,c)@i & #i < #j) &
+     (All l d n #u. Request(s,t,l,d,n)@u ==> #u = #j)"
+
+lemma one_confirmation_after_request:
+  "All s t k c m #j. Confirmation(s,t,k,c,m)@j ==>
+     (Ex r #i. Request(s,t,k,c,r)@i & #i < #j) &
+     (All l d n #u. Confirmation(s,t,l,d,n)@u ==> #u = #j)"
+
+lemma one_reply_after_request:
+  "All s t k c r #j. Reply(s,t,k,c,r)@j ==>
+     (Ex m #i. Request(s,t,k,c,m)@i & #i < #j) & Ended(s,t)@j &
+     (All l d n #u. Reply(s,t,l,d,n)@u ==> #u = #j)"
+
+lemma no_late_use:
+  "All s t #i #j. Ended(s,t)@i & Step(t)@j ==> #j < #i | #j = #i"
+
+lemma completed_exchange [heuristic=C]:
+  exists-trace
+  "Ex s t k c m r #i #j.
+     Confirmation(s,t,k,c,m)@i & Reply(s,t,k,c,r)@j & #i < #j"
+
+lemma early_reply [heuristic=C]:
+  exists-trace
+  "Ex s t k c r #j. Reply(s,t,k,c,r)@j &
+     not (Ex m #i. Confirmation(s,t,k,c,m)@i)"
+
+lemma disconnect_after_request [heuristic=C]:
+  exists-trace
+  "Ex s t k c m #i #j.
+     Request(s,t,k,c,m)@i & Disconnected(s,t)@j & #i < #j"
+
+lemma expire_after_confirmation [heuristic=C]:
+  exists-trace
+  "Ex s t k c m #i #j.
+     Confirmation(s,t,k,c,m)@i & Expired(s,t)@j & #i < #j"
+
+lemma fresh_window_after_expiry [heuristic=C]:
+  exists-trace
+  "Ex s t u k #i #j.
+     Expired(s,t)@i & Opened(s,u,k)@j & #i < #j & not (t = u)"
+
+end

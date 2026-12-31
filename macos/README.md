@@ -49,6 +49,30 @@ server authorization.
 
 ## Pair the Mac
 
+### Request access with a private invitation
+
+1. Choose **Create Secure Enclave Identity** if needed. Keep the server
+   running with `qcat serve --discover` and its usual service flags.
+2. Run `qcat pair` in a second terminal on the server. Copy the two-minute
+   invitation directly from that terminal or obtain it from the operator
+   over a trusted, private channel. Choose **Add Server → Paste Server Link**
+   on the Mac and paste the entire link, including `#pair=`.
+3. Choose **Request pairing** to send this Mac’s public identity and device
+   type to the server in an encrypted request. Compare all six digits on
+   both screens. If they differ, choose **Cancel** or press Ctrl-C on
+   the server.
+4. If the codes match and you trust the Mac, click **Codes match** in
+   the app. In the server terminal, name the Mac and enter `y`. Either
+   side can confirm first. The server grants access to all published
+   services only after both sides confirm.
+5. QuantumCat verifies the server's signed approval for this request and
+   saves the server automatically. Choose **Connect** when you're ready.
+
+To replace an expired or cancelled invitation, run `qcat pair` again.
+After approval, cancelling local setup leaves the server's grant in place.
+
+### Exchange public files
+
 1. Choose **Create Secure Enclave Identity**, then **This Mac → Export Public
    Identity**. Send `mac.qpeer` over a trusted channel. The Mac app keeps an
    opaque key reference in the shared data protection Keychain. It never
@@ -59,12 +83,34 @@ server authorization.
    existing server, use the current descriptor or export it from an already
    paired CLI with `qcat peer show ALIAS > server.qpeer`. For a new test
    server, an example is `qcat serve --tcp 22=127.0.0.1:22 --export server.qpeer`.
-4. Choose **Add Server**, import the file, and compare the full server ID
+4. Choose **Add Server → Import Server File** or use a
+   [pairing link](#pair-by-link-or-share-a-qr-code). Compare the full server ID
    against `qcat identity show` on the server over a separate trusted channel.
    Pair only if they match. Copy the hostname from the server detail pane.
    Names are lowercased, runs of hyphens and underscores become one hyphen,
    and the first label is limited to 63 characters. If two names collide,
    give one public descriptor a distinct `Name` before importing it.
+
+## Pair by link or share a QR code
+
+For a two-minute invitation that also requests authorization, follow
+[Request access with a private invitation](#request-access-with-a-private-invitation).
+
+Add `--qr` to the server command to publish a signed, expiring registration
+and print its public link and QR code. Choose **Add Server → Paste Server
+Link** and paste the complete `https://discover.qcat.dev/peer/…` link.
+**Check server** sends the server ID to the directory. QuantumCat verifies
+the registration. Compare the full ID with `qcat identity show` on the
+server over a separate trusted channel before choosing **Pair Server**.
+Use **Rename Locally** to give the pairing a memorable name.
+
+To share a saved server, choose **Pairing → Show Server QR Code** and
+**Check and show QR code**. The Mac checks the current registration
+against the saved identity and transport keys. Anyone with the link
+can look up the public details while the server maintains its registration.
+Each new device must still be authorized separately. The app never publishes
+your pairings or Mac identity to discovery. File pairing works offline
+and with private relays. Saved pairings survive registration expiry.
 
 ## Share the Mac identity with the CLI
 

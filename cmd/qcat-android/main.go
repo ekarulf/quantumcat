@@ -19,9 +19,13 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/ekarulf/quantumcat/internal/chromeproxy"
+	"github.com/ekarulf/quantumcat/internal/discovery"
+	"github.com/ekarulf/quantumcat/internal/mobile"
+	"github.com/skip2/go-qrcode"
 	"github.com/tailscale/wireguard-go/tun"
 	"golang.org/x/sys/unix"
 )
@@ -54,6 +58,93 @@ func QDescribe(servers *C.char) *C.char {
 		return nil
 	}
 	return C.CString(description)
+}
+
+// JNI accepts only an identity, never a caller-selected network destination.
+// A saved descriptor stays on this device and pins the keys for the lookup.
+//
+//export QServerQR
+func QServerQR(peerID, saved *C.char, size *C.int) unsafe.Pointer {
+	id := C.GoString(peerID)
+	pin := C.GoString(saved)
+	if pin == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	if _, err := mobile.DiscoverServer(ctx, id, []byte(pin)); err != nil {
+		return nil
+	}
+	link, err := discovery.URL(discovery.DefaultOrigin, id)
+	if err != nil {
+		return nil
+	}
+	image, err := qrcode.Encode(link, qrcode.Medium, 512)
+	if err != nil {
+		return nil
+	}
+	*size = C.int(len(image))
+	return C.CBytes(image)
+}
+
+//export QDiscover
+func QDiscover(peerID *C.char) *C.char {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	peer, err := mobile.DiscoverServer(ctx, C.GoString(peerID), nil)
+	if err != nil {
+		return nil
+	}
+	return C.CString(string(peer.Descriptor))
+}
+
+var pairings sync.Map
+
+//export QNewPairing
+func QNewPairing() C.int64_t {
+	id := next.Add(1)
+	pairings.Store(id, newPairing())
+	return C.int64_t(id)
+}
+
+//export QRequestPairing
+func QRequestPairing(id C.int64_t, data *C.char, length C.int, link *C.char) C.int {
+	seed := C.GoBytes(unsafe.Pointer(data), length)
+	defer clear(seed)
+	if v, ok := pairings.Load(int64(id)); ok && v.(*pairing).start(seed, C.GoString(link), mobile.JoinPairing) {
+		return 1
+	}
+	return 0
+}
+
+//export QConfirmPairing
+func QConfirmPairing(id C.int64_t) C.int {
+	if v, ok := pairings.Load(int64(id)); ok && v.(*pairing).confirmCode() {
+		return 1
+	}
+	return 0
+}
+
+//export QPairingResult
+func QPairingResult(id C.int64_t, approved C.int) *C.char {
+	if v, ok := pairings.Load(int64(id)); ok {
+		p := v.(*pairing)
+		ch := p.code
+		if approved != 0 {
+			ch = p.server
+		}
+		if value := p.wait(ch); value != "" {
+			return C.CString(value)
+		}
+	}
+	return nil
+}
+
+//export QCancelPairing
+func QCancelPairing(id C.int64_t) {
+	if v, ok := pairings.LoadAndDelete(int64(id)); ok {
+		v.(*pairing).cancel()
+	}
 }
 
 type session struct {
