@@ -107,16 +107,25 @@ remains available for review and removal.
    running with `qcat serve --discover` and its usual service flags.
 2. In a second terminal on the server, run `qcat pair`. Keep the resulting
    two-minute invitation private.
-3. Choose **Scan QR code or paste link** on the phone or tablet. Scan the
-   invitation in QuantumCat or paste the complete link. Tap **Request
-   pairing** to send your public identity and device type to the server
-   in an encrypted request.
-4. Compare the six digits on both screens. Approve in the server terminal
-   only if they match. If the request expires or you cancel, run
-   `qcat pair` again to generate a new invitation.
-5. Compare the full server ID with the server operator, then tap **Pair
-   server** and connect. After approval, cancelling local setup does not
-   revoke the device on the server.
+3. Choose **Scan QR code or paste link** on the phone or tablet. Tap
+   **Scan QR code** to scan the invitation directly from the trusted server
+   terminal, or paste the entire private link including `#pair=`. Tap
+   **Request pairing** to send your public identity and device type to the
+   server in an encrypted request.
+4. Compare all six digits on both screens. If they match and you trust the
+   device, name it in the server terminal and enter `y` to grant access to
+   all published services. If they differ, press Ctrl-C on the server.
+   Run `qcat pair` again after a cancellation or timeout.
+5. QuantumCat verifies the server's signed approval for this request.
+   If you scanned the invitation in QuantumCat, the app saves the server
+   automatically. If you pasted it, compare the full ID with the server's
+   `qcat identity show` output over a separate trusted channel, then tap
+   **Pair server** only if every character matches.
+6. Tap **Connect** when you're ready.
+
+After approval, cancelling local setup leaves the server's grant in place.
+To revoke access, run `qcat --app=false peer remove ALIAS` in the server's
+configuration, replacing `ALIAS` with the local name you chose for the device.
 
 ### Exchange public files
 
@@ -173,8 +182,9 @@ active. Leave the server running.
 2. Review the ID and tap **Check server**. This sends the server ID to
    the discovery service. QuantumCat verifies the signature and expiry
    and obtains the relay addresses from the provider's map.
-3. Compare the entire ID with the server over a trusted channel and
-   confirm the pairing. Each device needs its own server authorization.
+3. Compare the entire ID with the server over a trusted channel, even if
+   you scanned the public QR code. Confirm the pairing only if the IDs
+   match. Each device needs its own server authorization.
    Use **Rename Locally** to choose a more memorable name.
 
 For an existing pairing, open **Pairing details → Show server QR code**.

@@ -109,12 +109,29 @@ struct DiscoveryRequest: Identifiable {
     var text = ""
 }
 
+/// Only the in-app scanner can mark an invitation as scanned. Clearing, editing,
+/// or pasting even the same URL must discard that provenance.
+struct DiscoveryInput {
+    var text = "" { didSet { scannedInvitation = false } }
+    private(set) var scannedInvitation = false
+
+    mutating func scan(_ link: DiscoveryLink) {
+        text = link.text
+        scannedInvitation = link.isInvitation
+    }
+}
+
+struct DiscoveryResult {
+    let peer: Peer
+    let approvedScan: Bool
+}
+
 struct DiscoveryLinkView: View {
     let request: DiscoveryRequest
-    let review: (Peer) -> Void
+    let finish: (DiscoveryResult) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
+    @State private var entry = DiscoveryInput()
     @State private var error: String?
     @State private var checking = false
     @State private var code: CGImage?
@@ -126,7 +143,7 @@ struct DiscoveryLinkView: View {
 
     private var link: DiscoveryLink? {
         if let server = request.server { return DiscoveryLink(peerID: server.peerID) }
-        return DiscoveryLink(text: text)
+        return DiscoveryLink(text: entry.text)
     }
 
     private var title: String { request.server == nil ? "Pair from a link" : "Server QR code" }
@@ -198,10 +215,10 @@ struct DiscoveryLinkView: View {
                 QRScanner { value in
                     scanning = false
                     if let value, let found = DiscoveryLink(text: value) {
-                        text = found.text
+                        entry.scan(found)
                         error = nil
                     } else {
-                        text = ""
+                        entry.text = ""
                         error = value == nil ? "The camera is unavailable. Paste the link instead."
                                              : "This QR code isn’t a QuantumCat pairing link."
                     }
@@ -235,14 +252,14 @@ struct DiscoveryLinkView: View {
                 if link?.isInvitation == true {
                     Label("Private invitation", systemImage: "lock.fill")
                         .font(.headline)
-                    if !checking { Button("Clear invitation") { text = ""; error = nil } }
+                    if !checking { Button("Clear invitation") { entry.text = ""; error = nil } }
                 } else if request.server == nil { input }
                 if let link {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Server ID").foregroundStyle(.secondary)
                         Text(verbatim: link.peerID).font(.body.monospaced()).textSelection(.enabled)
                     }
-                } else if !text.isEmpty {
+                } else if !entry.text.isEmpty {
                     Text("Use the complete https://discover.qcat.dev/peer/ link from the server.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
@@ -266,13 +283,14 @@ struct DiscoveryLinkView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear { if text.isEmpty { text = request.text } }
+        .onAppear { if entry.text.isEmpty { entry.text = request.text } }
         .task(id: checking) {
             guard checking, let link else { return }
             error = nil
             defer { checking = false }
             do {
                 let saved = request.server
+                let scannedInvitation = entry.scannedInvitation
                 let peer: Peer
                 if link.isInvitation {
                     peer = try await join(link)
@@ -281,7 +299,7 @@ struct DiscoveryLinkView: View {
                 }
                 try Task.checkCancellation()
                 if saved == nil {
-                    review(peer)
+                    finish(DiscoveryResult(peer: peer, approvedScan: link.isInvitation && scannedInvitation))
                     dismiss()
                 } else {
                     guard let image = link.qrImage() else { throw QCatError("Couldn’t generate the QR code.") }
@@ -308,7 +326,7 @@ struct DiscoveryLinkView: View {
             .disabled(checking)
         }
         #endif
-        TextField("Paste server link", text: $text, axis: .vertical)
+        TextField("Paste server link", text: $entry.text, axis: .vertical)
             .lineLimit(2...5).textFieldStyle(.roundedBorder)
             .autocorrectionDisabled()
             #if os(iOS)
@@ -316,7 +334,7 @@ struct DiscoveryLinkView: View {
             #endif
             .disabled(checking)
             .accessibilityIdentifier("discovery.link")
-            .onChange(of: text) { _, _ in error = nil }
+            .onChange(of: entry.text) { _, _ in error = nil }
     }
 }
 

@@ -16,6 +16,18 @@ func checkDiscoveryLinks() throws {
           invitation.qrImage() == nil else {
         preconditionFailure("Expected a private invitation, unavailable for resharing")
     }
+    var entry = DiscoveryInput()
+    entry.text = invitation.text
+    precondition(!entry.scannedInvitation, "Pasted invitations still need ID review")
+    entry.scan(invitation)
+    precondition(entry.scannedInvitation && entry.text == invitation.text)
+    entry.text = invitation.text
+    precondition(!entry.scannedInvitation, "Re-entering a scanned URL discards scan provenance")
+    entry.scan(invitation)
+    entry.text = ""
+    precondition(!entry.scannedInvitation)
+    entry.scan(link)
+    precondition(!entry.scannedInvitation && entry.text == raw, "A public QR code still needs review")
     do {
         _ = try invitation.lookup(matching: nil)
         preconditionFailure("Invitations require explicit pairing")

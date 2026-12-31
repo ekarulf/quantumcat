@@ -191,9 +191,11 @@ This opens a two-minute window for one device. To choose a local name
 for the new client in advance, use `qcat pair laptop`. Send the invitation
 only to the intended device. Keep it out of logs and browser history.
 
-* **iPhone or iPad** — Scan the QR code inside QuantumCat.
-* **Mac or Android** — Paste the complete invitation in the server link
-  dialog. In the app, choose **Request pairing**.
+* **iPhone or iPad** — In QuantumCat, choose **Scan QR code or paste link**
+  and tap **Scan QR code**. Scan the private invitation directly from the
+  trusted server terminal, then tap **Request pairing**.
+* **Mac, Android, iPhone or iPad** — To pair without a camera, paste the
+  entire link, including `#pair=`, and choose **Request pairing**.
 * **Standalone CLI** — Create a client identity once, then paste the
   invitation at the prompt. The optional device label is shown on the server.
 
@@ -209,16 +211,27 @@ codes match and you trust the device, enter
 `y` in the server terminal to authorize it for **all published services**.
 Otherwise press Enter to decline. If the invitation expires or either
 side disconnects, start a fresh `qcat pair`. The server reloads grants
-automatically. In the app, review the server ID and finish saving.
-With the standalone CLI, connect using your SSH username.
+automatically.
+
+After the client verifies the server's signed approval for this request,
+finish pairing according to how you received the invitation.
+
+* **Scanned in QuantumCat** — The app saves the server automatically.
+  Tap **Connect** when you're ready.
+* **Pasted into an app** — Compare the full server ID with the output of
+  `qcat identity show` on the server over a separate trusted channel.
+  Save only if every character matches.
+* **Standalone CLI** — `qcat join` saves the server automatically. Connect
+  using your SSH username.
 
 ```sh
 ssh -o 'ProxyCommand=qcat connect home %p' alice@home
 ```
 
 Approval saves the client's public identity on the server. Cancelling a
-local import after approval does not revoke access. Use `qcat peer remove`
-with the client's local alias on the server to revoke it. A standalone
+local import after approval leaves the grant in place. To revoke access,
+run `qcat --app=false peer remove ALIAS` in the server's configuration,
+replacing `ALIAS` with the local name you chose for the client. A standalone
 client's peer store also authorizes peers for any services it publishes.
 See [discovery privacy and lifetime](#pair-with-a-qr-code-or-link) before
 publishing. Relay access is managed separately.
@@ -294,8 +307,9 @@ link in [macOS](macos/README.md#pair-by-link-or-share-a-qr-code),
 [iOS](ios/README.md#pair-by-qr-code-or-link) or
 [Android](android/README.md#pair-with-a-discovery-link). On another
 computer, copy the server's entire link into the following command.
-Compare the full ID in the link with the operator's `qcat identity show`
-over a trusted channel before adding the peer.
+For every public link, including one scanned as a QR code, compare the full
+ID with the operator's `qcat identity show` over a trusted channel before
+adding the peer.
 
 ```sh
 qcat peer add my-server 'https://discover.qcat.dev/peer/<FULL_BASE32_ID>'

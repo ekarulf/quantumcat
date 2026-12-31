@@ -117,7 +117,7 @@ private struct HomeView: View {
                 Task { await review(result) }
             }
             .sheet(item: $discovery, onDismiss: reviewDiscovery) { request in
-                DiscoveryLinkView(request: request) { discoveredServer = $0 }
+                DiscoveryLinkView(request: request) { discoveredServer = $0.peer }
             }
             .sheet(item: $candidate) { peer in
                 VerificationView(peer: peer) {

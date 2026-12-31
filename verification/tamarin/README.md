@@ -52,6 +52,14 @@ proof. Either signing key and the invitation can leak independently.
 | `Accepted` | The client verified the decision signature over the full digest of its own request and the affirmative result. |
 | `Pinned` | The client saved the server locally. |
 
+`VerifyDecision` produces the `Reviewed` fact when the signature check
+succeeds. `SavePin` can follow immediately, as it does for a private
+invitation scanned in QuantumCat or accepted by `qcat join`. Apps also ask
+users who paste an invitation to compare the full server ID before saving.
+The proofs do not depend on this additional check. They assume the user
+obtained the invitation from the intended server. Public QR codes and
+`.qpeer` imports follow separate verification flows outside this model.
+
 The lemmas check the origin of the signed transport keys and requests,
 invitation secrecy until disclosure, explicit approval, one grant per
 invitation, and one pin per request. The stored alias must be the one

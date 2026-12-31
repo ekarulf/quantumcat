@@ -60,7 +60,7 @@ private struct HomeView: View {
     @State private var candidate: Candidate?
     @State private var picking = false
     @State private var discovery: DiscoveryRequest?
-    @State private var discoveredServer: Peer?
+    @State private var discoveredServer: DiscoveryResult?
     @State private var approval: ConnectionApproval?
     @State private var removing = false
     @State private var working = false
@@ -160,14 +160,7 @@ private struct HomeView: View {
             }
             .sheet(item: $candidate, onDismiss: { Task { await reload() } }) { pending in
                 VerificationView(server: pending.peer) {
-                    do {
-                        try Pairing.saveServer(pending.peer)
-                        updateServers(servers + [pending.peer])
-                        focusID = pending.peer.peerID
-                        adding = false
-                    } catch {
-                        tunnel.errorMessage = "Couldn’t save this server. \(error.localizedDescription)"
-                    }
+                    save(pending.peer)
                     candidate = nil
                 }
             }
@@ -575,21 +568,43 @@ private struct HomeView: View {
     private func reviewDiscovery() {
         defer { discoveredServer = nil }
         guard let discoveredServer, loaded, local != nil, loadError == nil else { return }
-        do { try review(discoveredServer.descriptor) }
-        catch { tunnel.errorMessage = error.localizedDescription }
+        if discoveredServer.approvedScan {
+            guard canAddServer(discoveredServer.peer) else { return }
+            save(discoveredServer.peer)
+            Task { await reload() }
+        } else {
+            do { try review(discoveredServer.peer.descriptor) }
+            catch { tunnel.errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func canAddServer(_ peer: Peer) -> Bool {
+        guard peer.peerID != local?.peerID else {
+            tunnel.errorMessage = "Choose the server’s identity instead of this device’s identity."
+            return false
+        }
+        guard !servers.contains(where: { $0.peerID == peer.peerID || $0.address == peer.address }) else {
+            tunnel.errorMessage = "This server identity or IPv6 address is already paired."
+            return false
+        }
+        return true
     }
 
     private func review(_ data: Data) throws {
         let peer = try Pairing.parseServer(data)
-        guard peer.peerID != local?.peerID else {
-            tunnel.errorMessage = "Choose the server’s identity instead of this device’s identity."
-            return
-        }
-        guard !servers.contains(where: { $0.peerID == peer.peerID || $0.address == peer.address }) else {
-            tunnel.errorMessage = "This server identity or IPv6 address is already paired."
-            return
-        }
+        guard canAddServer(peer) else { return }
         candidate = Candidate(peer: peer)
+    }
+
+    private func save(_ peer: Peer) {
+        do {
+            try Pairing.saveServer(peer)
+            updateServers(servers + [peer])
+            focusID = peer.peerID
+            adding = false
+        } catch {
+            tunnel.errorMessage = "Couldn’t save this server. \(error.localizedDescription)"
+        }
     }
 }
 

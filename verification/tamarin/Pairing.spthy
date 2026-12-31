@@ -108,12 +108,15 @@ rule PersistGrant:
   --[ Granted(pk(~sk),c,h(~k),t,label,n), StoredAs(h(~k),c,alias) ]->
   [ ToSign(~sk,~k,request(pk(~sk),h(~k),t,label,c,n)) ]
 
-// The local grant survives failed signing, lost replies or a user
-// cancelling the final review on the client.
+// The local grant survives failed signing, lost replies or a cancelled
+// or failed save on the client.
 rule SignApproval:
   let yes = decision(q,'yes') in
   [ ToSign(~sk,~k,q) ] --> [ Out(senc(<yes,sign(yes,~sk)>,~k)) ]
 
+// Reviewed records the verified signed decision. SavePin can follow
+// immediately, as for a private invitation scanned in the app or qcat join.
+// The proof does not assume any further manual server-ID check.
 rule VerifyDecision:
   let
     ch = h(~k)
