@@ -1,0 +1,209 @@
+/*
+ * Interactive pairing. See internal/discovery/pair.go and cmd/qcat/pair.go.
+ * The network can alter, drop, replay or delay any public message. No
+ * assumption about the Worker's message order or socket limits is needed.
+ * A trusted scan carries the server ID and a fresh invitation secret.
+ * Multiple devices can scan a copy. Both signing keys and the invitation
+ * may be revealed independently at any time.
+ */
+theory QuantumcatPairing
+begin
+
+builtins: signing, hashing, symmetric-encryption
+functions: peer/1, link/2
+
+macros:
+  address(s) = link('origin',peer(s)),
+  request(s,ch,t,label,c,n) = <address(s),ch,t,label,c,n>,
+  decision(q,result) = <'qcat-pair-decision-v1',h(q),result>
+
+// Signed discovery is projected onto its verified ID and transport keys.
+// One canonical origin, one descriptor per server, many invitations.
+rule Server:
+  let
+    s = pk(~sk)
+    t = <~node,~disco>
+    record = <'qcat-discovery-v1',address(s),t>
+  in
+  [ Fr(~sk), Fr(~node), Fr(~disco) ]
+  --[ Registered(s,t) ]->
+  [ !Publisher(~sk,t), !SigningKey(~sk), Out(<s,t,sign(record,~sk)>) ]
+
+rule Client:
+  [ Fr(~ck) ] --[ Device(pk(~ck)) ]->
+  [ !ClientKey(~ck), !SigningKey(~ck), Out(pk(~ck)) ]
+
+rule RevealSigningKey:
+  [ !SigningKey(~key) ] --[ Compromised(pk(~key)) ]-> [ Out(~key) ]
+
+rule OpenWindow:
+  let
+    s = pk(~sk)
+    ch = h(~k)
+    proof = sign(<'qcat-pair-open-v1','origin',peer(s),ch,$time>,~sk)
+  in
+  [ !Publisher(~sk,t), Fr(~k) ]
+  --[ Opened(s,ch,~k) ]->
+  [ !Invitation(s,~k), Listening(~sk,t,~k), Out(<ch,$time,proof>) ]
+
+rule RevealInvitation:
+  [ !Invitation(s,~k) ] --[ Copied(h(~k)) ]-> [ Out(~k) ]
+
+// Model authenticated encryption with symmetric encryption of a tagged
+// tuple. Freshness of the human-facing comparison is represented by n.
+// The local display events identify the *full* request, not a six-digit key.
+rule Request:
+  let
+    c = pk(~ck)
+    ch = h(~k)
+    q = request(s,ch,t,$label,c,~n)
+    sig = sign(<'qcat-pair-request-v1',q>,~ck)
+  in
+  [ !ClientKey(~ck), !Invitation(s,~k), Fr(~n), In(<s,t,proof>) ]
+  --[ Eq(verify(proof,<'qcat-discovery-v1',address(s),t>,s),true),
+      Requested(s,c,ch,t,$label,~n), ClientScreen(ch,h(q)) ]->
+  [ Waiting(s,c,~k,t,$label,~n), Out(senc(<'qcat-pair-request-v1',q,sig>,~k)) ]
+
+rule Prompt:
+  let
+    s = pk(~sk)
+    ch = h(~k)
+    q = request(s,ch,t,label,c,n)
+  in
+  [ Listening(~sk,t,~k), In(senc(<'qcat-pair-request-v1',q,sig>,~k)) ]
+  --[ Eq(verify(sig,<'qcat-pair-request-v1',q>,c),true),
+      Displayed(s,c,ch,t,label,n), TerminalScreen(ch,h(q)) ]->
+  [ Pending(~sk,~k,c,t,label,n) ]
+
+// Only the local operator can make this choice. No assumption that a
+// human always compares the displayed digits correctly. The operator's
+// local alias is independent of the signed, self-reported device label.
+rule OperatorApproves:
+  [ Pending(~sk,~k,c,t,label,n) ]
+  --[ Approved(pk(~sk),c,h(~k),t,label,n), ChoseAlias(h(~k),c,$alias) ]->
+  [ Saving(~sk,~k,c,t,label,n,$alias) ]
+
+rule Decline:
+  let
+    q = request(pk(~sk),h(~k),t,label,c,n)
+    no = decision(q,'no')
+  in
+  [ Pending(~sk,~k,c,t,label,n) ]
+  --[ Declined(h(~k)), Aborted(h(~k)) ]->
+  [ Out(senc(<no,sign(no,~sk)>,~k)) ]
+
+// A cancelled context or elapsed deadline can cut off any stage before
+// the local grant commits. The model has no wall clock.
+rule TimeoutListening:
+  [ Listening(~sk,t,~k) ] --[ Aborted(h(~k)) ]-> [ ]
+
+rule TimeoutReview:
+  [ Pending(~sk,~k,c,t,label,n) ] --[ Aborted(h(~k)) ]-> [ ]
+
+rule CancelOrFailSave:
+  [ Saving(~sk,~k,c,t,label,n,alias) ] --[ Aborted(h(~k)) ]-> [ ]
+
+rule PersistGrant:
+  [ Saving(~sk,~k,c,t,label,n,alias) ]
+  --[ Granted(pk(~sk),c,h(~k),t,label,n), StoredAs(h(~k),c,alias) ]->
+  [ ToSign(~sk,~k,request(pk(~sk),h(~k),t,label,c,n)) ]
+
+// The local grant survives failed signing, lost replies or a user
+// cancelling the final review on the client.
+rule SignApproval:
+  let yes = decision(q,'yes') in
+  [ ToSign(~sk,~k,q) ] --> [ Out(senc(<yes,sign(yes,~sk)>,~k)) ]
+
+rule VerifyDecision:
+  let
+    ch = h(~k)
+    yes = decision(request(s,ch,t,label,c,n),'yes')
+  in
+  [ Waiting(s,c,~k,t,label,n), In(senc(<yes,sig>,~k)) ]
+  --[ Eq(verify(sig,yes,s),true), Accepted(s,c,ch,t,label,n) ]->
+  [ Reviewed(s,c,ch,t,label,n) ]
+
+rule SavePin:
+  [ Reviewed(s,c,ch,t,label,n) ]
+  --[ Pinned(s,c,ch,t,label,n) ]-> [ ]
+
+rule CancelSave:
+  [ Reviewed(s,c,ch,t,label,n) ] --[ Cancelled(ch,n) ]-> [ ]
+
+restriction Equality:
+  "All x y #i. Eq(x,y)@i ==> x = y"
+
+lemma completes:
+  exists-trace
+  "Ex s c ch t l n #g #p. Granted(s,c,ch,t,l,n)@g & Pinned(s,c,ch,t,l,n)@p
+     & #g < #p & not (Ex a #r. Compromised(a)@r) & not (Ex k #r. Copied(k)@r)
+     & (All a b d e f m #i. Requested(a,b,d,e,f,m)@i ==> m = n)"
+
+lemma invitation_secret:
+  "All s ch k #i #j. Opened(s,ch,k)@i & K(k)@j ==>
+     (Ex #r. Copied(ch)@r & #r < #j)"
+
+lemma published_transport:
+  "All s c ch t l n #i. Requested(s,c,ch,t,l,n)@i ==>
+     (Ex #j. Registered(s,t)@j & #j < #i)
+     | (Ex #r. Compromised(s)@r & #r < #i)"
+
+lemma current_request [reuse]:
+  "All s c ch t l n #i. Displayed(s,c,ch,t,l,n)@i ==>
+     (Ex #j. Requested(s,c,ch,t,l,n)@j & #j < #i)
+     | (Ex #r. Copied(ch)@r & #r < #i)"
+
+// Both displays apply the same decimal formatting to this digest. No
+// reasoning in the other direction: equal digits may have different inputs.
+lemma same_display_input:
+  "All ch digest #i. TerminalScreen(ch,digest)@i ==>
+     (Ex #j. ClientScreen(ch,digest)@j & #j < #i)
+     | (Ex #r. Copied(ch)@r & #r < #i)"
+
+lemma device_signature:
+  "All s c ch t l n #d #i. Device(c)@d & Displayed(s,c,ch,t,l,n)@i ==>
+     (Ex #j. Requested(s,c,ch,t,l,n)@j & #j < #i)
+     | (Ex #r. Compromised(c)@r & #r < #i)"
+
+lemma explicit_approval [reuse]:
+  "All s c ch t l n #g. Granted(s,c,ch,t,l,n)@g ==>
+     (Ex k #i #j #a. Opened(s,ch,k)@i & Displayed(s,c,ch,t,l,n)@j
+        & Approved(s,c,ch,t,l,n)@a & #i < #j & #j < #a & #a < #g)"
+
+lemma operator_chose_stored_name:
+  "All ch c alias #i. StoredAs(ch,c,alias)@i ==>
+     (Ex #j. ChoseAlias(ch,c,alias)@j & #j < #i)"
+
+lemma single_grant:
+  "All s c ch t l n s2 c2 t2 l2 n2 #i #j.
+     Granted(s,c,ch,t,l,n)@i & Granted(s2,c2,ch,t2,l2,n2)@j ==> #i = #j"
+
+lemma aborted_never_grants:
+  "All ch #i. Aborted(ch)@i ==> not (Ex s c t l n #j. Granted(s,c,ch,t,l,n)@j)"
+
+lemma signed_decision_after_grant [reuse]:
+  "All s c ch t l n #i. Accepted(s,c,ch,t,l,n)@i ==>
+     (Ex #j. Granted(s,c,ch,t,l,n)@j & #j < #i)
+     | (Ex #r. Compromised(s)@r & #r < #i)"
+
+lemma pin_requires_matching_grant:
+  "All s c ch t l n #p. Pinned(s,c,ch,t,l,n)@p ==>
+     (Ex #r #g #a. Requested(s,c,ch,t,l,n)@r & Granted(s,c,ch,t,l,n)@g
+      & Accepted(s,c,ch,t,l,n)@a & #r < #g & #g < #a & #a < #p)
+     | (Ex #i. Compromised(s)@i & #i < #p)"
+
+lemma single_pin_per_request:
+  "All s c ch t l n s2 c2 ch2 t2 l2 #i #j.
+     Pinned(s,c,ch,t,l,n)@i & Pinned(s2,c2,ch2,t2,l2,n)@j ==> #i = #j"
+
+lemma decline_possible:
+  exists-trace
+  "Ex ch #i. Declined(ch)@i & not (Ex a #r. Compromised(a)@r)
+     & not (Ex k #r. Copied(k)@r)"
+
+lemma grant_without_client_save:
+  exists-trace
+  "Ex s c ch t l n #i #j. Granted(s,c,ch,t,l,n)@i & Cancelled(ch,n)@j & #i < #j
+     & not (Ex a #r. Compromised(a)@r) & not (Ex k #r. Copied(k)@r)"
+
+end

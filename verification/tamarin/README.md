@@ -1,6 +1,7 @@
-# Quantumcat bootstrap v1 and qrelay in Tamarin
+# QuantumCat pairing, bootstrap v1 and qrelay in Tamarin
 
-Three models check the [v1 protocol](../../PROTOCOL.md), two check
+Two models check [interactive pairing](#interactive-pairing),
+three check the [v1 protocol](../../PROTOCOL.md), two check
 [renewal over SOCKS5](#renewal-over-socks5) and two check
 [qrelay](../../cmd/qrelay/README.md) forwarding and its optional mesh.
 Each theory has its own state and proofs. The links between them are modeling
@@ -30,6 +31,59 @@ that theory. An `exists-trace` result shows that at least one specified executio
 is possible. Witnesses check that important paths are reachable. They give no
 guarantee that an exchange will finish on a network that can drop traffic.
 See the [Tamarin guide to trace properties](https://tamarin-prover.com/manual/master/book/007_property-specification.html).
+
+## Interactive pairing
+
+[Pairing.spthy](Pairing.spthy) follows the
+[endpoint protocol](../../internal/discovery/pair.go) and the
+[terminal decision](../../cmd/qcat/pair.go). An operator opens a fresh
+invitation for a registered server. A trusted scan or paste supplies the
+intended server ID and invitation secret. Multiple clients can receive
+the same invitation. The network controls delivery, including replay
+and concurrency. It sees the signed public descriptor, channel and opening
+proof. Either signing key and the invitation can leak independently.
+
+| Event | What it represents |
+| --- | --- |
+| `Requested` | The client verified the published transport keys and signed a request with a fresh nonce. |
+| `Displayed` | The server checked the client signature, channel, server ID and both transport keys before showing the prompt. |
+| `Approved` | The operator explicitly approved the displayed request under a locally chosen name. |
+| `Granted` | The server committed the authorization before sending any positive decision. |
+| `Accepted` | The client verified the decision signature over the full digest of its own request and the affirmative result. |
+| `Pinned` | The client saved the server locally. |
+
+The lemmas check the origin of the signed transport keys and requests,
+invitation secrecy until disclosure, explicit approval, one grant per
+invitation, and one pin per request. The stored alias must be the one
+chosen by the operator for this client. The client-supplied device label
+remains part of the signed request. An aborted window cannot grant
+access. A client pin requires an earlier matching grant unless the
+server signing key was compromised. A copied invitation can be used to
+submit another device's request. Matching a particular honest device's
+signature still requires its request or prior key compromise.
+Witnesses cover completion, refusal, and a server grant that survives
+cancellation of the client's final save.
+
+The screen events compare the complete digest used to compute the
+displayed code. The model makes no inference from equality of six
+digits. It does not quantify guessing, code collisions, human mistakes
+or QR substitution. The operator can approve or reject any verified
+request. The model uses ideal signatures, hashing and tagged encryption,
+one origin and a fixed transport descriptor per server. It abstracts
+registration validation, the clock and the final store write. Revocation
+after a grant is a separate lifecycle concern.
+
+[PairingWindow.spthy](PairingWindow.spthy) models the
+[Worker](../../deploy/discovery/src/pair.js) during one registration
+interval. It treats a valid owner proof and fresh opening timestamp as a
+single-use permit. The channel is public and the frames are opaque.
+Linear socket states enforce one matching client, one request and one
+ordered reply per window. Disconnect, expiry and withdrawal close the
+window. The deadline is a state transition, independent of alarm delivery.
+Witnesses cover a completed exchange, disconnection after a request and
+opening a new window after expiry. The model assumes serialized state
+changes and omits timestamp arithmetic, frame sizes and network delivery.
+The endpoint proofs do not depend on the Worker enforcing these limits.
 
 ## Handshake and key disclosure
 
