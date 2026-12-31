@@ -44,6 +44,23 @@ struct DiscoveryLink {
         return try decodeQCat(qc_discover_server(peerID, nil, 0))
     }
 
+    /// Only a successful, authenticated join can authorize saving without a
+    /// separate ID check. Public discovery always goes through manual review.
+    @MainActor
+    func resolve(join: (DiscoveryLink) async throws -> Peer,
+                 lookup: (DiscoveryLink) async throws -> Peer) async throws -> DiscoveryResult {
+        try Task.checkCancellation()
+        if isInvitation {
+            let peer = try await join(self)
+            try Task.checkCancellation()
+            guard peer.peerID == peerID else { throw QCatError("The server ID doesn’t match the invitation.") }
+            return .approvedInvitation(peer)
+        }
+        let peer = try await lookup(self)
+        try Task.checkCancellation()
+        return .review(peer)
+    }
+
     func qrImage() -> CGImage? {
         guard !isInvitation else { return nil }
         let code = CIFilter.qrCodeGenerator()
@@ -92,7 +109,7 @@ private final class PairingClient {
     }
 
     func join(_ invitation: DiscoveryLink, handle: UInt64, device: String) throws -> Peer {
-        guard invitation.isInvitation else { throw QCatError("Scan a new invitation from qcat pair.") }
+        guard invitation.isInvitation else { throw QCatError("Use a new invitation from qcat pair.") }
         let token = UInt(bitPattern: Unmanaged.passUnretained(self).toOpaque())
         return try withExtendedLifetime(self) {
             try key.publicKey.withUnsafeBytes { bytes in
@@ -109,21 +126,9 @@ struct DiscoveryRequest: Identifiable {
     var text = ""
 }
 
-/// Only the in-app scanner can mark an invitation as scanned. Clearing, editing,
-/// or pasting even the same URL must discard that provenance.
-struct DiscoveryInput {
-    var text = "" { didSet { scannedInvitation = false } }
-    private(set) var scannedInvitation = false
-
-    mutating func scan(_ link: DiscoveryLink) {
-        text = link.text
-        scannedInvitation = link.isInvitation
-    }
-}
-
-struct DiscoveryResult {
-    let peer: Peer
-    let approvedScan: Bool
+enum DiscoveryResult {
+    case approvedInvitation(Peer)
+    case review(Peer)
 }
 
 struct DiscoveryLinkView: View {
@@ -131,7 +136,7 @@ struct DiscoveryLinkView: View {
     let finish: (DiscoveryResult) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var entry = DiscoveryInput()
+    @State private var text = ""
     @State private var error: String?
     @State private var checking = false
     @State private var code: CGImage?
@@ -143,7 +148,7 @@ struct DiscoveryLinkView: View {
 
     private var link: DiscoveryLink? {
         if let server = request.server { return DiscoveryLink(peerID: server.peerID) }
-        return DiscoveryLink(text: entry.text)
+        return DiscoveryLink(text: text)
     }
 
     private var title: String { request.server == nil ? "Pair from a link" : "Server QR code" }
@@ -181,7 +186,7 @@ struct DiscoveryLinkView: View {
                 }
                 return try client.join(invitation, handle: handle, device: device)
             }.value
-            guard attempt == handle, peer.peerID == invitation.peerID else { throw CancellationError() }
+            guard attempt == handle else { throw CancellationError() }
             return peer
         } onCancel: {
             qc_pairing_cancel(handle)
@@ -215,10 +220,10 @@ struct DiscoveryLinkView: View {
                 QRScanner { value in
                     scanning = false
                     if let value, let found = DiscoveryLink(text: value) {
-                        entry.scan(found)
+                        text = found.text
                         error = nil
                     } else {
-                        entry.text = ""
+                        text = ""
                         error = value == nil ? "The camera is unavailable. Paste the link instead."
                                              : "This QR code isn’t a QuantumCat pairing link."
                     }
@@ -238,7 +243,7 @@ struct DiscoveryLinkView: View {
                 Text(verbatim: verificationCode)
                     .font(.largeTitle.monospacedDigit().bold())
                     .accessibilityIdentifier("discovery.verificationCode")
-                Text("Approve in the server terminal only if both codes match. Cancel if they differ.")
+                Text("Approve in the server terminal only if all six digits match. Cancel if they differ.")
                 ProgressView("Waiting for approval…")
             } else if let code, let link {
                 Image(decorative: code, scale: 1)
@@ -252,19 +257,19 @@ struct DiscoveryLinkView: View {
                 if link?.isInvitation == true {
                     Label("Private invitation", systemImage: "lock.fill")
                         .font(.headline)
-                    if !checking { Button("Clear invitation") { entry.text = ""; error = nil } }
+                    if !checking { Button("Clear invitation") { text = ""; error = nil } }
                 } else if request.server == nil { input }
                 if let link {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Server ID").foregroundStyle(.secondary)
                         Text(verbatim: link.peerID).font(.body.monospaced()).textSelection(.enabled)
                     }
-                } else if !entry.text.isEmpty {
+                } else if !text.isEmpty {
                     Text("Use the complete https://discover.qcat.dev/peer/ link from the server.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if link?.isInvitation == true {
-                    Text("Request pairing only from a server you trust. It will receive this device’s public identity and device type. Compare the code on both screens before approving.")
+                    Text("Only use invitations from a server you trust. It will receive this device’s public identity and device type. Compare all six digits before approving. QuantumCat saves the server automatically after approval.")
                 }
                 Text("QuantumCat sends the server ID to discover.qcat.dev, verifies the signature, then fetches the relay map from qcat.dev or tailcat.dev. Both services see your IP address.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -283,23 +288,18 @@ struct DiscoveryLinkView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear { if entry.text.isEmpty { entry.text = request.text } }
+        .onAppear { if text.isEmpty { text = request.text } }
         .task(id: checking) {
             guard checking, let link else { return }
             error = nil
             defer { checking = false }
             do {
                 let saved = request.server
-                let scannedInvitation = entry.scannedInvitation
-                let peer: Peer
-                if link.isInvitation {
-                    peer = try await join(link)
-                } else {
-                    peer = try await Task.detached { try link.lookup(matching: saved) }.value
+                let result = try await link.resolve(join: join) { publicLink in
+                    try await Task.detached { try publicLink.lookup(matching: saved) }.value
                 }
-                try Task.checkCancellation()
                 if saved == nil {
-                    finish(DiscoveryResult(peer: peer, approvedScan: link.isInvitation && scannedInvitation))
+                    finish(result)
                     dismiss()
                 } else {
                     guard let image = link.qrImage() else { throw QCatError("Couldn’t generate the QR code.") }
@@ -326,7 +326,7 @@ struct DiscoveryLinkView: View {
             .disabled(checking)
         }
         #endif
-        TextField("Paste server link", text: $entry.text, axis: .vertical)
+        TextField("Paste server link", text: $text, axis: .vertical)
             .lineLimit(2...5).textFieldStyle(.roundedBorder)
             .autocorrectionDisabled()
             #if os(iOS)
@@ -334,7 +334,7 @@ struct DiscoveryLinkView: View {
             #endif
             .disabled(checking)
             .accessibilityIdentifier("discovery.link")
-            .onChange(of: entry.text) { _, _ in error = nil }
+            .onChange(of: text) { _, _ in error = nil }
     }
 }
 

@@ -53,16 +53,20 @@ server authorization.
 
 1. Choose **Create Secure Enclave Identity** if needed. Keep the server
    running with `qcat serve --discover` and its usual service flags.
-2. Run `qcat pair` in a second terminal on the server. Keep the two-minute
-   invitation private. Choose **Add Server → Paste Server Link** on the Mac
-   and paste the complete invitation.
+2. Run `qcat pair` in a second terminal on the server. Copy the two-minute
+   invitation directly from that terminal or obtain it from the operator
+   over a trusted, private channel. Choose **Add Server → Paste Server Link**
+   on the Mac and paste the entire link, including `#pair=`.
 3. Choose **Request pairing** to send this Mac’s public identity and device
    type to the server in an encrypted request. Compare all six digits on
-   both screens. Approve in the server terminal only if they match.
-4. Compare the full server ID with the server operator, then choose
-   **Pair Server**. After approval, cancelling local setup does not revoke
-   this Mac on the server. To replace an expired or cancelled invitation,
-   run `qcat pair` again.
+   both screens. If they differ, press Ctrl-C on the server. If they
+   match and you trust the Mac, name it in the server terminal and enter
+   `y` to grant access to all published services.
+4. QuantumCat verifies the server's signed approval for this request and
+   saves the server automatically. Choose **Connect** when you're ready.
+
+To replace an expired or cancelled invitation, run `qcat pair` again.
+After approval, cancelling local setup leaves the server's grant in place.
 
 ### Exchange public files
 
@@ -90,10 +94,11 @@ For a two-minute invitation that also requests authorization, follow
 [Request access with a private invitation](#request-access-with-a-private-invitation).
 
 Add `--qr` to the server command to publish a signed, expiring registration
-and print its pairing link and QR code. Choose **Add Server → Paste Server
+and print its public link and QR code. Choose **Add Server → Paste Server
 Link** and paste the complete `https://discover.qcat.dev/peer/…` link.
 **Check server** sends the server ID to the directory. QuantumCat verifies
-the registration and shows the full ID for you to compare before saving.
+the registration. Compare the full ID with `qcat identity show` on the
+server over a separate trusted channel before choosing **Pair Server**.
 Use **Rename Locally** to give the pairing a memorable name.
 
 To share a saved server, choose **Pairing → Show Server QR Code** and

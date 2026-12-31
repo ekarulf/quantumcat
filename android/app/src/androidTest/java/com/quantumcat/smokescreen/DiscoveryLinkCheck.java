@@ -19,32 +19,33 @@ public final class DiscoveryLinkCheck {
         for (String last : new String[]{"A", "Q"}) {
             String id = "qpeer:" + stem + last;
             String link = base + stem + last;
-            if (!id.equals(DiscoveryLink.peerID(link)) || !link.equals(DiscoveryLink.forServer(id))) {
+            DiscoveryLink publicLink = DiscoveryLink.parse(link);
+            if (publicLink.invitation || !id.equals(publicLink.peerID) || !link.equals(DiscoveryLink.forServer(id))) {
                 throw new AssertionError("Canonical link failed to round trip");
             }
             String invitation = link + "#pair=";
             String token = stem.substring(0, 40) + "-_";
             for (char suffix : "AEIMQUYcgkosw048".toCharArray()) {
-                String parsed = DiscoveryLink.peerID(invitation + token + suffix);
-                if (!id.equals(parsed) || !link.equals(DiscoveryLink.forServer(parsed))) {
-                    throw new AssertionError("Invitation fragment leaked into the public link");
+                DiscoveryLink parsed = DiscoveryLink.parse(invitation + token + suffix);
+                if (!parsed.invitation || !id.equals(parsed.peerID) || !link.equals(DiscoveryLink.forServer(parsed.peerID))) {
+                    throw new AssertionError("Invitation was not distinguished from its public link");
                 }
             }
             for (String bad : new String[]{"", token, token + "B", token + "A=", token + "/",
                     token + "A#pair=", token + "A?", token + "A\n", token + "A "}) {
-                reject(() -> DiscoveryLink.peerID(invitation + bad));
+                reject(() -> DiscoveryLink.parse(invitation + bad));
             }
         }
         for (String bad : new String[]{"", stem, stem + "B", stem + "AA", stem + "1",
                 "qpeer:" + stem + "A", stem + "A/", stem + "A?query", stem + "A#fragment",
                 stem + "A\n", stem + "a", stem + "%41"}) {
-            reject(() -> DiscoveryLink.peerID(base + bad));
+            reject(() -> DiscoveryLink.parse(base + bad));
             reject(() -> DiscoveryLink.forServer("qpeer:" + bad));
         }
         for (String host : new String[]{"http://discover.qcat.dev", "https://example.org",
                 "https://discover.qcat.dev:443", "https://discover.qcat.dev@example.org",
                 "https://discover.qcat.dev.example.org", "https://discover.qcat.dev/foo/.."}) {
-            reject(() -> DiscoveryLink.peerID(host + "/peer/" + stem + "Q"));
+            reject(() -> DiscoveryLink.parse(host + "/peer/" + stem + "Q"));
         }
         String item = "{\"Name\":\"new\"}";
         if (!("[" + item + "]").equals(DiscoveryLink.append("", item))

@@ -108,20 +108,17 @@ remains available for review and removal.
 2. In a second terminal on the server, run `qcat pair`. Keep the resulting
    two-minute invitation private.
 3. Choose **Scan QR code or paste link** on the phone or tablet. Tap
-   **Scan QR code** to scan the invitation directly from the trusted server
-   terminal, or paste the entire private link including `#pair=`. Tap
-   **Request pairing** to send your public identity and device type to the
-   server in an encrypted request.
+   **Scan QR code** to scan the invitation directly from the intended
+   server terminal, or paste the entire link including `#pair=` from a
+   trusted, private channel. Tap **Request pairing** to send your public
+   identity and device type to the server in an encrypted request.
 4. Compare all six digits on both screens. If they match and you trust the
    device, name it in the server terminal and enter `y` to grant access to
    all published services. If they differ, press Ctrl-C on the server.
    Run `qcat pair` again after a cancellation or timeout.
-5. QuantumCat verifies the server's signed approval for this request.
-   If you scanned the invitation in QuantumCat, the app saves the server
-   automatically. If you pasted it, compare the full ID with the server's
-   `qcat identity show` output over a separate trusted channel, then tap
-   **Pair server** only if every character matches.
-6. Tap **Connect** when you're ready.
+5. Whether you scanned or pasted the invitation, QuantumCat verifies the
+   server's signed approval for this request and saves the server
+   automatically. Tap **Connect** when you're ready.
 
 After approval, cancelling local setup leaves the server's grant in place.
 To revoke access, run `qcat --app=false peer remove ALIAS` in the server's
@@ -260,9 +257,9 @@ SSH host verification in the client.
 
 ## Connect to several servers
 
-1. Open **Add server**. Share the same public phone identity with the new
-   server and authorize it there. Import or paste that server's descriptor
-   and verify its full ID separately. Existing pairings remain available.
+1. Open **Add server** and [use a private invitation](#request-access-with-a-private-invitation)
+   or [exchange public files](#exchange-public-files). Existing pairings
+   remain available.
 2. Tap a name and choose **Connect** in that server's details. Confirm its
    hostname. To add a second server, tap its name and repeat. **Connect All**
    connects the remaining servers. Starting the VPN from Settings uses the
@@ -270,7 +267,8 @@ SSH host verification in the client.
 3. Tap a name to see its details without changing the connection. Tap the
    address to copy it or expand **SOCKS5 proxy** or **Pairing details**.
    Two SSH servers can both use port 22 because their addresses differ.
-   Short IDs distinguish matching names. Verify the full ID when pairing.
+   Short IDs distinguish matching names. Verify the full ID when importing
+   public links, public QR codes or files.
 
 **Disconnect** closes just the displayed server's session. The other servers
 keep their routes and open connections. Disconnecting the last server or

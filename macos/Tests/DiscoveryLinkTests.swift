@@ -1,7 +1,8 @@
 import CoreImage
 import Foundation
 
-func checkDiscoveryLinks() throws {
+@MainActor
+func checkDiscoveryLinks() async throws {
     let suffix = String(repeating: "C", count: 51) + "Q"
     let id = "qpeer:" + suffix
     let prefix = "https://discover.qcat.dev/peer/"
@@ -16,18 +17,50 @@ func checkDiscoveryLinks() throws {
           invitation.qrImage() == nil else {
         preconditionFailure("Expected a private invitation, unavailable for resharing")
     }
-    var entry = DiscoveryInput()
-    entry.text = invitation.text
-    precondition(!entry.scannedInvitation, "Pasted invitations still need ID review")
-    entry.scan(invitation)
-    precondition(entry.scannedInvitation && entry.text == invitation.text)
-    entry.text = invitation.text
-    precondition(!entry.scannedInvitation, "Re-entering a scanned URL discards scan provenance")
-    entry.scan(invitation)
-    entry.text = ""
-    precondition(!entry.scannedInvitation)
-    entry.scan(link)
-    precondition(!entry.scannedInvitation && entry.text == raw, "A public QR code still needs review")
+    // Simulate the two bridge responses for the same public identity. A lookup
+    // cannot substitute for an authenticated approval, even on a trusted server.
+    let server = Peer(name: "server", peerID: id, address: "::1", descriptor: Data())
+    let publicResult = try await link.resolve(join: { _ in
+        preconditionFailure("A public link cannot join")
+    }, lookup: { _ in server })
+    guard case .review(let found) = publicResult, found.peerID == id else {
+        preconditionFailure("Public links and QR codes must still require manual review")
+    }
+    func unexpectedLookup(_ link: DiscoveryLink) async throws -> Peer {
+        preconditionFailure("A private invitation cannot fall back to lookup")
+    }
+    for input in [raw + fragment, " " + raw + fragment + "\n"] {
+        guard let privateLink = DiscoveryLink(text: input) else { preconditionFailure("Expected invitation") }
+        let result = try await privateLink.resolve(join: { request in
+            precondition(request.text == invitation.text)
+            return server
+        }, lookup: unexpectedLookup)
+        guard case .approvedInvitation(let approved) = result, approved.peerID == id else {
+            preconditionFailure("Approved scans and pastes should both save directly")
+        }
+    }
+    enum Rejection: Error { case declined }
+    do {
+        _ = try await invitation.resolve(join: { _ in throw Rejection.declined }, lookup: unexpectedLookup)
+        preconditionFailure("A failed join cannot save a server")
+    } catch Rejection.declined {}
+    do {
+        _ = try await invitation.resolve(join: { _ in
+            Peer(name: "other", peerID: "qpeer:" + String(repeating: "A", count: 52),
+                 address: "::2", descriptor: Data())
+        }, lookup: unexpectedLookup)
+        preconditionFailure("Mismatched server ID accepted")
+    } catch is QCatError {}
+    let closing = Task {
+        try await invitation.resolve(join: { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return server
+        }, lookup: unexpectedLookup)
+    }
+    do {
+        _ = try await closing.value
+        preconditionFailure("Late approval after cancellation cannot save a server")
+    } catch is CancellationError {}
     do {
         _ = try invitation.lookup(matching: nil)
         preconditionFailure("Invitations require explicit pairing")

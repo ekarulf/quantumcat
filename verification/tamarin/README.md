@@ -52,13 +52,13 @@ proof. Either signing key and the invitation can leak independently.
 | `Accepted` | The client verified the decision signature over the full digest of its own request and the affirmative result. |
 | `Pinned` | The client saved the server locally. |
 
-`VerifyDecision` produces the `Reviewed` fact when the signature check
-succeeds. `SavePin` can follow immediately, as it does for a private
-invitation scanned in QuantumCat or accepted by `qcat join`. Apps also ask
-users who paste an invitation to compare the full server ID before saving.
-The proofs do not depend on this additional check. They assume the user
-obtained the invitation from the intended server. Public QR codes and
-`.qpeer` imports follow separate verification flows outside this model.
+`VerifyDecision` produces the `Reviewed` fact when the client verifies
+the signed approval for its own request. `SavePin` can follow immediately.
+This covers both scanned and pasted private invitations, including
+`qcat join`. The proofs assume the user obtained the invitation from the
+intended server and require no additional manual server ID check. Public
+links, public QR codes and `.qpeer` imports follow separate verification
+flows outside this model.
 
 The lemmas check the origin of the signed transport keys and requests,
 invitation secrecy until disclosure, explicit approval, one grant per
@@ -75,8 +75,8 @@ cancellation of the client's final save.
 The screen events compare the complete digest used to compute the
 displayed code. The model makes no inference from equality of six
 digits. It does not quantify guessing, code collisions, human mistakes
-or QR substitution. The operator can approve or reject any verified
-request. The model uses ideal signatures, hashing and tagged encryption,
+or substitution of a QR code or pasted link. The operator can approve or
+reject any verified request. The model uses ideal signatures, hashing and tagged encryption,
 one origin and a fixed transport descriptor per server. It abstracts
 registration validation, the clock and the final store write. Revocation
 after a grant is a separate lifecycle concern.

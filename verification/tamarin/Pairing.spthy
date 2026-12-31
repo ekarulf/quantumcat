@@ -2,9 +2,9 @@
  * Interactive pairing. See internal/discovery/pair.go and cmd/qcat/pair.go.
  * The network can alter, drop, replay or delay any public message. No
  * assumption about the Worker's message order or socket limits is needed.
- * A trusted scan carries the server ID and a fresh invitation secret.
- * Multiple devices can scan a copy. Both signing keys and the invitation
- * may be revealed independently at any time.
+ * A trusted scan or paste carries the server ID and a fresh invitation
+ * secret. Multiple devices can receive a copy. Both signing keys and the
+ * invitation may be revealed independently at any time.
  */
 theory QuantumcatPairing
 begin
@@ -115,7 +115,7 @@ rule SignApproval:
   [ ToSign(~sk,~k,q) ] --> [ Out(senc(<yes,sign(yes,~sk)>,~k)) ]
 
 // Reviewed records the verified signed decision. SavePin can follow
-// immediately, as for a private invitation scanned in the app or qcat join.
+// immediately for a scanned or pasted private invitation.
 // The proof does not assume any further manual server-ID check.
 rule VerifyDecision:
   let

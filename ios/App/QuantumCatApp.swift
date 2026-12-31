@@ -568,12 +568,13 @@ private struct HomeView: View {
     private func reviewDiscovery() {
         defer { discoveredServer = nil }
         guard let discoveredServer, loaded, local != nil, loadError == nil else { return }
-        if discoveredServer.approvedScan {
-            guard canAddServer(discoveredServer.peer) else { return }
-            save(discoveredServer.peer)
+        switch discoveredServer {
+        case .approvedInvitation(let peer):
+            guard canAddServer(peer) else { return }
+            save(peer)
             Task { await reload() }
-        } else {
-            do { try review(discoveredServer.peer.descriptor) }
+        case .review(let peer):
+            do { try review(peer.descriptor) }
             catch { tunnel.errorMessage = error.localizedDescription }
         }
     }

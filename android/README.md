@@ -8,11 +8,13 @@ This private Chromebook pilot supplies a single IPv4 web proxy over an Android V
 
 For local setup, disconnect and choose **Import server link**. Paste the complete link from a trusted server operator and choose **Look up**. A successful import adds one server to the local list, up to four, and leaves other saved entries intact.
 
-For a private invitation from `qcat pair`, compare the full server ID with the operator, then choose **Request pairing**. QuantumCat verifies the signed registration and requests access with this device’s public identity and the name `Chromebook`. Keep the app in the foreground. Compare all six digits with the operator’s terminal before they approve. Review the server ID and choose **IDs match · Save**. Keep the invitation private. It works for a single request during the two-minute window.
+**Private invitation.** Use a complete `qcat pair` link, including `#pair=`, received over a trusted, private channel. The invitation works for one request during a two-minute window. Choose **Request pairing**. QuantumCat verifies the signed registration and requests access with this device’s public identity and the name `Chromebook`.
+
+Keep the app in the foreground and compare all six digits with the server operator. Cancel if the codes differ. If they match and the operator trusts the device, they name it and enter `y` on the server to grant access to all published services. QuantumCat verifies the server’s signed approval for this request and saves the server automatically. Connecting is a separate step.
 
 Cancelling stops the local wait. If the operator already approved, they must revoke access on the server to undo that approval. Ask for a new invitation if the request times out or the app leaves the foreground.
 
-For an ordinary server link, **Look up** sends the public server ID to `discover.qcat.dev` and verifies the signed registration and relay route. Compare the full ID with the operator’s copy before saving. To authorize this Chromebook separately, choose **Save public file** and give it to the server operator.
+**Public link.** For links without `#pair=`, **Look up** sends the public server ID to `discover.qcat.dev` and verifies the signed registration and relay route. Compare every full server ID with the operator’s copy over a separate trusted channel before choosing **IDs match · Save**. Use the same check for public file imports. To authorize this Chromebook separately, choose **Save public file** and give it to the server operator.
 
 To share a saved server, choose **Show server QR**, select the server and press **Verify and show**. QuantumCat checks the current registration against the saved identity and transport keys before displaying the code. Scan the code with a compatible client or use **Copy link**. The server needs to be running with `--discover` on the default discovery service.
 

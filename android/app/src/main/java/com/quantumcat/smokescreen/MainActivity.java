@@ -257,7 +257,8 @@ public final class MainActivity extends Activity {
         export.setEnabled(hasKey && !busy);
         String notice = managed ? "Your administrator manages this list."
                 : checkingRegistration ? "Verifying the server registration…"
-                : running ? "Disconnect before replacing servers." : "Verify each server ID before saving.";
+                : running ? "Disconnect before replacing servers."
+                : "Compare codes for invitations. Verify server IDs for public links and files.";
         if (!guidance.getText().toString().equals(notice)) guidance.setText(notice);
     }
 
@@ -445,7 +446,7 @@ public final class MainActivity extends Activity {
         body.setPadding(dp(24), dp(8), dp(24), 0);
         label(body, "Paste a server link or a private invitation from qcat pair. "
                 + "Lookup sends the server ID to discover.qcat.dev. The directory and relay map provider see your IP address. "
-                + "Invitations require a separate confirmation.", 15, MUTED, 0, false);
+                + "Only use invitations from a server you trust.", 15, MUTED, 0, false);
         body.addView(field, size(-1, 12));
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Add a server from a link")
@@ -457,9 +458,9 @@ public final class MainActivity extends Activity {
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String link = field.getText().toString().trim();
-            String id;
+            DiscoveryLink parsed;
             try {
-                id = DiscoveryLink.peerID(link);
+                parsed = DiscoveryLink.parse(link);
             } catch (IllegalArgumentException invalid) {
                 field.setError("Paste a complete discover.qcat.dev server link.");
                 return;
@@ -467,20 +468,19 @@ public final class MainActivity extends Activity {
             field.setText("");
             dialog.dismiss();
             if (managed || TunnelService.running(this) || busy) return;
-            boolean invite = link.contains("#pair=");
-            checkingRegistration = !invite;
+            checkingRegistration = !parsed.invitation;
             runFileTask("Couldn’t verify this server. Check the link and the server’s registration.", () -> {
                 Profile.Selection saved = Profile.selection(this);
                 if (saved.managed || TunnelService.running(this)) throw new IOException();
                 if (!saved.json.isEmpty()) {
                     String[] current = Bridge.describe(saved.json).split("\n");
                     for (String line : current) {
-                        if (line.endsWith(" " + id)) return () -> tell("This server is already saved.");
+                        if (line.endsWith(" " + parsed.peerID)) return () -> tell("This server is already saved.");
                     }
                     if (current.length >= 4) return () -> tell("Four servers are saved. Replace the list first.");
                 }
-                if (invite) return () -> confirmPairing(id, link, saved.json);
-                String servers = DiscoveryLink.append(saved.json, Bridge.discover(id));
+                if (parsed.invitation) return () -> confirmPairing(link, saved.json);
+                String servers = DiscoveryLink.append(saved.json, Bridge.discover(parsed.peerID));
                 String ids = Bridge.describe(servers);
                 if (Profile.selection(this).managed) throw new IOException();
                 return () -> confirm(servers, ids, true);
@@ -488,7 +488,7 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void confirmPairing(String id, String link, String previous) {
+    private void confirmPairing(String link, String previous) {
         if (!foreground || managed || TunnelService.running(this)) return;
         if (localId.isEmpty()) {
             tell("Open QuantumCat again to load your device identity before pairing.");
@@ -496,9 +496,9 @@ public final class MainActivity extends Activity {
         }
         discoveryDialog = new AlertDialog.Builder(this)
                 .setTitle("Request access to this server?")
-                .setMessage("Check this ID with the operator first. QuantumCat will verify the server "
+                .setMessage("Only continue if you trust this invitation. QuantumCat will verify the server "
                         + "and send it this device’s public identity under the name Chromebook. "
-                        + "Keep this window open to compare codes.\n\n" + id)
+                        + "Compare all six digits on both screens. After approval, QuantumCat saves the server without connecting.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Request pairing", (dialog, which) -> requestPairing(link, previous))
                 .show();
@@ -546,15 +546,20 @@ public final class MainActivity extends Activity {
                                 + "Waiting for approval…");
                     }
                 });
-                String servers = DiscoveryLink.append(previous, Bridge.pairingServer(handle));
-                String ids = Bridge.describe(servers);
-                saved = Profile.selection(this);
-                if (saved.managed || !previous.equals(saved.json)) throw new IOException();
+                // The native join returns a descriptor only after verifying the
+                // invited server's signed approval of this specific request.
+                String approved = Bridge.pairingServer(handle);
                 post(() -> {
-                    if (activePairing == handle && dialog.isShowing()) {
-                        cancelPairing();
-                        confirm(servers, ids, true);
-                    }
+                    if (activePairing != handle || !dialog.isShowing()) return;
+                    cancelPairing();
+                    if (!foreground || managed || TunnelService.running(this)) return;
+                    runFileTask("Pairing was approved, but this device couldn’t save the server.", () -> {
+                        Profile.appendApproved(this, previous, approved);
+                        return () -> {
+                            refresh();
+                            tell("Server paired.");
+                        };
+                    });
                 });
             } catch (Exception error) {
                 post(() -> {

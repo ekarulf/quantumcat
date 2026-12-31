@@ -188,14 +188,16 @@ qcat pair
 ```
 
 This opens a two-minute window for one device. To choose a local name
-for the new client in advance, use `qcat pair laptop`. Send the invitation
-only to the intended device. Keep it out of logs and browser history.
+for the new client in advance, use `qcat pair laptop`. Scan the invitation
+directly from the intended server or get the complete link from its
+operator over a trusted, private channel. Keep it out of logs and browser
+history.
 
-* **iPhone or iPad** — In QuantumCat, choose **Scan QR code or paste link**
-  and tap **Scan QR code**. Scan the private invitation directly from the
-  trusted server terminal, then tap **Request pairing**.
-* **Mac, Android, iPhone or iPad** — To pair without a camera, paste the
-  entire link, including `#pair=`, and choose **Request pairing**.
+* **Scan** — On iPhone or iPad, choose **Scan QR code or paste link** in
+  QuantumCat. Tap **Scan QR code**, scan the invitation, then tap
+  **Request pairing**.
+* **Paste** — On Mac, Android, iPhone or iPad, paste the entire private
+  link, including `#pair=`, and choose **Request pairing**.
 * **Standalone CLI** — Create a client identity once, then paste the
   invitation at the prompt. The optional device label is shown on the server.
 
@@ -213,16 +215,13 @@ Otherwise press Enter to decline. If the invitation expires or either
 side disconnects, start a fresh `qcat pair`. The server reloads grants
 automatically.
 
-After the client verifies the server's signed approval for this request,
-finish pairing according to how you received the invitation.
+Whether you scan or paste a private invitation, the app or `qcat join`
+verifies the server's signed approval for this request and saves the server
+automatically. [Public links and QR codes](#pair-with-a-qr-code-or-link)
+and [`.qpeer` files](#exchange-public-files) still require a full server ID
+comparison.
 
-* **Scanned in QuantumCat** — The app saves the server automatically.
-  Tap **Connect** when you're ready.
-* **Pasted into an app** — Compare the full server ID with the output of
-  `qcat identity show` on the server over a separate trusted channel.
-  Save only if every character matches.
-* **Standalone CLI** — `qcat join` saves the server automatically. Connect
-  using your SSH username.
+With the standalone CLI, connect using your SSH username.
 
 ```sh
 ssh -o 'ProxyCommand=qcat connect home %p' alice@home

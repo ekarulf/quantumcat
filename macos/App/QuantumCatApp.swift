@@ -72,7 +72,7 @@ private struct HomeView: View {
     @State private var rejectedPin: RejectedServerPin?
     @State private var candidate: Peer?
     @State private var discovery: DiscoveryRequest?
-    @State private var discoveredServer: Peer?
+    @State private var discoveredServer: DiscoveryResult?
     @State private var importing = false
     @State private var exporting = false
     @State private var approval: ConnectionApproval?
@@ -117,7 +117,7 @@ private struct HomeView: View {
                 Task { await review(result) }
             }
             .sheet(item: $discovery, onDismiss: reviewDiscovery) { request in
-                DiscoveryLinkView(request: request) { discoveredServer = $0.peer }
+                DiscoveryLinkView(request: request) { discoveredServer = $0 }
             }
             .sheet(item: $candidate) { peer in
                 VerificationView(peer: peer) {
@@ -558,8 +558,15 @@ private struct HomeView: View {
     private func reviewDiscovery() {
         defer { discoveredServer = nil }
         guard let discoveredServer, let local, loaded, loadError == nil else { return }
-        do { try review(discoveredServer, local: local) }
-        catch { tunnel.errorMessage = error.localizedDescription }
+        do {
+            switch discoveredServer {
+            case .approvedInvitation(let peer):
+                try checkNewServer(peer, local: local)
+                Task { await pair(peer) }
+            case .review(let peer):
+                try review(peer, local: local)
+            }
+        } catch { tunnel.errorMessage = error.localizedDescription }
     }
 
     private func review(_ result: Result<URL, Error>) async {
@@ -573,12 +580,16 @@ private struct HomeView: View {
         } catch { tunnel.errorMessage = "Couldn’t import this server. \(error.localizedDescription)" }
     }
 
-    private func review(_ peer: Peer, local: Peer) throws {
+    private func checkNewServer(_ peer: Peer, local: Peer) throws {
         guard peer.peerID != local.peerID else { throw QCatError("Choose a server file from another device.") }
         guard !servers.contains(where: { $0.peerID == peer.peerID || $0.address == peer.address }) else {
             throw QCatError("This server identity or IPv6 address is already paired.")
         }
         _ = try OnDemand(servers: servers + [peer])
+    }
+
+    private func review(_ peer: Peer, local: Peer) throws {
+        try checkNewServer(peer, local: local)
         candidate = peer
     }
 

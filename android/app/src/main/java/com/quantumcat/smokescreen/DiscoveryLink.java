@@ -9,9 +9,17 @@ final class DiscoveryLink {
     // The last base64url digit of 32 bytes has two zero padding bits.
     private static final Pattern INVITE = Pattern.compile("pair=[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]");
 
-    private DiscoveryLink() {}
+    final String peerID;
+    final boolean invitation;
 
-    static String peerID(String link) {
+    private DiscoveryLink(String peerID, boolean invitation) {
+        this.peerID = peerID;
+        this.invitation = invitation;
+    }
+
+    // Decide which flow to use only after validating the whole URL. Never
+    // retain the private fragment in the public server description.
+    static DiscoveryLink parse(String link) {
         if (!link.startsWith(BASE)) throw new IllegalArgumentException();
         int fragment = link.indexOf('#');
         if (fragment != -1 && !INVITE.matcher(link.substring(fragment + 1)).matches()) {
@@ -19,7 +27,7 @@ final class DiscoveryLink {
         }
         String id = "qpeer:" + link.substring(BASE.length(), fragment == -1 ? link.length() : fragment);
         if (!ID.matcher(id).matches()) throw new IllegalArgumentException();
-        return id;
+        return new DiscoveryLink(id, fragment != -1);
     }
 
     static String forServer(String id) {
