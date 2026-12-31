@@ -64,7 +64,7 @@ func TestInvitationBoundary(t *testing.T) {
 }
 
 func TestInteractivePairing(t *testing.T) {
-	for _, mode := range []string{"approve", "deny", "expired", "cancel", "failed-save", "bad-decision", "bad-request"} {
+	for _, mode := range []string{"server-first", "client-first", "deny", "decline-client", "expired", "cancel", "failed-save", "bad-decision", "bad-request", "bad-confirm", "wrong-signer", "wrong-digest", "early-approval", "wrong-receipt", "legacy-request"} {
 		t.Run(mode, func(t *testing.T) { testPair(t, mode) })
 	}
 }
@@ -88,6 +88,9 @@ func testPair(t *testing.T, mode string) {
 	}
 	owners := make(chan *websocket.Conn, 1)
 	serverDone := make(chan struct{})
+	approved := make(chan struct{})
+	confirmed := make(chan struct{})
+	invitations := make(chan invitation, 1)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch req.URL.Path {
@@ -117,7 +120,11 @@ func testPair(t *testing.T, mode string) {
 			case <-ctx.Done():
 				return
 			}
-			for j, pair := range [][2]*websocket.Conn{{conn, peer}, {peer, conn}} {
+			inv := <-invitations
+			for j, pair := range [][2]*websocket.Conn{{conn, peer}, {conn, peer}, {peer, conn}} {
+				if j == 1 && (mode == "deny" || mode == "expired" || mode == "bad-request" || mode == "legacy-request") {
+					continue
+				}
 				if mode == "cancel" && j == 1 {
 					<-conn.CloseRead(ctx).Done()
 					return
@@ -129,11 +136,56 @@ func testPair(t *testing.T, mode string) {
 				if bytes.Contains(data, pub) || bytes.Contains(data, r.PublicKey) {
 					t.Error("identity in cleartext")
 				}
-				if mode == "bad-request" && j == 0 || mode == "bad-decision" && j == 1 {
+				if mode == "bad-request" && j == 0 || mode == "bad-decision" && j == 2 || mode == "bad-confirm" && j == 1 {
 					data[0] ^= 1
+				}
+				if j == 0 && (mode == "early-approval" || mode == "legacy-request") {
+					var request pairRequest
+					if err := inv.open(data, requestContext, &request, &request.PublicKey); err != nil {
+						t.Error(err)
+						return
+					}
+					if mode == "early-approval" {
+						digest, _ := digestFor(request)
+						early, err := inv.seal(ctx, owner, decisionContext, pairDecision{Request: digest, Approved: true})
+						if err != nil || conn.Write(ctx, kind, early) != nil {
+							t.Error("could not deliver early approval")
+						}
+						return
+					}
+					data, err = inv.seal(ctx, device, "qcat-pair-request-v1", request)
+				}
+				if j == 1 && (mode == "wrong-signer" || mode == "wrong-digest") {
+					var ack pairConfirmation
+					if err := inv.open(data, confirmContext, &ack, &pub); err != nil {
+						t.Error(err)
+						return
+					}
+					if mode == "wrong-signer" {
+						data, err = inv.seal(ctx, owner, confirmContext, ack)
+					} else {
+						ack.Request[0] ^= 1
+						data, err = inv.seal(ctx, device, confirmContext, ack)
+					}
+				}
+				if j == 2 && mode == "wrong-receipt" {
+					var d pairDecision
+					if err := inv.open(data, decisionContext, &d, &r.PublicKey); err != nil || len(d.Confirmation) != 32 {
+						t.Error("missing confirmation receipt")
+						return
+					}
+					d.Confirmation[0] ^= 1
+					data, err = inv.seal(ctx, owner, decisionContext, d)
+				}
+				if err != nil {
+					t.Error(err)
+					return
 				}
 				if pair[1].Write(ctx, kind, data) != nil {
 					return
+				}
+				if j == 1 {
+					close(confirmed)
 				}
 			}
 		default:
@@ -177,12 +229,21 @@ func testPair(t *testing.T, mode string) {
 				return false, prompt.Err()
 			case "deny":
 				return false, nil
-			case "failed-save":
-				return false, errors.New("save failed")
-			default:
-				grant <- p
-				return true, nil
+			case "client-first":
+				select {
+				case <-confirmed:
+				case <-prompt.Done():
+					return false, prompt.Err()
+				}
 			}
+			close(approved)
+			return true, nil
+		}, func(prompt context.Context, p config.Peer) error {
+			if mode == "failed-save" {
+				return errors.New("save failed")
+			}
+			grant <- p
+			return nil
 		})
 	}()
 	var text, code string
@@ -193,19 +254,43 @@ func testPair(t *testing.T, mode string) {
 	case <-ctx.Done():
 		t.Fatal("no invitation")
 	}
-	server, joinErr := c.joinPairing(joinCtx, DefaultOrigin, text, device, "laptop", func(s string) { code = s })
+	inv, err := parseInvitation(DefaultOrigin, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invitations <- inv
+	server, joinErr := c.joinPairing(joinCtx, DefaultOrigin, text, device, "laptop", func(prompt context.Context, s string) (bool, error) {
+		code = s
+		switch mode {
+		case "server-first", "decline-client":
+			select {
+			case <-approved:
+			case <-prompt.Done():
+				return false, prompt.Err()
+			}
+			if len(grant) != 0 {
+				t.Error("grant before local confirmation")
+			}
+			return mode == "server-first", nil
+		case "deny", "cancel", "expired", "bad-request", "legacy-request", "early-approval":
+			<-prompt.Done()
+			return false, prompt.Err()
+		}
+		return true, nil
+	})
 	err = <-done
 	if ctx.Err() != nil {
 		t.Fatal("pairing stalled")
 	}
-	if mode == "bad-request" {
+	if mode == "bad-request" || mode == "legacy-request" || mode == "early-approval" {
 		if len(codes) != 0 {
 			t.Fatal("prompted for a modified request")
 		}
 	} else if len(codes) != 1 || code != <-codes || !regexp.MustCompile(`^[0-9]{3} [0-9]{3}$`).MatchString(code) {
 		t.Fatal("wrong verification code")
 	}
-	if mode == "approve" || mode == "bad-decision" {
+	success := mode == "server-first" || mode == "client-first"
+	if success || mode == "bad-decision" || mode == "wrong-receipt" {
 		if err != nil || len(grant) != 1 {
 			t.Fatalf("missing grant: %v", err)
 		}
@@ -216,7 +301,7 @@ func testPair(t *testing.T, mode string) {
 	} else if err == nil || len(grant) != 0 {
 		t.Fatal("unexpected grant")
 	}
-	if mode == "approve" {
+	if success {
 		if joinErr != nil || server.PeerID != r.ID || server.Endpoint == "" {
 			t.Fatalf("wrong approval: %v", joinErr)
 		}

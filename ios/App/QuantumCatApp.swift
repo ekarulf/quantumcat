@@ -235,7 +235,7 @@ private struct HomeView: View {
                 identityDetails(local)
             }
             Section("Pair the server") {
-                Text("With qcat serve --discover running, open another terminal on the server and run qcat pair. Scan the two-minute invitation and compare the codes before approving.")
+                Text("With qcat serve --discover running, open another terminal on the server and run qcat pair. Scan the two-minute invitation. If all six digits match, approve on both devices.")
                 importActions
                 DisclosureGroup("Pair with files or a public link") {
                     Text("Send phone.qpeer over a trusted channel. Compare the full ID before authorizing this device.")

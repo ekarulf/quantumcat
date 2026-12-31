@@ -206,14 +206,18 @@ qcat identity init --name laptop
 qcat join --device laptop home
 ```
 
-Compare all six digits on the client and the server. Press Ctrl-C if
-they differ. Choose a local name in the server terminal or press Enter
-to accept the suggestion. The device label is self-reported. If the
-codes match and you trust the device, enter
-`y` in the server terminal to authorize it for **all published services**.
-Otherwise press Enter to decline. If the invitation expires or either
-side disconnects, start a fresh `qcat pair`. The server reloads grants
-automatically.
+Compare all six digits on the client and the server. Cancel if any digit
+differs. If they match, confirm on **both devices**, in either order.
+
+* **Client** — Choose **Codes match** in the app or enter `y` at the
+  interactive `qcat join` prompt.
+* **Server** — Choose a local name or press Enter to accept the suggestion.
+  The device label is self-reported. Enter `y` to allow this device to
+  access **all published services**, or press Enter to decline.
+
+The server waits for both confirmations before granting access. Both
+devices must support this flow. If either side uses an older invitation
+protocol, update both before trying again. Existing pairings still work.
 
 Whether you scan or paste a private invitation, the app or `qcat join`
 verifies the server's signed approval for this request and saves the server
@@ -227,8 +231,8 @@ With the standalone CLI, connect using your SSH username.
 ssh -o 'ProxyCommand=qcat connect home %p' alice@home
 ```
 
-Approval saves the client's public identity on the server. Cancelling a
-local import after approval leaves the grant in place. To revoke access,
+After both confirmations, a lost reply or local save failure can leave the
+server grant in place. Check the server before retrying. To revoke access,
 run `qcat --app=false peer remove ALIAS` in the server's configuration,
 replacing `ALIAS` with the local name you chose for the client. A standalone
 client's peer store also authorizes peers for any services it publishes.

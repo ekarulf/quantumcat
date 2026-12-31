@@ -360,7 +360,7 @@ private struct HomeView: View {
 
     @ViewBuilder private func identity(_ local: Peer) -> some View {
         Section("Pair with an invitation") {
-            Text("With qcat serve --discover running, open another terminal on the server and run qcat pair. Paste the two-minute invitation here and compare the codes before approving.")
+            Text("With qcat serve --discover running, open another terminal on the server and run qcat pair. Paste the two-minute invitation here. If all six digits match, approve on both devices.")
             Button("Paste Server Link…", systemImage: "link") { discovery = DiscoveryRequest() }
                 .accessibilityIdentifier("discovery.open")
         }

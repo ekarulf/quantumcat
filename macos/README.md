@@ -59,10 +59,13 @@ server authorization.
    on the Mac and paste the entire link, including `#pair=`.
 3. Choose **Request pairing** to send this Mac’s public identity and device
    type to the server in an encrypted request. Compare all six digits on
-   both screens. If they differ, press Ctrl-C on the server. If they
-   match and you trust the Mac, name it in the server terminal and enter
-   `y` to grant access to all published services.
-4. QuantumCat verifies the server's signed approval for this request and
+   both screens. If they differ, choose **Cancel** or press Ctrl-C on
+   the server.
+4. If the codes match and you trust the Mac, click **Codes match** in
+   the app. In the server terminal, name the Mac and enter `y`. Either
+   side can confirm first. The server grants access to all published
+   services only after both sides confirm.
+5. QuantumCat verifies the server's signed approval for this request and
    saves the server automatically. Choose **Connect** when you're ready.
 
 To replace an expired or cancelled invitation, run `qcat pair` again.

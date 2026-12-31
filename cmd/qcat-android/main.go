@@ -117,6 +117,14 @@ func QRequestPairing(id C.int64_t, data *C.char, length C.int, link *C.char) C.i
 	return 0
 }
 
+//export QConfirmPairing
+func QConfirmPairing(id C.int64_t) C.int {
+	if v, ok := pairings.Load(int64(id)); ok && v.(*pairing).confirmCode() {
+		return 1
+	}
+	return 0
+}
+
 //export QPairingResult
 func QPairingResult(id C.int64_t, approved C.int) *C.char {
 	if v, ok := pairings.Load(int64(id)); ok {

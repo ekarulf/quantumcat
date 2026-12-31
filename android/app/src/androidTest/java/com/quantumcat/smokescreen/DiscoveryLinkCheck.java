@@ -61,8 +61,10 @@ public final class DiscoveryLinkCheck {
         reject(() -> Bridge.serverQR("invalid", "{}"));
         reject(() -> Bridge.serverQR("invalid", null));
         long handle = Bridge.newPairing();
+        if (Bridge.confirmPairing(handle)) throw new AssertionError("Confirmed before receiving a code");
         Bridge.cancelPairing(handle);
         Bridge.cancelPairing(handle);
+        if (Bridge.confirmPairing(handle)) throw new AssertionError("Confirmed a cancelled pairing");
         reject(() -> Bridge.pairingCode(handle));
         reject(() -> Bridge.pairingServer(handle));
         byte[] seed = Bridge.generate();
@@ -74,6 +76,7 @@ public final class DiscoveryLinkCheck {
         try {
             Bridge.requestPairing(handle, seed, "invalid");
             reject(() -> Bridge.pairingCode(handle));
+            if (Bridge.confirmPairing(handle)) throw new AssertionError("Confirmed an invalid invitation");
             reject(() -> Bridge.pairingServer(handle));
         } finally {
             java.util.Arrays.fill(seed, (byte) 0);

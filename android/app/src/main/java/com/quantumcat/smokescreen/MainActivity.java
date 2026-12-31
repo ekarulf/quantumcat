@@ -479,7 +479,7 @@ public final class MainActivity extends Activity {
                     }
                     if (current.length >= 4) return () -> tell("Four servers are saved. Replace the list first.");
                 }
-                if (parsed.invitation) return () -> confirmPairing(link, saved.json);
+                if (parsed.invitation) return () -> offerPairing(link, saved.json);
                 String servers = DiscoveryLink.append(saved.json, Bridge.discover(parsed.peerID));
                 String ids = Bridge.describe(servers);
                 if (Profile.selection(this).managed) throw new IOException();
@@ -488,7 +488,7 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void confirmPairing(String link, String previous) {
+    private void offerPairing(String link, String previous) {
         if (!foreground || managed || TunnelService.running(this)) return;
         if (localId.isEmpty()) {
             tell("Open QuantumCat again to load your device identity before pairing.");
@@ -498,7 +498,7 @@ public final class MainActivity extends Activity {
                 .setTitle("Request access to this server?")
                 .setMessage("Only continue if you trust this invitation. QuantumCat will verify the server "
                         + "and send it this device’s public identity under the name Chromebook. "
-                        + "Compare all six digits on both screens. After approval, QuantumCat saves the server without connecting.")
+                        + "Compare all six digits. Once both sides confirm, QuantumCat saves the server without connecting.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Request pairing", (dialog, which) -> requestPairing(link, previous))
                 .show();
@@ -518,6 +518,7 @@ public final class MainActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Pair Chromebook")
                 .setMessage("Verifying the invitation…")
+                .setPositiveButton("Codes match", null)
                 .setNegativeButton("Cancel", null).create();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         discoveryDialog = dialog;
@@ -529,6 +530,7 @@ public final class MainActivity extends Activity {
             if (activePairing == handle) cancelPairing();
         });
         dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
         worker.execute(() -> {
             try {
                 Profile.Selection saved = Profile.selection(this);
@@ -540,12 +542,7 @@ public final class MainActivity extends Activity {
                     Arrays.fill(seed, (byte) 0);
                 }
                 String code = Bridge.pairingCode(handle);
-                post(() -> {
-                    if (activePairing == handle && dialog.isShowing()) {
-                        dialog.setMessage("Verification code\n\n" + code + "\n\nOnly approve on the server if both codes match. "
-                                + "Waiting for approval…");
-                    }
-                });
+                post(() -> showPairingCode(handle, dialog, code));
                 // The native join returns a descriptor only after verifying the
                 // invited server's signed approval of this specific request.
                 String approved = Bridge.pairingServer(handle);
@@ -565,13 +562,37 @@ public final class MainActivity extends Activity {
                 post(() -> {
                     if (activePairing == handle && dialog.isShowing()) {
                         cancelPairing();
-                        tell("Pairing wasn’t approved or the invitation expired. Ask for a fresh invitation.");
+                        tell("Pairing didn’t finish. Check the server’s peer list before retrying.");
                     }
                 });
             } finally {
                 Bridge.cancelPairing(handle);
             }
         });
+    }
+
+    private void showPairingCode(long handle, AlertDialog dialog, String code) {
+        if (activePairing != handle || !dialog.isShowing()) return;
+        String heading = "Verification code\n\n" + code + "\n\n";
+        dialog.setMessage(heading + "Compare all six digits with the server. Cancel if they differ.");
+        Button match = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        // Replace the default dismiss action. Keep the code and Cancel available
+        // if the operator is still comparing the two screens.
+        match.setOnClickListener(view -> {
+            if (activePairing != handle || !dialog.isShowing() || !match.isEnabled()) return;
+            match.setEnabled(false);
+            if (!foreground || managed || TunnelService.running(this)) {
+                cancelPairing();
+                return;
+            }
+            if (!Bridge.confirmPairing(handle)) {
+                cancelPairing();
+                tell("This pairing request has ended. Ask for a new invitation.");
+                return;
+            }
+            dialog.setMessage(heading + "Confirmed on this device. Waiting for the server…");
+        });
+        match.setEnabled(true);
     }
 
     private void chooseQR() {

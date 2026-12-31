@@ -15,7 +15,9 @@ functions: peer/1, link/2
 macros:
   address(s) = link('origin',peer(s)),
   request(s,ch,t,label,c,n) = <address(s),ch,t,label,c,n>,
-  decision(q,result) = <'qcat-pair-decision-v1',h(q),result>
+  confirmation(q) = <'qcat-pair-confirm-v2',h(q)>,
+  frame(iv,msg,sig,key) = <iv,senc(<iv,msg,sig>,key)>,
+  decision(q,result,digest) = <'qcat-pair-decision-v2',h(q),result,digest>
 
 // Signed discovery is projected onto its verified ID and transport keys.
 // One canonical origin, one descriptor per server, many invitations.
@@ -57,12 +59,31 @@ rule Request:
     c = pk(~ck)
     ch = h(~k)
     q = request(s,ch,t,$label,c,~n)
-    sig = sign(<'qcat-pair-request-v1',q>,~ck)
+    sig = sign(<'qcat-pair-request-v2',q>,~ck)
   in
   [ !ClientKey(~ck), !Invitation(s,~k), Fr(~n), In(<s,t,proof>) ]
   --[ Eq(verify(proof,<'qcat-discovery-v1',address(s),t>,s),true),
       Requested(s,c,ch,t,$label,~n), ClientScreen(ch,h(q)) ]->
-  [ Waiting(s,c,~k,t,$label,~n), Out(senc(<'qcat-pair-request-v1',q,sig>,~k)) ]
+  [ Comparing(s,~ck,~k,t,$label,~n), Out(senc(<'qcat-pair-request-v2',q,sig>,~k)) ]
+
+// Only a local "Codes match" choice releases a confirmation. It can
+// precede or follow the operator's choice. Include the fresh public IV
+// in the authenticated frame so its digest identifies this transmission.
+rule ClientCodesMatch:
+  let
+    c = pk(~ck)
+    ch = h(~k)
+    q = request(s,ch,t,label,c,n)
+    msg = confirmation(q)
+    wire = frame(~iv,msg,sign(msg,~ck),~k)
+  in
+  [ Comparing(s,~ck,~k,t,label,n), Fr(~iv) ]
+  --[ Confirmed(s,c,ch,t,label,n), SentConfirmation(s,c,ch,t,label,n,h(wire)) ]->
+  [ Waiting(s,c,~k,t,label,n,h(wire)), Out(wire) ]
+
+rule ClientCancels:
+  [ Comparing(s,~ck,~k,t,label,n) ]
+  --[ ClientCancelled(s,pk(~ck),h(~k),t,label,n) ]-> [ ]
 
 rule Prompt:
   let
@@ -70,10 +91,10 @@ rule Prompt:
     ch = h(~k)
     q = request(s,ch,t,label,c,n)
   in
-  [ Listening(~sk,t,~k), In(senc(<'qcat-pair-request-v1',q,sig>,~k)) ]
-  --[ Eq(verify(sig,<'qcat-pair-request-v1',q>,c),true),
+  [ Listening(~sk,t,~k), In(senc(<'qcat-pair-request-v2',q,sig>,~k)) ]
+  --[ Eq(verify(sig,<'qcat-pair-request-v2',q>,c),true),
       Displayed(s,c,ch,t,label,n), TerminalScreen(ch,h(q)) ]->
-  [ Pending(~sk,~k,c,t,label,n) ]
+  [ Pending(~sk,~k,c,t,label,n), AwaitConfirmation(~sk,~k,c,t,label,n) ]
 
 // Only the local operator can make this choice. No assumption that a
 // human always compares the displayed digits correctly. The operator's
@@ -83,10 +104,24 @@ rule OperatorApproves:
   --[ Approved(pk(~sk),c,h(~k),t,label,n), ChoseAlias(h(~k),c,$alias) ]->
   [ Saving(~sk,~k,c,t,label,n,$alias) ]
 
+// The server can verify the frame while the operator is deciding.
+// A checked frame alone cannot grant access after cancellation.
+rule VerifyConfirmation:
+  let
+    s = pk(~sk)
+    ch = h(~k)
+    q = request(s,ch,t,label,c,n)
+    msg = confirmation(q)
+    wire = frame(iv,msg,sig,~k)
+  in
+  [ AwaitConfirmation(~sk,~k,c,t,label,n), In(wire) ]
+  --[ Eq(verify(sig,msg,c),true), CheckedConfirmation(s,c,ch,t,label,n,h(wire)) ]->
+  [ Verified(~sk,~k,c,t,label,n,h(wire)) ]
+
 rule Decline:
   let
     q = request(pk(~sk),h(~k),t,label,c,n)
-    no = decision(q,'no')
+    no = decision(q,'no','null')
   in
   [ Pending(~sk,~k,c,t,label,n) ]
   --[ Declined(h(~k)), Aborted(h(~k)) ]->
@@ -103,16 +138,20 @@ rule TimeoutReview:
 rule CancelOrFailSave:
   [ Saving(~sk,~k,c,t,label,n,alias) ] --[ Aborted(h(~k)) ]-> [ ]
 
+// The two independent prerequisites refer to the same request and
+// invitation. A decline, timeout or failed write consumes the server side.
 rule PersistGrant:
-  [ Saving(~sk,~k,c,t,label,n,alias) ]
-  --[ Granted(pk(~sk),c,h(~k),t,label,n), StoredAs(h(~k),c,alias) ]->
-  [ ToSign(~sk,~k,request(pk(~sk),h(~k),t,label,c,n)) ]
+  let q = request(pk(~sk),h(~k),t,label,c,n) in
+  [ Saving(~sk,~k,c,t,label,n,alias), Verified(~sk,~k,c,t,label,n,digest) ]
+  --[ Granted(pk(~sk),c,h(~k),t,label,n), StoredAs(h(~k),c,alias),
+      BoundGrant(pk(~sk),c,h(~k),t,label,n,digest) ]->
+  [ ToSign(~sk,~k,q,digest) ]
 
 // The local grant survives failed signing, lost replies or a cancelled
 // or failed save on the client.
 rule SignApproval:
-  let yes = decision(q,'yes') in
-  [ ToSign(~sk,~k,q) ] --> [ Out(senc(<yes,sign(yes,~sk)>,~k)) ]
+  let yes = decision(q,'yes',digest) in
+  [ ToSign(~sk,~k,q,digest) ] --> [ Out(senc(<yes,sign(yes,~sk)>,~k)) ]
 
 // Reviewed records the verified signed decision. SavePin can follow
 // immediately for a scanned or pasted private invitation.
@@ -120,10 +159,12 @@ rule SignApproval:
 rule VerifyDecision:
   let
     ch = h(~k)
-    yes = decision(request(s,ch,t,label,c,n),'yes')
+    q = request(s,ch,t,label,c,n)
+    yes = decision(q,'yes',digest)
   in
-  [ Waiting(s,c,~k,t,label,n), In(senc(<yes,sig>,~k)) ]
-  --[ Eq(verify(sig,yes,s),true), Accepted(s,c,ch,t,label,n) ]->
+  [ Waiting(s,c,~k,t,label,n,digest), In(senc(<yes,sig>,~k)) ]
+  --[ Eq(verify(sig,yes,s),true), Accepted(s,c,ch,t,label,n),
+      AcceptedFrame(s,c,ch,t,label,n,digest) ]->
   [ Reviewed(s,c,ch,t,label,n) ]
 
 rule SavePin:
@@ -141,6 +182,23 @@ lemma completes:
   "Ex s c ch t l n #g #p. Granted(s,c,ch,t,l,n)@g & Pinned(s,c,ch,t,l,n)@p
      & #g < #p & not (Ex a #r. Compromised(a)@r) & not (Ex k #r. Copied(k)@r)
      & (All a b d e f m #i. Requested(a,b,d,e,f,m)@i ==> m = n)"
+
+lemma client_first:
+  exists-trace
+  "Ex s c ch t l n digest #d #f #v #a #g #p.
+     Displayed(s,c,ch,t,l,n)@d & Confirmed(s,c,ch,t,l,n)@f
+     & CheckedConfirmation(s,c,ch,t,l,n,digest)@v
+     & Approved(s,c,ch,t,l,n)@a & Granted(s,c,ch,t,l,n)@g & Pinned(s,c,ch,t,l,n)@p
+     & #d < #f & #f < #v & #v < #a & #a < #g & #g < #p
+     & not (Ex x #r. Compromised(x)@r) & not (Ex k #r. Copied(k)@r)"
+
+lemma operator_first:
+  exists-trace
+  "Ex s c ch t l n #d #f #a #g #p.
+     Displayed(s,c,ch,t,l,n)@d & Approved(s,c,ch,t,l,n)@a
+     & Confirmed(s,c,ch,t,l,n)@f & Granted(s,c,ch,t,l,n)@g & Pinned(s,c,ch,t,l,n)@p
+     & #d < #a & #a < #f & #f < #g & #g < #p
+     & not (Ex x #r. Compromised(x)@r) & not (Ex k #r. Copied(k)@r)"
 
 lemma invitation_secret:
   "All s ch k #i #j. Opened(s,ch,k)@i & K(k)@j ==>
@@ -173,6 +231,31 @@ lemma explicit_approval [reuse]:
      (Ex k #i #j #a. Opened(s,ch,k)@i & Displayed(s,c,ch,t,l,n)@j
         & Approved(s,c,ch,t,l,n)@a & #i < #j & #j < #a & #a < #g)"
 
+lemma grant_requires_verified_confirmation:
+  "All s c ch t l n #g. Granted(s,c,ch,t,l,n)@g ==>
+     (Ex digest #i. CheckedConfirmation(s,c,ch,t,l,n,digest)@i
+        & BoundGrant(s,c,ch,t,l,n,digest)@g & #i < #g)"
+
+// Without the invitation secret no one can replace even the frame's IV.
+lemma confirmation_origin:
+  "All s c ch t l n digest #i. CheckedConfirmation(s,c,ch,t,l,n,digest)@i ==>
+     (Ex #j. Confirmed(s,c,ch,t,l,n)@j & SentConfirmation(s,c,ch,t,l,n,digest)@j & #j < #i)
+     | (Ex #r. Copied(ch)@r & #r < #i)"
+
+// With a copied invitation the frame may be re-encrypted. A signature
+// from a modeled device still binds that device to this exact request.
+lemma device_confirmation_signature:
+  "All s c ch t l n digest #d #i.
+     Device(c)@d & CheckedConfirmation(s,c,ch,t,l,n,digest)@i ==>
+     (Ex #j. Confirmed(s,c,ch,t,l,n)@j & #j < #i)
+     | (Ex #r. Compromised(c)@r & #r < #i)"
+
+lemma grant_requires_both_choices:
+  "All s c ch t l n #d #g. Device(c)@d & Granted(s,c,ch,t,l,n)@g ==>
+     (Ex #a #f. Approved(s,c,ch,t,l,n)@a & Confirmed(s,c,ch,t,l,n)@f
+        & #a < #g & #f < #g)
+     | ((Ex #r. Copied(ch)@r & #r < #g) & (Ex #r. Compromised(c)@r & #r < #g))"
+
 lemma operator_chose_stored_name:
   "All ch c alias #i. StoredAs(ch,c,alias)@i ==>
      (Ex #j. ChoseAlias(ch,c,alias)@j & #j < #i)"
@@ -189,6 +272,26 @@ lemma signed_decision_after_grant [reuse]:
      (Ex #j. Granted(s,c,ch,t,l,n)@j & #j < #i)
      | (Ex #r. Compromised(s)@r & #r < #i)"
 
+lemma approval_binds_confirmation:
+  "All s c ch t l n digest #i. AcceptedFrame(s,c,ch,t,l,n,digest)@i ==>
+     (Ex #f #v #g. SentConfirmation(s,c,ch,t,l,n,digest)@f
+        & CheckedConfirmation(s,c,ch,t,l,n,digest)@v & BoundGrant(s,c,ch,t,l,n,digest)@g
+        & #f < #v & #v < #g & #g < #i)
+     | (Ex #r. Compromised(s)@r & #r < #i)"
+
+// Even a compromised server cannot bypass the client's local choice.
+lemma pin_requires_client_confirmation:
+  "All s c ch t l n #p. Pinned(s,c,ch,t,l,n)@p ==>
+     (Ex digest #r #f #a. Requested(s,c,ch,t,l,n)@r & Confirmed(s,c,ch,t,l,n)@f
+       & SentConfirmation(s,c,ch,t,l,n,digest)@f & AcceptedFrame(s,c,ch,t,l,n,digest)@a
+       & #r < #f & #f < #a & #a < #p)"
+
+lemma pin_requires_both_choices:
+  "All s c ch t l n #p. Pinned(s,c,ch,t,l,n)@p ==>
+     (Ex #a #f #g. Approved(s,c,ch,t,l,n)@a & Confirmed(s,c,ch,t,l,n)@f
+        & Granted(s,c,ch,t,l,n)@g & #a < #g & #f < #g & #g < #p)
+     | (Ex #r. Compromised(s)@r & #r < #p)"
+
 lemma pin_requires_matching_grant:
   "All s c ch t l n #p. Pinned(s,c,ch,t,l,n)@p ==>
      (Ex #r #g #a. Requested(s,c,ch,t,l,n)@r & Granted(s,c,ch,t,l,n)@g
@@ -199,10 +302,33 @@ lemma single_pin_per_request:
   "All s c ch t l n s2 c2 ch2 t2 l2 #i #j.
      Pinned(s,c,ch,t,l,n)@i & Pinned(s2,c2,ch2,t2,l2,n)@j ==> #i = #j"
 
+lemma client_cancellation_blocks_pin:
+  "All s c ch t l n #i. ClientCancelled(s,c,ch,t,l,n)@i ==>
+     not (Ex #j. Pinned(s,c,ch,t,l,n)@j)"
+
+lemma client_cancellation_blocks_grant:
+  "All s c ch t l n #i #g. ClientCancelled(s,c,ch,t,l,n)@i & Granted(s,c,ch,t,l,n)@g ==>
+     (Ex #r. Copied(ch)@r & #r < #g) & (Ex #r. Compromised(c)@r & #r < #g)"
+
+lemma cancel_after_operator_choice:
+  exists-trace
+  "Ex s c ch t l n #a #i #j.
+     Approved(s,c,ch,t,l,n)@a & ClientCancelled(s,c,ch,t,l,n)@i & Aborted(ch)@j
+     & #a < #i & #i < #j
+     & not (Ex x #r. Compromised(x)@r) & not (Ex k #r. Copied(k)@r)"
+
 lemma decline_possible:
   exists-trace
   "Ex ch #i. Declined(ch)@i & not (Ex a #r. Compromised(a)@r)
-     & not (Ex k #r. Copied(k)@r)"
+     & not (Ex k #r. Copied(k)@r)
+     & not (Ex s c t l n #f. Confirmed(s,c,ch,t,l,n)@f)"
+
+lemma decline_after_confirmation:
+  exists-trace
+  "Ex s c ch t l n digest #f #v #i.
+     Confirmed(s,c,ch,t,l,n)@f & CheckedConfirmation(s,c,ch,t,l,n,digest)@v
+     & Declined(ch)@i & #f < #v & #v < #i
+     & not (Ex x #r. Compromised(x)@r) & not (Ex k #r. Copied(k)@r)"
 
 lemma grant_without_client_save:
   exists-trace

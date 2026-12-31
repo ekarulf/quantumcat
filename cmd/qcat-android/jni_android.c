@@ -103,6 +103,9 @@ JNIEXPORT void JNICALL METHOD(requestPairing)(JNIEnv *env, jclass type, jlong id
 JNIEXPORT jstring JNICALL METHOD(pairingCode)(JNIEnv *env, jclass type, jlong id) {
     return text(env, QPairingResult(id, 0), "Could not verify the pairing invitation.");
 }
+JNIEXPORT jboolean JNICALL METHOD(confirmPairing)(JNIEnv *env, jclass type, jlong id) {
+    return QConfirmPairing(id) ? JNI_TRUE : JNI_FALSE;
+}
 JNIEXPORT jstring JNICALL METHOD(pairingServer)(JNIEnv *env, jclass type, jlong id) {
     return text(env, QPairingResult(id, 1), "Pairing was not approved.");
 }

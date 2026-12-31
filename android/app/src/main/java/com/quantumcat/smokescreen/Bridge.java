@@ -11,6 +11,7 @@ final class Bridge {
     static native long newPairing();
     static native void requestPairing(long handle, byte[] seed, String invitation);
     static native String pairingCode(long handle);
+    static native boolean confirmPairing(long handle);
     static native String pairingServer(long handle);
     static native void cancelPairing(long handle);
     static native long newTimeline();

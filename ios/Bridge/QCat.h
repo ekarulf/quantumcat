@@ -32,6 +32,9 @@ char *qc_discover_server(const char *peerID, const uint8_t *saved, int32_t count
 // Call qc_pairing_cancel on dismissal or completion. Callbacks are synchronous
 // and never outlive qc_pairing_join. Only the approved peer is returned.
 uint64_t qc_pairing_begin(void);
+// Called only when the user confirms matching codes. Returns 1 if the
+// active join accepted this confirmation, otherwise 0. Does not block.
+int32_t qc_pairing_confirm(uint64_t handle);
 void qc_pairing_cancel(uint64_t handle);
 char *qc_pairing_join(uint64_t handle, const char *invitation, const char *device,
     const uint8_t *publicKey, int32_t count, uintptr_t context, QCKeyOperation sign,

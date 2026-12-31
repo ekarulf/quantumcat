@@ -112,13 +112,15 @@ remains available for review and removal.
    server terminal, or paste the entire link including `#pair=` from a
    trusted, private channel. Tap **Request pairing** to send your public
    identity and device type to the server in an encrypted request.
-4. Compare all six digits on both screens. If they match and you trust the
-   device, name it in the server terminal and enter `y` to grant access to
-   all published services. If they differ, press Ctrl-C on the server.
-   Run `qcat pair` again after a cancellation or timeout.
-5. Whether you scanned or pasted the invitation, QuantumCat verifies the
-   server's signed approval for this request and saves the server
-   automatically. Tap **Connect** when you're ready.
+4. Compare all six digits on both screens. If they differ, tap **Cancel**
+   or press Ctrl-C on the server. Run `qcat pair` again after a cancellation
+   or timeout.
+5. If the codes match and you trust the device, tap **Codes match** in
+   the app. In the server terminal, name the device and enter `y`. Either
+   side can confirm first. The server grants access to all published
+   services only after both sides confirm.
+6. QuantumCat verifies the server's signed approval for this request and
+   saves the server automatically. Tap **Connect** when you're ready.
 
 After approval, cancelling local setup leaves the server's grant in place.
 To revoke access, run `qcat --app=false peer remove ALIAS` in the server's

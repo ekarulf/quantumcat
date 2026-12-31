@@ -10,9 +10,11 @@ For local setup, disconnect and choose **Import server link**. Paste the complet
 
 **Private invitation.** Use a complete `qcat pair` link, including `#pair=`, received over a trusted, private channel. The invitation works for one request during a two-minute window. Choose **Request pairing**. QuantumCat verifies the signed registration and requests access with this device’s public identity and the name `Chromebook`.
 
-Keep the app in the foreground and compare all six digits with the server operator. Cancel if the codes differ. If they match and the operator trusts the device, they name it and enter `y` on the server to grant access to all published services. QuantumCat verifies the server’s signed approval for this request and saves the server automatically. Connecting is a separate step.
+Keep the app in the foreground and compare all six digits with the server operator. Cancel if the codes differ. If they match, tap **Codes match** on the Chromebook. The operator names the device and enters `y` on the server if they trust it. Either side can confirm first. Both confirmations are required to grant access to all published services.
 
-Cancelling stops the local wait. If the operator already approved, they must revoke access on the server to undo that approval. Ask for a new invitation if the request times out or the app leaves the foreground.
+QuantumCat verifies the signed approval for this request and saves the server automatically. Connecting is a separate step. Cancelling or leaving the app stops the local wait.
+
+After both sides confirm, the server may have granted access even if the reply is lost or the app can’t save the server. Before retrying, ask the operator to check the server’s peer list with `qcat --app=false peer list` in the server’s configuration. To revoke access, the operator can run `qcat --app=false peer remove ALIAS` with the name they chose for this device. Each retry needs a new invitation.
 
 **Public link.** For links without `#pair=`, **Look up** sends the public server ID to `discover.qcat.dev` and verifies the signed registration and relay route. Compare every full server ID with the operator’s copy over a separate trusted channel before choosing **IDs match · Save**. Use the same check for public file imports. To authorize this Chromebook separately, choose **Save public file** and give it to the server operator.
 

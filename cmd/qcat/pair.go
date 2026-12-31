@@ -114,22 +114,25 @@ func pair(ctx context.Context, source storeOptions, args []string) error {
 			}
 		}
 		ok, err := confirmPair(prompt, os.Stdin, os.Stdout, alias)
-		if err != nil || !ok {
-			return false, err
+		if ok && err == nil {
+			fmt.Println("Waiting for the device to confirm the code…")
 		}
+		return ok, err
+	}
+	grant := func(prompt context.Context, p config.Peer) error {
 		if err := checkServing(s); err != nil {
-			return false, err
+			return err
 		}
 		if err := checkAlias(s, alias); err != nil {
-			return false, err
+			return err
 		}
 		if err := s.AddPeerContext(prompt, alias, func() (config.Peer, error) { return p, prompt.Err() }); err != nil {
-			return false, err
+			return err
 		}
 		fmt.Printf("Authorized %s. To revoke access, run qcat --app=false peer remove %s in this configuration.\n", alias, alias)
-		return true, nil
+		return nil
 	}
-	return discovery.AcceptPairing(ctx, *origin, ident, transport.Keys(meta.Node), ready, approve)
+	return discovery.AcceptPairing(ctx, *origin, ident, transport.Keys(meta.Node), ready, approve, grant)
 }
 
 func choosePairName(ctx context.Context, s config.Store, p config.Peer, in io.Reader, out io.Writer) (string, error) {
@@ -164,6 +167,17 @@ func confirmPair(ctx context.Context, in io.Reader, out io.Writer, alias string)
 	if _, err := fmt.Fprintf(out, "If the codes match, allow %q to access all services published by this server? [y/N] ", alias); err != nil {
 		return false, err
 	}
+	return readMatch(ctx, in)
+}
+
+func confirmJoin(ctx context.Context, in io.Reader, out io.Writer, code string) (bool, error) {
+	if _, err := fmt.Fprintf(out, "\nVerify code  %s\nDo all six digits match the intended server? [y/N] ", code); err != nil {
+		return false, err
+	}
+	return readMatch(ctx, in)
+}
+
+func readMatch(ctx context.Context, in io.Reader) (bool, error) {
 	answer, err := pairLine(ctx, in)
 	if errors.Is(err, io.EOF) {
 		return false, nil
@@ -210,6 +224,9 @@ func join(ctx context.Context, source storeOptions, args []string) error {
 	if err := config.CheckName(*device); err != nil {
 		return err
 	}
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stderr.Fd())) {
+		return errors.New("join requires an interactive terminal to compare the pairing code")
+	}
 	s, err := source.standalone(ctx, false)
 	if err != nil {
 		return err
@@ -233,8 +250,16 @@ func join(ctx context.Context, source storeOptions, args []string) error {
 			return config.Peer{}, err
 		}
 		defer closeIdentity()
-		return discovery.JoinPairing(ctx, *origin, text, ident, *device, func(code string) {
-			fmt.Fprintf(os.Stderr, "\nVerify code  %s\nApprove only if the server displays the same code. Waiting for approval…\n", code)
+		return discovery.JoinPairing(ctx, *origin, text, ident, *device, func(prompt context.Context, code string) (bool, error) {
+			// Pasting the invitation must never answer the comparison prompt.
+			if err := flushPairInput(int(os.Stdin.Fd())); err != nil {
+				return false, fmt.Errorf("cannot clear pending terminal input: %w", err)
+			}
+			ok, err := confirmJoin(prompt, os.Stdin, os.Stderr, code)
+			if ok && err == nil {
+				fmt.Fprintln(os.Stderr, "Waiting for server approval…")
+			}
+			return ok, err
 		})
 	})
 	if err == nil {

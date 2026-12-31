@@ -41,6 +41,8 @@ type pairingAttempt struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	started atomic.Bool
+	armed   atomic.Bool
+	confirm chan struct{}
 }
 
 // No Swift references are retained in this table. The joining thread owns
@@ -51,8 +53,22 @@ var pairingAttempts sync.Map
 func qc_pairing_begin() C.uint64_t {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	id := C.uint64_t(next.Add(1))
-	pairingAttempts.Store(id, &pairingAttempt{ctx: ctx, cancel: cancel})
+	pairingAttempts.Store(id, &pairingAttempt{ctx: ctx, cancel: cancel, confirm: make(chan struct{}, 1)})
 	return id
+}
+
+//export qc_pairing_confirm
+func qc_pairing_confirm(id C.uint64_t) C.int32_t {
+	v, ok := pairingAttempts.Load(id)
+	if !ok {
+		return 0
+	}
+	a := v.(*pairingAttempt)
+	if a.ctx.Err() != nil || !a.armed.CompareAndSwap(true, false) {
+		return 0
+	}
+	a.confirm <- struct{}{}
+	return 1
 }
 
 //export qc_pairing_cancel
@@ -76,11 +92,13 @@ func qc_pairing_join(id C.uint64_t, invitation, device *C.char, p *C.uint8_t, n 
 	if name != "Mac" && name != "iPhone" && name != "iPad" {
 		return encoded(nil, errors.New("Invalid device type."))
 	}
-	ctx := value.(*pairingAttempt).ctx
+	a := value.(*pairingAttempt)
+	ctx := a.ctx
 	key := &swiftIdentity{pub: C.GoBytes(unsafe.Pointer(p), C.int(n)), context: token, op: sign}
 	return encoded(mobile.JoinPairing(ctx, C.GoString(invitation), key, name, func(code string) {
 		s := C.CString(code)
 		defer C.free(unsafe.Pointer(s))
+		a.armed.Store(true)
 		C.showCode(show, token, s)
-	}))
+	}, a.confirm))
 }

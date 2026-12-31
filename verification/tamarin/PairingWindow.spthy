@@ -37,8 +37,20 @@ rule ForwardRequest:
   --[ Request(s,t,k,c,$m), Step(t) ]->
   [ Socket(s,t,k,<'requested',c>) ]
 
-rule ForwardReply:
+rule ForwardConfirmation:
   [ Socket(s,t,k,<'requested',c>) ]
+  --[ Confirmation(s,t,k,c,$m), Step(t) ]->
+  [ Socket(s,t,k,<'confirmed',c>) ]
+
+// Allow an early reply so a server can refuse immediately. The Worker
+// cannot distinguish a signed denial from any other opaque reply.
+rule ForwardEarlyReply:
+  [ Socket(s,t,k,<'requested',c>) ]
+  --[ Reply(s,t,k,c,$r), Step(t), Ended(s,t) ]->
+  [ Idle(s) ]
+
+rule ForwardReply:
+  [ Socket(s,t,k,<'confirmed',c>) ]
   --[ Reply(s,t,k,c,$r), Step(t), Ended(s,t) ]->
   [ Idle(s) ]
 
@@ -75,6 +87,11 @@ lemma one_request:
      (Ex #i. Joined(s,t,k,c)@i & #i < #j) &
      (All l d n #u. Request(s,t,l,d,n)@u ==> #u = #j)"
 
+lemma one_confirmation_after_request:
+  "All s t k c m #j. Confirmation(s,t,k,c,m)@j ==>
+     (Ex r #i. Request(s,t,k,c,r)@i & #i < #j) &
+     (All l d n #u. Confirmation(s,t,l,d,n)@u ==> #u = #j)"
+
 lemma one_reply_after_request:
   "All s t k c r #j. Reply(s,t,k,c,r)@j ==>
      (Ex m #i. Request(s,t,k,c,m)@i & #i < #j) & Ended(s,t)@j &
@@ -85,12 +102,23 @@ lemma no_late_use:
 
 lemma completed_exchange [heuristic=C]:
   exists-trace
-  "Ex s t k c r #j. Reply(s,t,k,c,r)@j"
+  "Ex s t k c m r #i #j.
+     Confirmation(s,t,k,c,m)@i & Reply(s,t,k,c,r)@j & #i < #j"
+
+lemma early_reply [heuristic=C]:
+  exists-trace
+  "Ex s t k c r #j. Reply(s,t,k,c,r)@j &
+     not (Ex m #i. Confirmation(s,t,k,c,m)@i)"
 
 lemma disconnect_after_request [heuristic=C]:
   exists-trace
   "Ex s t k c m #i #j.
      Request(s,t,k,c,m)@i & Disconnected(s,t)@j & #i < #j"
+
+lemma expire_after_confirmation [heuristic=C]:
+  exists-trace
+  "Ex s t k c m #i #j.
+     Confirmation(s,t,k,c,m)@i & Expired(s,t)@j & #i < #j"
 
 lemma fresh_window_after_expiry [heuristic=C]:
   exists-trace

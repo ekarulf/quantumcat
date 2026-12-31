@@ -271,6 +271,21 @@ test('only the owner of a live record can invite one client for a single exchang
   assert.equal((await send('GET')).status,200);
 });
 
+test('the owner can wait for a second client frame before replying',{timeout:8000},async t=>{
+  const {send,head,open}=pairing(t);
+  assert.equal((await send('PUT',body(...await head()))).status,204);
+  const {server,client}=await open();
+  const request=new Uint8Array([1]), confirmation=new Uint8Array(12288), decision=new Uint8Array([3]);
+  server.ws.addEventListener('message',()=>{
+    if (server.received.length===2) server.ws.send(decision);
+  });
+  client.ws.send(request);
+  client.ws.send(confirmation);
+  await Promise.all([server.closed,client.closed]);
+  assert.deepEqual(server.received,[request.buffer,confirmation.buffer]);
+  assert.deepEqual(client.received,[decision.buffer]);
+});
+
 test('pairing closes both ends on cancellation or invalid frame order and size',{timeout:8000},async t=>{
   const {send,head,open,upgrade,closed}=pairing(t);
   assert.equal((await send('PUT',body(...await head()))).status,204);
@@ -296,8 +311,9 @@ test('pairing closes both ends on cancellation or invalid frame order and size',
     const {server,client}=await open();
     client.ws.send(new Uint8Array([1]));
     client.ws.send(new Uint8Array([2]));
+    client.ws.send(new Uint8Array([3]));
     await closed();
-    assert.deepEqual(server.received,[new Uint8Array([1]).buffer]);
+    assert.deepEqual(server.received,[new Uint8Array([1]).buffer,new Uint8Array([2]).buffer]);
   }
 });
 

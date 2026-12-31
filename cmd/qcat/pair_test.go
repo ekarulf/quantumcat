@@ -25,6 +25,11 @@ func TestPairPrompt(t *testing.T) {
 		if err != nil || ok != test.want {
 			t.Fatalf("answer %q: %v, %v", test.input, ok, err)
 		}
+		var client bytes.Buffer
+		accepted, err := confirmJoin(t.Context(), strings.NewReader(test.input), &client, "030 210")
+		if err != nil || accepted != test.want || !strings.Contains(client.String(), "030 210") || !strings.Contains(client.String(), "[y/N]") {
+			t.Fatalf("client answer %q: %v, %v", test.input, accepted, err)
+		}
 		for _, s := range []string{"codes match", "personal-phone", "all services", "[y/N]"} {
 			if !strings.Contains(out.String(), s) {
 				t.Fatalf("missing %q", s)

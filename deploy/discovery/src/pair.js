@@ -85,8 +85,15 @@ export function pairMessage(ctx,ws,message) {
     return closePair(ctx,ws);
   const owner=server?ws:other;
   const state=owner.deserializeAttachment();
-  if (state.phase!==(server?'requested':'joined')) return closePair(ctx,ws);
-  owner.serializeAttachment({...state,phase:server?'finished':'requested'});
+  // Forward one request, at most one client confirmation and one final
+  // reply. The server can decline before the comparison is complete.
+  // Only the endpoints can distinguish a signed denial from an approval.
+  let phase;
+  if (server && (state.phase==='requested' || state.phase==='confirmed')) phase='finished';
+  else if (!server && state.phase==='joined') phase='requested';
+  else if (!server && state.phase==='requested') phase='confirmed';
+  else return closePair(ctx,ws);
+  owner.serializeAttachment({...state,phase});
   try { other.send(message); } catch { return closePair(ctx,ws); }
   if (server) closePair(ctx,ws);
 }

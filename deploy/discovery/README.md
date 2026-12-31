@@ -90,8 +90,9 @@ IP addresses to the respective operators.
 Run `qcat pair` in another terminal using the same configuration as
 `qcat serve --discover`. The printed invitation includes a private
 `#pair=` fragment. Share it only with the device being enrolled. Both
-devices display a code. The server operator must compare the codes and
-approve the request before the server saves the client. Anyone with a
+devices display a code. Compare all six digits, choose **Codes match**
+on the client (or enter `y` in `qcat join`) and approve on the server.
+Neither action alone grants access. Either can happen first. Anyone with a
 copy of the invitation can occupy the single slot. If a code differs,
 decline and generate a fresh invitation.
 
@@ -109,8 +110,9 @@ header are rejected. The native clients send the following headers.
 
 The array uses the full `qpeer:` ID and a numeric timestamp. The server
 opens one session per active record. One client with the matching channel
-can join that session. The Worker forwards one encrypted binary request
-and one encrypted binary reply, each at most 12 KiB. The endpoints verify
+can join that session. The Worker forwards a client request, up to one
+client confirmation and one final server reply, each an encrypted binary
+frame of at most 12 KiB. A denial can arrive before confirmation. The endpoints verify
 the messages locally. The Worker closes both sockets after the reply,
 on disconnect, on withdrawal, on registration expiry or after two minutes.
 Reconnects require a new invitation.
@@ -126,11 +128,17 @@ The [client and server](../../internal/discovery/pair.go) seal each message
 with AES-256-GCM using the invitation secret, a fresh random nonce and the
 signature context as additional authenticated data. The client signs the
 server link, channel, transport keys, device label, client identity key and
-a fresh 32-byte nonce with ML-DSA-87 under `qcat-pair-request-v1`. The
+a fresh 32-byte nonce with ML-DSA-87 under `qcat-pair-request-v2`. The
 displayed code comes from the first eight bytes of the request's SHA-256
-digest interpreted as a big-endian integer modulo one million. The server
-signs the full digest and its decision under `qcat-pair-decision-v1`.
-Only a verified approval for this request completes the client import.
+digest interpreted as a big-endian integer modulo one million. When the
+client confirms, it signs the full request digest under `qcat-pair-confirm-v2`.
+The server verifies this signature with the requesting device's key and
+waits for the operator's approval before committing the grant. It signs
+the request digest, decision and SHA-256 of the encrypted confirmation
+under `qcat-pair-decision-v2`. A denial has a null confirmation digest.
+The client saves only after verifying the approval for its exact request
+and confirmation. The new signing contexts prevent mixed-version pairing.
+The Worker still transports older exchanges between two older endpoints.
 
 ## Operate the Worker
 

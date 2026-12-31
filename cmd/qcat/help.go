@@ -82,9 +82,11 @@ func usageFor(topic string) string {
 	case "pair":
 		b.WriteString("\nWith serve --discover running, open a private two-minute invitation from a second terminal.\n")
 		b.WriteString("Choose the local client name at the prompt or supply CLIENT_NAME in advance.\n")
-		b.WriteString("Scan in QuantumCat or paste into qcat join. Compare both codes before granting access to all published services.\n")
+		b.WriteString("Compare all six digits. Both devices must confirm before access to all published services is granted.\n")
+		b.WriteString("Choose Codes match in QuantumCat or answer y in qcat join. Approve here with y. Either side can confirm first.\n")
 	case "join":
-		b.WriteString("\nPaste the one-use link from qcat pair at the prompt. Compare both codes before approving on the server.\n")
+		b.WriteString("\nPaste the one-use link from qcat pair at the prompt. Answer y only if all six digits match the server.\n")
+		b.WriteString("Both terminals must confirm. Either side can confirm first. Press Enter to decline.\n")
 		b.WriteString("The server receives your public identity and device label. Saving a peer authorizes it for services you serve from this store.\n")
 	case "qr":
 		b.WriteString("\nDisplay the verified discovery link and QR code for this standalone server or a paired server named NAME.\n")

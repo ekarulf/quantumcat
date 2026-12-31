@@ -26,10 +26,13 @@ import (
 )
 
 const (
-	PairWindow      = 2 * time.Minute
-	openContext     = "qcat-pair-open-v1"
-	requestContext  = "qcat-pair-request-v1"
-	decisionContext = "qcat-pair-decision-v1"
+	PairWindow  = 2 * time.Minute
+	openContext = "qcat-pair-open-v1"
+	// A v1 server could grant on the request alone. Never let it accept
+	// a request from a client that is still waiting for a comparison.
+	requestContext  = "qcat-pair-request-v2"
+	confirmContext  = "qcat-pair-confirm-v2"
+	decisionContext = "qcat-pair-decision-v2"
 )
 
 var (
@@ -118,9 +121,13 @@ type pairRequest struct {
 	Name             string
 	PublicKey, Nonce []byte
 }
+type pairConfirmation struct {
+	Request []byte
+}
 type pairDecision struct {
-	Request  []byte
-	Approved bool
+	Request      []byte
+	Approved     bool
+	Confirmation []byte // Digest of the encrypted client confirmation, nil on denial.
 }
 type signedMessage struct {
 	Message   json.RawMessage
@@ -186,13 +193,13 @@ func readPair(ctx context.Context, conn *websocket.Conn) ([]byte, error) {
 	return data, nil
 }
 
-// JoinPairing verifies the published server and requests access. The caller
-// saves the returned pairing only after an authenticated affirmative decision.
-func JoinPairing(ctx context.Context, origin, text string, ident provider.Identity, name string, show func(string)) (config.Peer, error) {
-	return newClient().joinPairing(ctx, origin, text, ident, name, show)
+// JoinPairing prompts after sending the request. The callback must wait
+// for an explicit match or return when its context is cancelled.
+func JoinPairing(ctx context.Context, origin, text string, ident provider.Identity, name string, confirm func(context.Context, string) (bool, error)) (config.Peer, error) {
+	return newClient().joinPairing(ctx, origin, text, ident, name, confirm)
 }
 
-func (c client) joinPairing(ctx context.Context, origin, text string, ident provider.Identity, name string, show func(string)) (config.Peer, error) {
+func (c client) joinPairing(ctx context.Context, origin, text string, ident provider.Identity, name string, confirm func(context.Context, string) (bool, error)) (config.Peer, error) {
 	var empty config.Peer
 	ctx, cancel := context.WithTimeout(ctx, PairWindow)
 	defer cancel()
@@ -200,7 +207,7 @@ func (c client) joinPairing(ctx context.Context, origin, text string, ident prov
 	if err != nil {
 		return empty, err
 	}
-	if config.CheckName(name) != nil || show == nil {
+	if config.CheckName(name) != nil || confirm == nil {
 		return empty, errors.New("invalid pairing device or missing verification display")
 	}
 	server, err := c.fetch(ctx, inv.link)
@@ -228,20 +235,58 @@ func (c client) joinPairing(ctx context.Context, origin, text string, ident prov
 	}
 	defer conn.CloseNow()
 	digest, code := digestFor(req)
-	show(code)
 	if ctx.Err() != nil || conn.Write(ctx, websocket.MessageBinary, encrypted) != nil {
 		return empty, errPairClosed
 	}
-	data, err := readPair(ctx, conn)
-	if err != nil {
-		return empty, err
+	// A denial or disconnect interrupts the comparison. Require a receipt
+	// for our exact confirmation even if the server signs an early approval.
+	prompt, stop := context.WithCancel(ctx)
+	defer stop()
+	type response struct {
+		data []byte
+		err  error
+	}
+	replies := make(chan response, 1)
+	go func() {
+		data, err := readPair(ctx, conn)
+		replies <- response{data, err}
+		stop()
+	}()
+	ok, err := confirm(prompt, code)
+	var receipt []byte
+	if prompt.Err() == nil {
+		if err != nil {
+			return empty, err
+		}
+		if !ok {
+			return empty, errors.New("pairing cancelled on this device")
+		}
+		proof, err := inv.seal(ctx, ident, confirmContext, pairConfirmation{digest})
+		if err != nil {
+			return empty, err
+		}
+		if ctx.Err() != nil || conn.Write(ctx, websocket.MessageBinary, proof) != nil {
+			return empty, errPairClosed
+		}
+		sum := sha256.Sum256(proof)
+		receipt = sum[:]
+	}
+	reply := <-replies
+	if reply.err != nil {
+		if receipt != nil {
+			return empty, fmt.Errorf("no reply after confirmation, check for an existing grant on the server before retrying: %w", reply.err)
+		}
+		return empty, reply.err
 	}
 	var decision pairDecision
-	if inv.open(data, decisionContext, &decision, &server.PublicKey) != nil || !bytes.Equal(decision.Request, digest) {
+	if inv.open(reply.data, decisionContext, &decision, &server.PublicKey) != nil || !bytes.Equal(decision.Request, digest) {
 		return empty, errInvalidPair
 	}
 	if !decision.Approved {
 		return empty, errDeclined
+	}
+	if receipt == nil || !bytes.Equal(decision.Confirmation, receipt) {
+		return empty, errInvalidPair
 	}
 	if ctx.Err() != nil {
 		return empty, errPairClosed
@@ -250,13 +295,13 @@ func (c client) joinPairing(ctx context.Context, origin, text string, ident prov
 }
 
 // AcceptPairing opens a single invitation against the local server's current
-// registration. approve must check ctx before committing the authorization
-// and return true only once it has persisted the client.
-func AcceptPairing(ctx context.Context, origin string, ident provider.Identity, keys protocol.Keys, ready func(string) error, approve func(context.Context, config.Peer, string) (bool, error)) error {
-	return newClient().acceptPairing(ctx, origin, ident, keys, ready, approve)
+// registration. Approve only prompts the operator. Grant commits the
+// authorization after both the operator and the client have confirmed.
+func AcceptPairing(ctx context.Context, origin string, ident provider.Identity, keys protocol.Keys, ready func(string) error, approve func(context.Context, config.Peer, string) (bool, error), grant func(context.Context, config.Peer) error) error {
+	return newClient().acceptPairing(ctx, origin, ident, keys, ready, approve, grant)
 }
 
-func (c client) acceptPairing(ctx context.Context, origin string, ident provider.Identity, keys protocol.Keys, ready func(string) error, approve func(context.Context, config.Peer, string) (bool, error)) error {
+func (c client) acceptPairing(ctx context.Context, origin string, ident provider.Identity, keys protocol.Keys, ready func(string) error, approve func(context.Context, config.Peer, string) (bool, error), grant func(context.Context, config.Peer) error) error {
 	pub, err := ident.PublicKey(ctx)
 	if err != nil {
 		return err
@@ -295,8 +340,6 @@ func (c client) acceptPairing(ctx context.Context, origin string, ident provider
 	if err != nil {
 		return err
 	}
-	// Abandon the prompt on a client disconnect, not just on timeout.
-	prompt := conn.CloseRead(ctx)
 	var req pairRequest
 	if inv.open(data, requestContext, &req, &req.PublicKey) != nil || req.Server != link || req.Channel != inv.channel ||
 		!bytes.Equal(req.Node, keys.WG[:]) || !bytes.Equal(req.Disco, keys.Disco[:]) || len(req.Nonce) != 32 || bytes.Equal(req.PublicKey, pub) {
@@ -307,11 +350,42 @@ func (c client) acceptPairing(ctx context.Context, origin string, ident provider
 		return errInvalidPair
 	}
 	digest, code := digestFor(req)
+	// The client may confirm before or after the operator. Stop a pending
+	// prompt on invalid input or disconnect, including after confirmation.
+	prompt, stop := context.WithCancel(ctx)
+	defer stop()
+	confirmed := make(chan []byte, 1)
+	go func() {
+		defer stop()
+		proof, err := readPair(prompt, conn)
+		var ack pairConfirmation
+		if err != nil || inv.open(proof, confirmContext, &ack, &req.PublicKey) != nil || !bytes.Equal(ack.Request, digest) {
+			return
+		}
+		sum := sha256.Sum256(proof)
+		watch := conn.CloseRead(prompt)
+		confirmed <- sum[:]
+		<-watch.Done()
+	}()
 	ok, err := approve(prompt, peer, code)
 	if err != nil {
 		return err
 	}
-	reply, err := inv.seal(prompt, ident, decisionContext, pairDecision{digest, ok})
+	decision := pairDecision{Request: digest, Approved: ok}
+	if ok {
+		select {
+		case <-prompt.Done():
+			return errPairClosed
+		case decision.Confirmation = <-confirmed:
+		}
+		if prompt.Err() != nil {
+			return errPairClosed
+		}
+		if err := grant(prompt, peer); err != nil {
+			return err
+		}
+	}
+	reply, err := inv.seal(prompt, ident, decisionContext, decision)
 	if err != nil || conn.Write(prompt, websocket.MessageBinary, reply) != nil {
 		if ok {
 			return errors.New("client authorized locally, but the decision could not be delivered; check the client before retrying")

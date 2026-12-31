@@ -74,8 +74,22 @@ struct DiscoveryLink {
     }
 }
 
-/// Owns one blocking call. Only its device key may sign, and only in the
-/// pairing request context. No key reference crosses the network.
+/// The bridge prefixes each message with a one-byte context length and the
+/// context. Limit this device key to the two client actions in pairing.
+struct PairingSigningInput {
+    let context: Data
+    let message: Data
+
+    init?(_ bytes: UnsafeBufferPointer<UInt8>) {
+        guard let length = bytes.first, bytes.count > Int(length) + 1 else { return nil }
+        let label = Data(bytes.dropFirst().prefix(Int(length)))
+        guard label == Data("qcat-pair-request-v2".utf8) || label == Data("qcat-pair-confirm-v2".utf8) else { return nil }
+        context = label
+        message = Data(bytes.dropFirst(Int(length) + 1))
+    }
+}
+
+/// Owns one blocking call. No key reference crosses the network.
 private final class PairingClient {
     let key: DeviceIdentity
     let display: (String) -> Void
@@ -89,14 +103,11 @@ private final class PairingClient {
     }
 
     private static let sign: QCKeyOperation = { token, operation, input, count, output, capacity in
-        let label = Data("qcat-pair-request-v1".utf8)
         guard let pointer = UnsafeRawPointer(bitPattern: token), operation == QCSign,
-              let input, let output, count > label.count + 1, input[0] == label.count,
-              Data(bytes: input + 1, count: label.count) == label else { return -1 }
+              let input, let output, count > 0,
+              let request = PairingSigningInput(UnsafeBufferPointer(start: input, count: Int(count))) else { return -1 }
         let client = Unmanaged<PairingClient>.fromOpaque(pointer).takeUnretainedValue()
-        let offset = label.count + 1
-        let message = Data(bytes: input + offset, count: Int(count) - offset)
-        guard let signature = try? client.key.sign(context: label, message: message),
+        guard let signature = try? client.key.sign(context: request.context, message: request.message),
               signature.count == capacity else { return -1 }
         signature.copyBytes(to: output, count: signature.count)
         return capacity
@@ -120,6 +131,26 @@ private final class PairingClient {
     }
 }
 
+/// Bind the code callback and button to the same join, even if a cancelled
+/// attempt's callback or user action arrives after a retry.
+struct PairingAttempt {
+    let handle: UInt64
+    private(set) var code: String?
+    private(set) var confirmed = false
+
+    init(handle: UInt64) { self.handle = handle }
+
+    mutating func show(_ value: String, for handle: UInt64) {
+        guard self.handle == handle, code == nil else { return }
+        code = value
+    }
+
+    mutating func confirm(_ handle: UInt64, send: (UInt64) -> Int32 = qc_pairing_confirm) {
+        guard self.handle == handle, code != nil, !confirmed else { return }
+        confirmed = send(handle) == 1
+    }
+}
+
 struct DiscoveryRequest: Identifiable {
     let id = UUID()
     var server: Peer?
@@ -140,8 +171,7 @@ struct DiscoveryLinkView: View {
     @State private var error: String?
     @State private var checking = false
     @State private var code: CGImage?
-    @State private var attempt: UInt64?
-    @State private var verificationCode: String?
+    @State private var attempt: PairingAttempt?
     #if os(iOS)
     @State private var scanning = false
     #endif
@@ -159,7 +189,7 @@ struct DiscoveryLinkView: View {
     }
 
     private func close() {
-        if let attempt { qc_pairing_cancel(attempt) }
+        if let attempt { qc_pairing_cancel(attempt.handle) }
         attempt = nil
         dismiss()
     }
@@ -171,22 +201,21 @@ struct DiscoveryLinkView: View {
         let device = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
         #endif
         let handle = qc_pairing_begin()
-        attempt = handle
+        attempt = PairingAttempt(handle: handle)
         defer {
             qc_pairing_cancel(handle)
-            verificationCode = nil
-            attempt = nil
+            if attempt?.handle == handle { attempt = nil }
         }
         return try await withTaskCancellationHandler {
             let peer = try await Task.detached {
                 let client = try PairingClient { value in
                     Task { @MainActor in
-                        if attempt == handle { verificationCode = value }
+                        attempt?.show(value, for: handle)
                     }
                 }
                 return try client.join(invitation, handle: handle, device: device)
             }.value
-            guard attempt == handle else { throw CancellationError() }
+            guard attempt?.handle == handle, attempt?.confirmed == true else { throw CancellationError() }
             return peer
         } onCancel: {
             qc_pairing_cancel(handle)
@@ -238,13 +267,19 @@ struct DiscoveryLinkView: View {
             if let server = request.server {
                 Label(server.effectiveName, systemImage: "server.rack").font(.headline)
             }
-            if let verificationCode {
+            if let attempt, let verificationCode = attempt.code {
                 Text("Compare this code with the server").font(.headline)
                 Text(verbatim: verificationCode)
                     .font(.largeTitle.monospacedDigit().bold())
                     .accessibilityIdentifier("discovery.verificationCode")
-                Text("Approve in the server terminal only if all six digits match. Cancel if they differ.")
-                ProgressView("Waiting for approval…")
+                if attempt.confirmed {
+                    ProgressView("Waiting for server approval…")
+                } else {
+                    Text("If all six digits match, confirm here and approve on the server. Otherwise, cancel.")
+                    Button("Codes match") { self.attempt?.confirm(attempt.handle) }
+                        .accessibilityIdentifier("discovery.confirm")
+                        .buttonStyle(.borderedProminent)
+                }
             } else if let code, let link {
                 Image(decorative: code, scale: 1)
                     .interpolation(.none).resizable().scaledToFit().frame(maxWidth: 264)
@@ -269,7 +304,7 @@ struct DiscoveryLinkView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if link?.isInvitation == true {
-                    Text("Only use invitations from a server you trust. It will receive this device’s public identity and device type. Compare all six digits before approving. QuantumCat saves the server automatically after approval.")
+                    Text("Only use invitations from a server you trust. It will receive this device’s public identity and device type. QuantumCat saves the server once you confirm matching codes on both devices.")
                 }
                 Text("QuantumCat sends the server ID to discover.qcat.dev, verifies the signature, then fetches the relay map from qcat.dev or tailcat.dev. Both services see your IP address.")
                     .font(.callout).foregroundStyle(.secondary)
