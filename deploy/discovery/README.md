@@ -156,13 +156,18 @@ The Worker still transports older exchanges between two older endpoints.
 
 ## Operate the Worker
 
-Run these commands from this directory with a recent Node.js and npm.
+Run these commands from this directory with Node.js 22.19.0 or newer and npm.
 Tests use disposable identities and Miniflare's local SQLite storage.
 
 ```sh
 npm ci
 npm test
 ```
+
+Dependabot checks npm dependencies weekly and groups Wrangler and
+Miniflare updates. Miniflare currently pins an affected version of
+`ws`. The override in `package.json` covers only affected 8.x releases.
+Remove it once Miniflare requires `ws` 8.23.4 or newer.
 
 Check the Cloudflare account, Worker name, domain, origin, accepted
 regions and rate limit namespaces in [wrangler.json](wrangler.json).

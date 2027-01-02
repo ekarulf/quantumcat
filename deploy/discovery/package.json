@@ -13,7 +13,12 @@
     "@noble/post-quantum": "0.8.1"
   },
   "devDependencies": {
-    "miniflare": "5.20260925.0-alpha",
-    "wrangler": "4.141.0"
+    "miniflare": "5.20261217.1",
+    "wrangler": "4.177.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws@>=8.0.0 <8.23.4": "8.23.4"
+    }
   }
 }

@@ -12,3 +12,12 @@ updates:
       - dependency-name: "github.com/tailscale/wireguard-go"
       - dependency-name: "tailscale.com"
       - dependency-name: "gvisor.dev/gvisor"
+  - package-ecosystem: "npm"
+    directory: "/deploy/discovery"
+    schedule:
+      interval: "weekly"
+    groups:
+      cloudflare-tools:
+        patterns:
+          - "wrangler"
+          - "miniflare"

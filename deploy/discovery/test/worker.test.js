@@ -99,7 +99,7 @@ function environment(t) {
       {type:'ESModule',path:resolve(dir,'fixture.js'),contents:fixture},
       {type:'ESModule',path:resolve(dir,'worker.js')}
     ],
-    compatibilityDate:'2026-09-15',bindings:cfg.vars,
+    compatibilityDate:cfg.compatibility_date,bindings:cfg.vars,
     durableObjects:{DIRECTORY:{className:'TestDirectory',useSQLite:true}},
     ratelimits:Object.fromEntries(cfg.ratelimits.map(({name,...rule})=>[name,rule]))
   }));
