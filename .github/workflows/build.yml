@@ -52,6 +52,27 @@ jobs:
           go vet -mod=readonly ./...
           go test -mod=readonly -race -timeout 10m ./...
 
+  discovery:
+    name: Discovery Worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: deploy/discovery
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.x'
+          cache: npm
+          cache-dependency-path: deploy/discovery/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+
   apple:
     runs-on: macos-26
     timeout-minutes: 30
@@ -159,7 +180,7 @@ jobs:
   release:
     # Dispatches and ordinary pushes produce artifacts, never releases.
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [build, apple]
+    needs: [build, apple, discovery]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

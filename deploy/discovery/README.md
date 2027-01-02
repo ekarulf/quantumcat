@@ -164,6 +164,10 @@ npm ci
 npm test
 ```
 
+The Discovery Worker check runs these tests on every pull request,
+including Dependabot updates. It bundles the Worker with Wrangler's
+dry run and runs it locally without Cloudflare credentials.
+
 Dependabot checks npm dependencies weekly and groups Wrangler and
 Miniflare updates. Miniflare currently pins an affected version of
 `ws`. The override in `package.json` covers only affected 8.x releases.
