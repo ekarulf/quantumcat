@@ -115,6 +115,21 @@ a new window after expiry. The model assumes serialized state
 changes and omits timestamp arithmetic, frame sizes and network delivery.
 The endpoint proofs do not depend on the Worker enforcing these limits.
 
+## Relay selection and pinned keys
+
+In the pairing and handshake models, a server's fixed descriptor consists
+of its signing identity, WireGuard public key and discovery public key.
+The client also saves the signed map provider and region when pairing
+through discovery. Those routing details are outside the models.
+
+On connect, the client can [refresh the relay list](../../internal/discovery/relays.go)
+for that region or use saved nodes. The [connection code](../../internal/transport/connect.go)
+changes only the route for this connection. The proofs assume that the
+pinned keys and authorizations stay unchanged across either path. The
+handshake already permits an adversary to control network delivery.
+Tamarin does not verify the map parser, cache freshness, relay availability
+or the Go code that preserves the pins.
+
 ## Handshake and key disclosure
 
 [Handshake.spthy](Handshake.spthy) follows
