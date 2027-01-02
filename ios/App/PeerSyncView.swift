@@ -134,7 +134,7 @@ struct PeerSyncView: View {
                 Text("Remove \(peer.displayName) from the shared list? This keeps every device’s pairing and access unchanged.")
             case .replace(let local, let remote):
                 let difference = local.name == remote.name && local.address == remote.address
-                    ? "The network endpoints differ. The server ID and IPv6 address match."
+                    ? "The connection details differ. The server ID and IPv6 address match."
                     : "Both copies have the same server ID."
                 Text("This device\n\(local.name) · \(local.address)\n\niCloud\n\(remote.name) · \(remote.address)\n\n\(difference) Choose iCloud to update only this device, or this device to replace the shared copy. Local names stay private.")
             }
@@ -146,8 +146,7 @@ struct PeerSyncView: View {
             Text(peer.displayName)
             Spacer()
             if let copy = sync.peers.first(where: { $0.id == peer.id }) {
-                if copy.descriptor != peer.descriptor,
-                   copy.descriptor != (try? Pairing.parseServer(peer.descriptor))?.descriptor {
+                if !PeerSync.matchesForDisplay(peer, copy) {
                     Button("Details Differ…") { prompt = .replace(peer, copy) }
                         .accessibilityIdentifier("icloud.resolve.\(peer.id)")
                 } else {

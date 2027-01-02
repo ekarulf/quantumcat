@@ -73,12 +73,70 @@ func TestParseServer(t *testing.T) {
 		"peer ID mismatch": mismatch,
 		"bearer PSK":       bearer,
 		"trailing value":   append(bytes.Clone(data), []byte(" {}")...),
-		"unknown field":    append([]byte(`{"Private":"private",`), data[1:]...),
+		"private data":     append([]byte(`{"Private":"private",`), data[1:]...),
 		"oversized":        append(bytes.Repeat([]byte(" "), config.MaxFile), data...),
 	} {
 		if _, err := ParseServer(invalid); err == nil {
 			t.Errorf("accepted %s", name)
 		}
+		if _, err := ImportServer(invalid); err == nil {
+			t.Errorf("imported %s", name)
+		}
+	}
+}
+
+func TestServerIgnoresUnknownFields(t *testing.T) {
+	p, _ := testPeer(t)
+	plain, err := json.Marshal(p)
+	check(t, err)
+	extended := append([]byte(`{"Future":{"Example":true},`), plain[1:]...)
+	for _, decode := range []func([]byte) (Peer, error){ParseServer, ImportServer} {
+		peer, err := decode(extended)
+		check(t, err)
+		if !bytes.Equal(peer.Descriptor, plain) {
+			t.Fatal("recognized public fields changed or an unknown field survived canonicalization")
+		}
+	}
+}
+
+func TestImportServerKeepsOnlySavedRoute(t *testing.T) {
+	p, ci := testPeer(t)
+	ci.RegionID = 0
+	ci.Region = []*tailcfg.DERPRegion{{RegionID: 1, Nodes: []*tailcfg.DERPNode{
+		{HostName: "first.example"}, {HostName: "second.example"},
+	}}}
+	p.Endpoint = ci.Addr()
+	plain, err := json.Marshal(p)
+	check(t, err)
+	for _, ref := range []config.RelayMap{
+		{Network: "qcat", Region: 1, Fetched: 123},
+		{Network: "tailcat", Region: 1, Fetched: 123},
+		{Network: "private", Origin: "https://directory.example", Region: 1, Fetched: 123},
+	} {
+		t.Run(ref.Network, func(t *testing.T) {
+			discovered := p
+			discovered.Relay = &ref
+			check(t, discovered.Validate())
+			data, err := json.Marshal(discovered)
+			check(t, err)
+
+			saved, err := ParseServer(data)
+			if ref.Network == "private" {
+				if err == nil {
+					t.Fatal("accepted a saved custom map provider")
+				}
+			} else {
+				check(t, err)
+				if !bytes.Equal(saved.Descriptor, data) {
+					t.Fatal("dropped the discovery route while reading a saved pin")
+				}
+			}
+			file, err := ImportServer(data)
+			check(t, err)
+			if !bytes.Equal(file.Descriptor, plain) {
+				t.Fatal("file import retained map metadata or changed a pinned key or saved relay")
+			}
+		})
 	}
 }
 

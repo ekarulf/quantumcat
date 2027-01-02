@@ -425,7 +425,7 @@ public final class MainActivity extends Activity {
                 if (content.size() + n > 128 * 1024) throw new IOException();
                 content.write(block, 0, n);
             }
-            return content.toString("UTF-8");
+            return Bridge.importServer(content.toString("UTF-8"));
         }
     }
 
@@ -446,7 +446,9 @@ public final class MainActivity extends Activity {
         body.setPadding(dp(24), dp(8), dp(24), 0);
         label(body, "Paste a server link or a private invitation from qcat pair. "
                 + "Lookup sends the server ID to discover.qcat.dev. The directory and relay map provider see your IP address. "
-                + "Only use invitations from a server you trust.", 15, MUTED, 0, false);
+                + "Only use invitations from a server you trust.\n\n"
+                + "When you connect, QuantumCat checks stale relay maps without sending the server ID "
+                + "or contacting discovery. If the check fails, it uses saved relays.", 15, MUTED, 0, false);
         body.addView(field, size(-1, 12));
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Add a server from a link")

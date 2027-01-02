@@ -97,7 +97,7 @@ func TestDescribe(t *testing.T) {
 	insecure.Endpoint = relay.Addr()
 	for why, input := range map[string]string{
 		"no servers": "[]", "malformed": "[null]", "extra JSON": servers + "{}",
-		"extra field":       strings.Replace(servers, "{", `{"Private":"secrettest",`, 1),
+		"private key":       strings.Replace(servers, "{", `{"Private":"secrettest",`, 1),
 		"identity mismatch": encode(t, invalid), "duplicate": encode(t, a, a),
 		"too many":       encode(t, a, b, a, b, a),
 		"insecure relay": encode(t, insecure),

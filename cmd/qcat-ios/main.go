@@ -73,6 +73,11 @@ func qc_server(p *C.uint8_t, n C.int32_t) *C.char {
 	return encoded(mobile.ParseServer(view(p, n, config.MaxFile)))
 }
 
+//export qc_import_server
+func qc_import_server(p *C.uint8_t, n C.int32_t) *C.char {
+	return encoded(mobile.ImportServer(view(p, n, config.MaxFile)))
+}
+
 type swiftIdentity struct {
 	pub     []byte
 	context C.uintptr_t

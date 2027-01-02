@@ -59,6 +59,20 @@ JNIEXPORT jstring JNICALL METHOD(publicPeer)(JNIEnv *env, jclass type, jbyteArra
     return text(env,out,"Invalid device key.");
 }
 
+JNIEXPORT jstring JNICALL METHOD(importServer)(JNIEnv *env, jclass type, jstring json) {
+    const char *s = json ? (*env)->GetStringUTFChars(env, json, NULL) : NULL;
+    char *out = s ? QImportServer((char*)s) : NULL;
+    if (s) (*env)->ReleaseStringUTFChars(env, json, s);
+    return text(env, out, "Choose a valid server .qpeer file.");
+}
+
+JNIEXPORT jstring JNICALL METHOD(importServers)(JNIEnv *env, jclass type, jstring json) {
+    const char *s = json ? (*env)->GetStringUTFChars(env, json, NULL) : NULL;
+    char *out = s ? QImportServers((char*)s) : NULL;
+    if (s) (*env)->ReleaseStringUTFChars(env, json, s);
+    return text(env, out, "Invalid managed servers.");
+}
+
 JNIEXPORT jstring JNICALL METHOD(describe)(JNIEnv *env, jclass type, jstring json) {
     const char *s = json ? (*env)->GetStringUTFChars(env, json, NULL) : NULL;
     char *out = s ? QDescribe((char*)s) : NULL;

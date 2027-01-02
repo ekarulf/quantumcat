@@ -225,11 +225,13 @@ final class Profile {
         Set<String> devices = directDevices(policy);
         if (servers.trim().isEmpty()) return "";
         requireArray(servers);
-        if (home.trim().isEmpty()) return servers;
         try {
+            servers = Bridge.importServers(servers);
+            if (home.trim().isEmpty()) return servers;
             // Keep the direct grant separate from the home server so an older
             // build can still use the unchanged, proxy-only configuration.
             JSONObject local = new JSONObject(home);
+            local.put("server", new JSONObject(Bridge.importServer(local.getJSONObject("server").toString())));
             if (local.has(DIRECT_FOR) || local.has(DIRECT_DEVICES)) {
                 throw new IOException("Unexpected nested device policy");
             }
@@ -241,7 +243,7 @@ final class Profile {
                 }
             }
             return new JSONObject().put("servers", new JSONArray(servers)).put("home", local).toString();
-        } catch (JSONException invalid) {
+        } catch (JSONException | IllegalArgumentException invalid) {
             throw new IOException("Invalid managed server settings");
         }
     }

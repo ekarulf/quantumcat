@@ -81,6 +81,24 @@ final class PeerSync: ObservableObject {
     var enabled: Bool { settings != nil }
     var busy: Bool { operation != nil }
 
+    // The time a device last fetched the relay map is local bookkeeping.
+    // Keep the complete descriptors for all edits and trust checks.
+    static func matchesForDisplay(_ local: Peer, _ copy: Peer) -> Bool {
+        if local.descriptor == copy.descriptor { return true }
+        func details(_ peer: Peer) -> NSDictionary? {
+            guard let canonical = try? Pairing.parseServer(peer.descriptor),
+                  var fields = try? JSONSerialization.jsonObject(with: canonical.descriptor) as? [String: Any]
+            else { return nil }
+            if var relay = fields["Relay"] as? [String: Any] {
+                relay.removeValue(forKey: "Fetched")
+                fields["Relay"] = relay
+            }
+            return fields as NSDictionary
+        }
+        guard let a = details(local), let b = details(copy) else { return false }
+        return a == b
+    }
+
     func available(excluding servers: [Peer]) -> [Peer] {
         let local = Set(servers.map(\.id))
         return peers.filter { !local.contains($0.id) }

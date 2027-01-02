@@ -334,9 +334,25 @@ restart repeatedly, the server keeps running and retries publication after
 the displayed delay. If a crash left the same keys and route listed, the
 server can verify that record and show its QR code immediately.
 
-The client saves a local pairing and keeps using it even if the record
-expires or the directory goes offline. Remove the client from the server
-to revoke its pairing.
+**Upgrade all readers of a shared store before saving a new discovery
+pairing.** This includes running servers and apps that sync pairings.
+Older readers reject the new `Relay` field. An older server that repeatedly
+fails to read its peer list can revoke all active authorizations. Current
+readers ignore unfamiliar optional fields in public `.qpeer` files.
+
+New discovery pairings save the signed map provider and region alongside
+the server keys and an offline copy of the relay nodes. On connect, the
+client uses a cached map for up to an hour. Once stale, it checks the
+provider's map, sending the ETag when available. The provider sees the
+requester's IP address. The request contains no peer ID or region.
+If the map is unavailable or invalid, the client uses a validated cached
+copy or the nodes saved at pairing.
+
+Refreshing the map can change the nodes and their order within the saved
+region. It cannot change the provider, region or pinned server keys.
+Pair again to change those. Existing pairings and file imports keep their
+original routing behavior. Connecting does not require a live discovery
+record. Remove the client from the server to revoke its pairing.
 
 The default directory supports the public Tailcat map and the
 [qcat.dev map](https://qcat.dev/derpmap.json). Relay admission is separate.

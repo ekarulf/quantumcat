@@ -3,7 +3,6 @@
 package macapp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -55,9 +54,8 @@ func (c *Client) Peer(name string) (config.Peer, error) {
 	if err != nil {
 		return p, err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if !json.Valid(data) || decoder.Decode(&p) != nil || !strings.EqualFold(p.Name, name) || p.Endpoint == "" {
+	if len(data) > config.MaxFile || json.Unmarshal(data, &p) != nil || !strings.EqualFold(p.Name, name) ||
+		p.Endpoint == "" || (p.Relay != nil && p.Relay.Network == "private") {
 		return config.Peer{}, errors.New("unexpected Mac app server descriptor")
 	}
 	return p, p.Validate()

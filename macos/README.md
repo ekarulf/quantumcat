@@ -112,6 +112,17 @@ Each new device must still be authorized separately. The app never publishes
 your pairings or Mac identity to discovery. File pairing works offline
 and with private relays. Saved pairings survive registration expiry.
 
+New link pairings save the server keys and relay addresses. When you
+connect, QuantumCat checks a relay map that's at least an hour old with
+`qcat.dev` or `tailcat.dev`. The provider sees your IP address. The check
+omits the server ID and skips the discovery directory. If the check fails,
+QuantumCat tries saved relays. The pinned keys stay the same. File imports
+leave this refresh off.
+
+Before saving a new link pairing, update the Mac app, any CLI that reads
+its pairings and all devices sharing the list through iCloud. Older
+releases can reject descriptors containing the new `Relay` field.
+
 ## Share the Mac identity with the CLI
 
 1. Install a signed build in `/Applications` and use a matching CLI build.

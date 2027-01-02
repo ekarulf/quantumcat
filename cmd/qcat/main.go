@@ -158,11 +158,16 @@ func run(ctx context.Context, args []string) error {
 			if err != nil {
 				return err
 			}
+			// File exports carry embedded nodes, not local refresh policy.
+			p.Relay = nil
 			return emit(p)
 		}
 		p, err := s.Peers()
 		if err != nil {
 			return err
+		}
+		for i := range p {
+			p[i].Relay = nil
 		}
 		return emit(p)
 	case "peer add", "peer remove":
@@ -545,7 +550,7 @@ func client(ctx context.Context, source storeOptions, command string, args []str
 	defer c.Close()
 	guardClientTrust(ctx, cancel, c, s, opts.peer, p.PublicKey)
 	c.Logf = transportLogf(opts.verbose)
-	if _, err = c.Ping(ctx); err != nil {
+	if err = transport.Connect(ctx, c, p.Relay); err != nil {
 		return err
 	}
 	renewCtx, stopRenewal := context.WithCancel(ctx)

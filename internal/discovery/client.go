@@ -23,6 +23,7 @@ import (
 type client struct {
 	http *http.Client
 	now  func() time.Time
+	maps *relayMaps
 }
 
 // RateLimitError describes a temporary pause requested by the directory.
@@ -49,18 +50,26 @@ func newClient() client {
 			Timeout:       10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		now: time.Now,
+		now:  time.Now,
+		maps: &sharedRelayMaps,
 	}
 }
 
 // Never follow redirects or return URL-bearing transport errors to service logs.
 func (c client) request(ctx context.Context, method, link string, payload []byte) (*http.Response, error) {
+	return c.requestETag(ctx, method, link, payload, "")
+}
+
+func (c client) requestETag(ctx context.Context, method, link string, payload []byte, etag string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, link, bytes.NewReader(payload))
 	if err != nil {
 		return nil, errLink
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Cache-Control", "no-store")
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -77,6 +86,10 @@ func (c client) get(ctx context.Context, link string, limit int64) ([]byte, erro
 		return nil, err
 	}
 	defer res.Body.Close()
+	return readJSON(res, limit)
+}
+
+func readJSON(res *http.Response, limit int64) ([]byte, error) {
 	if res.StatusCode == 404 {
 		return nil, errors.New("no live discovery record")
 	}
@@ -98,7 +111,7 @@ func (c client) relayMap(ctx context.Context, origin, network string) (*tailcfg.
 	if url == "" {
 		return nil, errRoute
 	}
-	b, err := c.get(ctx, url, 1<<20)
+	b, err := c.get(ctx, url, maxRelayMap)
 	if err != nil {
 		return nil, errTemporary
 	}
@@ -129,7 +142,8 @@ func (c client) fetch(ctx context.Context, link string) (config.Peer, error) {
 	if err != nil {
 		return config.Peer{}, err
 	}
-	dm, err := c.relayMap(ctx, origin, r.Network)
+	// Pair from a current map and keep its validator for later refreshes.
+	dm, err := c.loadMap(ctx, origin, r.Network, tailcfg.DERPRegionID(r.Region), 0)
 	if err != nil {
 		return config.Peer{}, err
 	}
@@ -169,7 +183,7 @@ func (c client) describe(ctx context.Context, origin string, p config.Peer) (rec
 			continue
 		}
 		for id, reg := range dm.Regions {
-			if !regionOK(id, reg) {
+			if !regionOK(id, reg, network == "private") {
 				continue
 			}
 			candidate := ci

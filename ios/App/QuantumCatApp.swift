@@ -113,10 +113,7 @@ private struct HomeView: View {
                     PeerSyncView(sync: peerSync, servers: servers, useCloud: { pin, copy in
                         let pins = try await tunnel.edit(pin, change: .useCloud(copy), servers: servers, local: local)
                         updateServers(pins)
-                    }) { peer in
-                        do { try review(peer.descriptor) }
-                        catch { tunnel.errorMessage = error.localizedDescription }
-                    }
+                    }, review: { peer in review(peer) })
                     .disabled(tunnel.busy)
                 }
                 if local != nil {
@@ -546,8 +543,8 @@ private struct HomeView: View {
                     let incoming = documents.appendingPathComponent("incoming.qpeer")
                     if FileManager.default.fileExists(atPath: incoming.path) {
                         let bytes = try Candidate.read(incoming)
-                        let incomingPeer = try Pairing.parseServer(bytes)
-                        if !servers.contains(where: { $0.peerID == incomingPeer.peerID }) { try review(bytes) }
+                        let incomingPeer = try Pairing.importServer(bytes)
+                        if !servers.contains(where: { $0.peerID == incomingPeer.peerID }) { review(incomingPeer) }
                     }
                 } catch {
                     tunnel.errorMessage = "USB pairing failed. \(error.localizedDescription)"
@@ -574,8 +571,7 @@ private struct HomeView: View {
             save(peer)
             Task { await reload() }
         case .review(let peer):
-            do { try review(peer.descriptor) }
-            catch { tunnel.errorMessage = error.localizedDescription }
+            review(peer)
         }
     }
 
@@ -592,7 +588,10 @@ private struct HomeView: View {
     }
 
     private func review(_ data: Data) throws {
-        let peer = try Pairing.parseServer(data)
+        review(try Pairing.importServer(data))
+    }
+
+    private func review(_ peer: Peer) {
         guard canAddServer(peer) else { return }
         candidate = Candidate(peer: peer)
     }

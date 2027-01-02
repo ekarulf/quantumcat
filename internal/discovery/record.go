@@ -47,23 +47,30 @@ func URL(origin, peerID string) (string, error) {
 	if err != nil || id.String() != peerID {
 		return "", errLink
 	}
+	if !validOrigin(origin) {
+		return "", errLink
+	}
+	return origin + "/peer/" + peerID[len("qpeer:"):], nil
+}
+
+func validOrigin(origin string) bool {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.User != nil || origin != "https://"+u.Host ||
 		u.Host == "" || u.Host != strings.ToLower(u.Host) || strings.HasSuffix(u.Host, ":") {
-		return "", errLink
+		return false
 	}
 	h := u.Hostname()
-	if h == "" || strings.HasSuffix(h, ".") || dnsname.ValidHostname(h) != nil ||
+	if h == "" || strings.HasPrefix(h, ".") || strings.HasSuffix(h, ".") || strings.ContainsAny(u.Host, "[]") || dnsname.ValidHostname(h) != nil ||
 		net.ParseIP(h) != nil || !strings.Contains(h, ".") || strings.ContainsAny(h, "_%") {
-		return "", errLink
+		return false
 	}
 	if port := u.Port(); port != "" {
 		v, err := strconv.ParseUint(port, 10, 16)
 		if err != nil || v == 0 || v == 443 || strconv.FormatUint(v, 10) != port || h == "discover.qcat.dev" {
-			return "", errLink
+			return false
 		}
 	}
-	return origin + "/peer/" + peerID[len("qpeer:"):], nil
+	return true
 }
 
 func parseLink(link string) (string, string, error) {
@@ -170,14 +177,15 @@ func mapURL(origin, network string) string {
 	case "qcat":
 		return "https://qcat.dev/derpmap.json"
 	case "private":
-		if origin != DefaultOrigin {
+		if origin != DefaultOrigin && validOrigin(origin) {
 			return origin + "/derpmap.json"
 		}
 	}
 	return ""
 }
 
-func regionOK(id tailcfg.DERPRegionID, reg *tailcfg.DERPRegion) bool {
+// Publication, pairing and refresh must agree on usable relay routes.
+func regionOK(id tailcfg.DERPRegionID, reg *tailcfg.DERPRegion, private bool) bool {
 	if reg == nil || reg.RegionID != id || id <= 0 || id > 2147483647 || len(reg.Nodes) == 0 || len(reg.Nodes) > 64 {
 		return false
 	}
@@ -186,14 +194,17 @@ func regionOK(id tailcfg.DERPRegionID, reg *tailcfg.DERPRegion) bool {
 		if n == nil || n.InsecureForTests || n.RegionID != id {
 			return false
 		}
-		if !n.STUNOnly {
-			if len(n.CertName) > 253 || len(n.IPv4) > 15 || len(n.IPv6) > 45 ||
-				dnsname.ValidHostname(n.HostName) != nil || n.HostName == "" ||
-				n.DERPPort < 0 || n.DERPPort > 65535 || n.STUNPort < -1 || n.STUNPort > 65535 {
-				return false
-			}
-			relay = true
+		if n.STUNOnly {
+			continue
 		}
+		if n.STUNTestIP != "" || !relayHost(n.HostName, private) ||
+			!relayCert(n.CertName, private) ||
+			!relayIP(n.IPv4, true, private) || !relayIP(n.IPv6, false, private) ||
+			(n.IPv4 == "none" && n.IPv6 == "none") ||
+			n.DERPPort < 0 || n.DERPPort > 65535 || n.STUNPort < -1 || n.STUNPort > 65535 {
+			return false
+		}
+		relay = true
 	}
 	return relay
 }
@@ -203,14 +214,18 @@ func regionOK(id tailcfg.DERPRegionID, reg *tailcfg.DERPRegion) bool {
 func (r record) peer(dm *tailcfg.DERPMap) (config.Peer, error) {
 	region := dm.Regions[tailcfg.DERPRegionID(r.Region)]
 	var c tailcat.ConnInfo
-	if !regionOK(tailcfg.DERPRegionID(r.Region), region) || c.ServerPublic.UnmarshalBinary(r.Node) != nil || c.ServerDiscoPublic.UnmarshalBinary(r.Disco) != nil {
+	if !regionOK(tailcfg.DERPRegionID(r.Region), region, r.Network == "private") || c.ServerPublic.UnmarshalBinary(r.Node) != nil || c.ServerDiscoPublic.UnmarshalBinary(r.Disco) != nil {
 		return config.Peer{}, errRoute
 	}
 	c.Region = []*tailcfg.DERPRegion{region}
+	ref := &config.RelayMap{Network: r.Network, Region: r.Region, Fetched: time.Now().Unix()}
+	if r.Network == "private" {
+		ref.Origin = r.Origin
+	}
 	p := config.Peer{
 		Version: config.PeerVersion,
 		Name:    "peer-" + strings.ToLower(strings.TrimPrefix(r.ID, "qpeer:")[:8]),
-		PeerID:  r.ID, PublicKey: r.PublicKey, Endpoint: c.Addr(),
+		PeerID:  r.ID, PublicKey: r.PublicKey, Endpoint: c.Addr(), Relay: ref,
 	}
 	if len(p.Endpoint) > config.MaxFile/2 || p.Validate() != nil {
 		return config.Peer{}, errRecord

@@ -370,7 +370,7 @@ func connect(ctx context.Context, id *software.Identity, peer config.Peer, phase
 		attempt, cancel := context.WithTimeout(ctx, 35*time.Second)
 		step := "ping"
 		phase(step)
-		_, err = c.Ping(attempt)
+		err = transport.Connect(attempt, c, peer.Relay)
 		if err == nil {
 			step = "data probe"
 			phase(step)

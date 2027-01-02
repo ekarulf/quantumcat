@@ -73,6 +73,7 @@ final class PolicyCheck {
         String servers = input.toString();
         String away = Bridge.describe(servers);
         String home = new JSONObject().put("server", homeServer).put("lanAddress", LAN).toString();
+        checkRelayImports(input.getJSONObject(0), homeServer);
 
         Bundle policy = new Bundle();
         policy.putString("servers", servers);
@@ -80,6 +81,12 @@ final class PolicyCheck {
         checkStartup(policy, servers);
         policy.putString("home", "");
         requireLegacy(policy, servers, away);
+        String padded = " [ " + servers.substring(1, servers.length() - 1) + " ] ";
+        policy.putString("servers", padded);
+        requireLegacy(policy, padded, away);
+        policy.putString("servers", servers + " []");
+        requireRejected(policy, "trailing data on an ordinary managed list");
+        policy.putString("servers", servers);
 
         policy.putString("home", home);
         String config = Profile.configuration(policy);
@@ -129,6 +136,27 @@ final class PolicyCheck {
         policy.remove("home");
         policy.putString("servers", direct);
         requireRejected(policy, "embedded direct policy in ordinary server settings");
+    }
+
+    private static void checkRelayImports(JSONObject regular, JSONObject home) throws JSONException, IOException {
+        JSONObject relay = new JSONObject().put("Network", "qcat").put("Region", 1).put("Fetched", 123);
+        JSONObject file = new JSONObject(regular.toString()).put("rELAY", relay);
+        JSONObject imported = new JSONObject(Bridge.importServer(file.toString()));
+        requireSameServer(regular, imported);
+        if (imported.has("Relay") || imported.has("rELAY")) throw new AssertionError("File enabled map refresh");
+
+        Bundle policy = new Bundle();
+        policy.putString("servers", new JSONArray().put(file).toString());
+        JSONObject saved = new JSONArray(Profile.configuration(policy)).getJSONObject(0);
+        if (saved.has("Relay") || saved.has("rELAY")) throw new AssertionError("Policy enabled map refresh");
+        policy.putString("home", new JSONObject().put("lanAddress", LAN)
+                .put("server", new JSONObject(home.toString()).put("Relay", relay)).toString());
+        JSONObject combined = new JSONObject(Profile.configuration(policy));
+        JSONObject server = combined.getJSONObject("home").getJSONObject("server");
+        requireSameServer(home, server);
+        if (server.has("Relay") || combined.getJSONArray("servers").getJSONObject(0).has("Relay")) {
+            throw new AssertionError("Managed home enabled map refresh");
+        }
     }
 
     private static void checkStartup(Bundle source, String servers) {

@@ -59,6 +59,54 @@ type Peer struct {
 	PeerID    string
 	PublicKey []byte
 	Endpoint  tailcat.Addr `json:",omitempty"`
+	Relay     *RelayMap    `json:",omitempty"`
+}
+
+// UnmarshalJSON accepts optional metadata from newer .qpeer writers. Keep this
+// exception local to public peers. Never accept private identity material in a
+// descriptor that could later be exported or synced.
+func (p *Peer) UnmarshalJSON(data []byte) error {
+	type wire Peer
+	var v struct {
+		wire
+		Private, Node json.RawMessage
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if v.Private != nil || v.Node != nil {
+		return errors.New("private identity fields in public peer")
+	}
+	*p = Peer(v.wire)
+	return nil
+}
+
+// RelayMap records the signed route selected at discovery pairing time.
+// Endpoint still contains the pinned transport keys and an offline copy of
+// that region. Only a self-hosted private map needs an explicit origin.
+type RelayMap struct {
+	Network string
+	Region  int64
+	Origin  string `json:",omitempty"`
+	Fetched int64  // Unix seconds when the saved nodes were fetched
+}
+
+func (r RelayMap) Validate() error {
+	if r.Region <= 0 || r.Region > 2147483647 || r.Fetched <= 0 {
+		return errors.New("invalid saved relay region or timestamp")
+	}
+	switch r.Network {
+	case "tailcat", "qcat":
+		if r.Origin == "" {
+			return nil
+		}
+	case "private":
+		// Discovery checks the canonical HTTPS origin before any lookup.
+		if r.Origin != "" {
+			return nil
+		}
+	}
+	return errors.New("invalid saved relay map provider")
 }
 
 func (p Peer) Validate() error {
@@ -71,6 +119,14 @@ func (p Peer) Validate() error {
 	if len(p.PublicKey) != mldsa.MLDSA87PublicKeySize || p.PeerID != protocol.ID(p.PublicKey).String() {
 		return errors.New("peer identity key/PeerID mismatch")
 	}
+	if p.Relay != nil {
+		if err := p.Relay.Validate(); err != nil {
+			return err
+		}
+		if p.Endpoint == "" {
+			return errors.New("relay map requires a saved server endpoint")
+		}
+	}
 	if p.Endpoint != "" {
 		ci, err := tailcat.ParseAddr(p.Endpoint)
 		if err != nil {
@@ -81,6 +137,9 @@ func (p Peer) Validate() error {
 		}
 		if ci.ServerPublic.IsZero() || ci.ServerDiscoPublic.IsZero() {
 			return errors.New("endpoint missing public transport keys")
+		}
+		if p.Relay != nil && (ci.RegionID != 0 || len(ci.Region) != 1 || len(ci.Region[0].Nodes) == 0) {
+			return errors.New("relay map requires one saved fallback region")
 		}
 	}
 	return nil
@@ -288,6 +347,8 @@ func (s Store) Add(name, path string) error {
 	return s.AddPeer(name, func() (Peer, error) {
 		var p Peer
 		err := Read(path, &p, false)
+		// A file import cannot opt the client into periodic map requests.
+		p.Relay = nil
 		return p, err
 	})
 }

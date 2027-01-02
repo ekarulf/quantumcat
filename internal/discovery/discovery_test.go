@@ -120,6 +120,7 @@ func (f roundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return
 
 func clientFor(f func(http.ResponseWriter, *http.Request)) client {
 	c := newClient()
+	c.maps = &relayMaps{}
 	c.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		f(w, req)
@@ -304,5 +305,8 @@ func TestPrivateMapStaysOnChosenOrigin(t *testing.T) {
 	got, err := c.fetch(t.Context(), link)
 	if err != nil || got.Endpoint != server.Endpoint || got.PeerID != server.PeerID {
 		t.Fatal("private pairing failed", err)
+	}
+	if ref := got.Relay; ref == nil || ref.Network != "private" || ref.Origin != origin || ref.Region != r.Region {
+		t.Fatal("missing private provider")
 	}
 }

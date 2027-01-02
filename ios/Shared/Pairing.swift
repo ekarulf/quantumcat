@@ -140,6 +140,13 @@ enum Pairing {
         }
     }
 
+    static func importServer(_ data: Data) throws -> Peer {
+        guard data.count <= limit else { throw BridgeFailure(error: "The server descriptor exceeds 128 KiB.") }
+        return try data.withUnsafeBytes { bytes in
+            try decodeQCat(qc_import_server(bytes.bindMemory(to: UInt8.self).baseAddress, Int32(bytes.count)))
+        }
+    }
+
     static func loadServer() throws -> Peer? {
         try loadPin(at: serverURL())
     }

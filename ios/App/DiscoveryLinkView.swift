@@ -306,7 +306,7 @@ struct DiscoveryLinkView: View {
                 if link?.isInvitation == true {
                     Text("Only use invitations from a server you trust. It will receive this device’s public identity and device type. QuantumCat saves the server once you confirm matching codes on both devices.")
                 }
-                Text("QuantumCat sends the server ID to discover.qcat.dev, verifies the signature, then fetches the relay map from qcat.dev or tailcat.dev. Both services see your IP address.")
+                Text("QuantumCat sends the server ID to discover.qcat.dev and verifies the signed registration. The directory and relay map provider see your IP address. When you connect, QuantumCat checks stale maps with qcat.dev or tailcat.dev without sending the ID or contacting discovery. If the check fails, it uses saved relays.")
                     .font(.callout).foregroundStyle(.secondary)
                 if let error {
                     Text(error).foregroundStyle(.red).accessibilityIdentifier("discovery.error")

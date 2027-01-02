@@ -5,6 +5,8 @@ final class Bridge {
     private Bridge() {}
     static native byte[] generate();
     static native String publicPeer(byte[] seed);
+    static native String importServer(String descriptor);
+    static native String importServers(String servers);
     static native String describe(String servers);
     static native byte[] serverQR(String peerID, String saved);
     static native String discover(String peerID);

@@ -48,15 +48,26 @@ func Local(public []byte) (Peer, error) {
 }
 
 func parse(data []byte) (config.Peer, netip.Addr, error) {
+	return parseDescriptor(data, false)
+}
+
+func parseDescriptor(data []byte, fileImport bool) (config.Peer, netip.Addr, error) {
 	var p config.Peer
 	var zero netip.Addr
 	if len(data) > config.MaxFile {
 		return p, zero, errors.New("server descriptor exceeds 128 KiB")
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
+	// Accept future .qpeer fields. Only recognized public fields survive
+	// canonicalization, and the input must still be exactly one descriptor.
 	if err := dec.Decode(&p); err != nil || dec.Decode(new(any)) != io.EOF {
 		return p, zero, errors.New("invalid .qpeer file")
+	}
+	if fileImport {
+		// A copied descriptor can't opt the device into relay map requests.
+		p.Relay = nil
+	} else if r := p.Relay; r != nil && (r.Origin != "" || (r.Network != "qcat" && r.Network != "tailcat")) {
+		return p, zero, errors.New("unsupported relay map provider")
 	}
 	if err := p.Validate(); err != nil {
 		return p, zero, err
@@ -87,6 +98,16 @@ func parse(data []byte) (config.Peer, netip.Addr, error) {
 
 func ParseServer(data []byte) (Peer, error) {
 	p, addr, err := parse(data)
+	if err != nil {
+		return Peer{}, err
+	}
+	return describe(p, addr.String())
+}
+
+// ImportServer accepts a new file, pasted JSON or managed descriptor. Use
+// ParseServer to preserve the relay policy on saved and discovered peers.
+func ImportServer(data []byte) (Peer, error) {
+	p, addr, err := parseDescriptor(data, true)
 	if err != nil {
 		return Peer{}, err
 	}

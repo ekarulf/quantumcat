@@ -33,6 +33,23 @@ private final class TestPeerCloud: PeerCloudStore {
 extension BridgeSmoke {
     @MainActor
     static func checkPeerSync(_ server: Peer, _ other: Peer, client: Peer) async throws {
+        func registered(_ peer: Peer, at timestamp: Int, network: String = "qcat", region: Int = 1) throws -> Peer {
+            var fields = try JSONSerialization.jsonObject(with: peer.descriptor) as! [String: Any]
+            fields["Relay"] = ["Network": network, "Region": region, "Fetched": timestamp] as [String: Any]
+            return try Pairing.parseServer(JSONSerialization.data(withJSONObject: fields))
+        }
+        let saved = try registered(server, at: 1)
+        let refreshed = try registered(server, at: 2)
+        guard saved.descriptor != refreshed.descriptor,
+              PeerSync.matchesForDisplay(saved, refreshed),
+              !PeerSync.matchesForDisplay(saved, server),
+              !PeerSync.matchesForDisplay(saved, try registered(other, at: 1)),
+              !PeerSync.matchesForDisplay(saved, try registered(server, at: 1, network: "tailcat")),
+              !PeerSync.matchesForDisplay(saved, try registered(server, at: 1, region: 2)),
+              try Pairing.importServer(saved.descriptor).descriptor == server.descriptor else {
+            throw QCatError("Relay metadata changed file import or iCloud comparison.")
+        }
+
         let suite = "dev.quantumcat.test.\(UUID().uuidString)"
         guard let mac = UserDefaults(suiteName: suite), let phone = UserDefaults(suiteName: suite + ".phone") else {
             throw QCatError("Couldn’t create isolated peer sync preferences.")

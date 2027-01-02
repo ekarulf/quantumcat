@@ -23,6 +23,7 @@ import (
 	"unsafe"
 
 	"github.com/ekarulf/quantumcat/internal/chromeproxy"
+	"github.com/ekarulf/quantumcat/internal/config"
 	"github.com/ekarulf/quantumcat/internal/discovery"
 	"github.com/ekarulf/quantumcat/internal/mobile"
 	"github.com/skip2/go-qrcode"
@@ -49,6 +50,52 @@ func QPublic(data *C.char, length C.int) *C.char {
 		return nil
 	}
 	return C.CString(public)
+}
+
+//export QImportServer
+func QImportServer(descriptor *C.char) *C.char {
+	peer, err := mobile.ImportServer([]byte(C.GoString(descriptor)))
+	if err != nil {
+		return nil
+	}
+	return C.CString(string(peer.Descriptor))
+}
+
+//export QImportServers
+func QImportServers(input *C.char) *C.char {
+	// Parse the complete policy before Android's lenient JSONArray parser
+	// sees it. Leave legacy arrays byte-for-byte intact unless a descriptor
+	// supplies discovery metadata.
+	data := []byte(C.GoString(input))
+	var raw []json.RawMessage
+	if len(data) > 4*config.MaxFile+5 || json.Unmarshal(data, &raw) != nil || len(raw) < 1 || len(raw) > 4 {
+		return nil
+	}
+	changed := false
+	for i, descriptor := range raw {
+		var fields struct{ Relay json.RawMessage }
+		if json.Unmarshal(descriptor, &fields) != nil {
+			return nil
+		}
+		if fields.Relay != nil {
+			peer, err := mobile.ImportServer(descriptor)
+			if err != nil {
+				return nil
+			}
+			raw[i] = peer.Descriptor
+			changed = true
+		}
+	}
+	if changed {
+		var err error
+		if data, err = json.Marshal(raw); err != nil {
+			return nil
+		}
+	}
+	if _, err := chromeproxy.Describe(string(data)); err != nil {
+		return nil
+	}
+	return C.CString(string(data))
 }
 
 //export QDescribe

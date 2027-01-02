@@ -192,6 +192,17 @@ still matches your saved keys. The app never publishes your pairings or
 device identity to discovery. Use the file flow for offline pairing or
 other discovery domains. Saved pairings keep working when a link expires.
 
+New link and QR pairings save the server keys and relay addresses. When
+you connect, QuantumCat checks a relay map that's at least an hour old
+with `qcat.dev` or `tailcat.dev`. The provider sees your IP address.
+The check omits the server ID and skips the discovery directory. If the
+check fails, QuantumCat tries saved relays. The pinned keys stay the same.
+Importing a file or pasting JSON leaves this refresh off.
+
+If you sync servers through iCloud, update all devices that read the
+shared list before saving a new link pairing. Older releases can reject
+the list when they encounter the new `Relay` field.
+
 ## VPN On Demand
 
 On Demand starts off. With the VPN disconnected, turn on **VPN On Demand**.

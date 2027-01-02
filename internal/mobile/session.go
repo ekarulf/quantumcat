@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ekarulf/quantumcat/internal/config"
 	"github.com/ekarulf/quantumcat/internal/crypto/provider"
 	"github.com/ekarulf/quantumcat/internal/protocol"
 	"github.com/ekarulf/quantumcat/internal/transport"
@@ -24,6 +25,7 @@ type Session struct {
 	LocalAddress, RemoteAddress string
 	PeerName                    string // From the same pinned descriptor as RemoteAddress.
 	client                      *tailcat.Client
+	relay                       *config.RelayMap
 	ctx                         context.Context
 	cancel                      context.CancelFunc
 	pinPath                     string
@@ -67,7 +69,7 @@ func New(identity provider.Identity, kem provider.NewKEM, path, peerID, identity
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{Device: newDevice(local, remote), LocalAddress: local.String(), RemoteAddress: remote.String(), PeerName: peer.Name,
-		client: c, pinPath: path, pinned: data, ctx: ctx, cancel: cancel, refresh: make(chan struct{}, 1), renew: make(chan struct{}, 1)}
+		client: c, relay: peer.Relay, pinPath: path, pinned: data, ctx: ctx, cancel: cancel, refresh: make(chan struct{}, 1), renew: make(chan struct{}, 1)}
 	c.PacketDevice = s.Device
 	c.Logf = func(string, ...any) {}
 	// Match the CLI's trust checks around every handshake and retransmit.
@@ -132,7 +134,10 @@ func (s *Session) Start() error {
 	defer s.wg.Done()
 	ctx, cancel := context.WithTimeout(s.ctx, 35*time.Second)
 	defer cancel()
-	if _, err := s.client.Ping(ctx); err != nil {
+	if !s.trusted() {
+		return errTrust
+	}
+	if err := transport.Connect(ctx, s.client, s.relay); err != nil {
 		return err
 	}
 	if err := s.client.Probe(ctx); err != nil {

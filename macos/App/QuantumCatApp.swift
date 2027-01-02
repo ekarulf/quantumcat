@@ -54,7 +54,7 @@ private struct PublicIdentity: FileDocument {
         guard let bytes = try file.read(upToCount: limit + 1), bytes.count == size else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        return try Pairing.parseServer(bytes)
+        return try Pairing.importServer(bytes)
     }
 }
 

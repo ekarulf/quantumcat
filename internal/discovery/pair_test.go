@@ -196,6 +196,7 @@ func testPair(t *testing.T, mode string) {
 	defer srv.Close()
 	dst, _ := url.Parse(srv.URL)
 	c := newClient()
+	c.maps = &relayMaps{}
 	c.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Fragment != "" || req.URL.RawQuery != "" {
 			t.Error("private invitation sent to directory")
@@ -304,6 +305,9 @@ func testPair(t *testing.T, mode string) {
 	if success {
 		if joinErr != nil || server.PeerID != r.ID || server.Endpoint == "" {
 			t.Fatalf("wrong approval: %v", joinErr)
+		}
+		if ref := server.Relay; ref == nil || ref.Network != r.Network || ref.Region != r.Region || ref.Origin != "" {
+			t.Fatal("wrong relay provider")
 		}
 	} else if joinErr == nil || server.PeerID != "" {
 		t.Fatal("unexpected server saved")

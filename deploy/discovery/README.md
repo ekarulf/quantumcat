@@ -85,6 +85,20 @@ directory accepts no user-supplied hostnames, map URLs, names, client
 lists or service definitions. Discovery and map requests expose source
 IP addresses to the respective operators.
 
+For a new discovery pairing, the client keeps the signed network and
+region in the local `Relay` field. A private map also retains the chosen
+discovery origin. The client checks the map on connection once its cache
+is an hour old. The request is a GET for the whole map with
+`If-None-Match` when available. A 304 renews the cached map. A failed
+request or unusable region falls back to a validated cached copy or the
+nodes saved at pairing.
+This never needs a new peer lookup and never replaces the pinned keys.
+The directory continues to serve the same signed record.
+
+Upgrade every reader of a shared peer store before saving new discovery
+pairings. Older readers reject the optional `Relay` field. File imports
+and exports omit the refresh settings.
+
 ## Interactive pairing
 
 Run `qcat pair` in another terminal using the same configuration as

@@ -22,6 +22,10 @@ To share a saved server, choose **Show server QR**, select the server and press 
 
 These actions leave the Chromebook’s own identity private and remain hidden when the administrator manages the server list. Discovery runs only at your request. Continue using files for private discovery domains, offline enrollment or replacement of an existing pin.
 
+New link and invitation pairings save the server keys and relay addresses. When you connect, QuantumCat checks a relay map that's at least an hour old with `qcat.dev` or `tailcat.dev`. The provider sees your IP address. The check omits the server ID and skips the discovery directory. If the check fails, QuantumCat tries saved relays. The pinned keys stay the same. File imports and managed settings leave this refresh off.
+
+Update all clients that read a shared server list before adding descriptors with the new `Relay` field. Older releases can reject the entire list.
+
 ## Prefer a home server
 
 The optional managed app restriction `home` is a JSON **string**. Its object contains `server`, a verified public server export, and `lanAddress`, its exact private IPv4 address. Keep one to three other peers in the original `servers` list. Never put the home peer in both lists. An earlier app ignores the extra field, so it continues using the ordinary peers.
